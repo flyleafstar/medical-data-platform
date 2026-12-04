@@ -52,6 +52,22 @@ public class UnifiedStagingDispatcher {
         );
     }
 
+    public StagingEvent normalizeFromReadonlyReplica(
+            String tenantId,
+            ModalityDomain domain,
+            String sourceTable,
+            String rawPatId,
+            String visitNo,
+            LocalDateTime eventTime,
+            Map<String, Object> rowMap
+    ) {
+        String eventId = "DB_" + domain.name() + "_" + visitNo + "_" + System.nanoTime();
+        return new StagingEvent(
+                tenantId, eventId, ChannelSource.DB_READONLY_REPLICA, domain,
+                sourceTable, rawPatId, visitNo, eventTime, rowMap, null
+        );
+    }
+
     public StagingEvent normalizeFromOfflineImport(
             String tenantId,
             String batchId,

@@ -26,6 +26,7 @@ lingshu:
   security:
     deploy-mode: ${DEPLOY_MODE:PRIVATE_XINCHUANG} # SELF_USE | PRIVATE_XINCHUANG | MULTICENTER_SAAS
     sm3-hmac-salt: ${SM3_SALT:LINGSHU_SM3_DEFAULT_SALT}
+    rbac-enforce: ${RBAC_ENFORCE:false}
   storage:
     s3-endpoint: ${SEAWEED_S3_URL:http://127.0.0.1:8333}
     dicomweb-root: ${DCM4CHEE_WADO_URL:http://127.0.0.1:8081/dcm4chee-arc/aets/DCM4CHEE/rs}

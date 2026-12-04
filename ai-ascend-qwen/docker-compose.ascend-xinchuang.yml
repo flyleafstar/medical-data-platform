@@ -1,0 +1,77 @@
+# ============================================================================
+# 华为昇腾 NPU (Ascend 910B × 2) 全栈 Qwen3 开源模型推理集群编排 (vLLM-Ascend)
+# 协议合规：Qwen3 / Qwen3-Embedding / Qwen3-Reranker / Qwen3-VL 全系 Apache-2.0
+# 注意事项：若降级部署于昇腾 310P，请将 W8A8 替换为 msmodelslim W8A16 并保持 --max-model-len 8192
+# ============================================================================
+version: "3.8"
+
+services:
+  # NPU Card-0 (64GB): 承载主力 Qwen3-32B-W8A8 (病历后结构化JSON约束抽取 + 多模态检索NL2SQL)
+  qwen3-llm-main:
+    image: quay.io/ascend/vllm-ascend:v0.8.5
+    container_name: lingshu-qwen3-32b
+    restart: unless-stopped
+    devices:
+      - /dev/davinci0:/dev/davinci0
+      - /dev/davinci_manager:/dev/davinci_manager
+      - /dev/devmm_svm:/dev/devmm_svm
+      - /dev/hisi_hdc:/dev/hisi_hdc
+    volumes:
+      - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      - /data/models/Qwen3-32B-W8A8:/models/Qwen3-32B-W8A8:ro
+    ports:
+      - "8091:8000"
+    command: >
+      vllm serve /models/Qwen3-32B-W8A8
+      --served-model-name Qwen/Qwen3-32B-W8A8
+      --device npu
+      --quantization ascend
+      --tensor-parallel-size 1
+      --max-model-len 16384
+      --gpu-memory-utilization 0.88
+      --enable-prefix-caching
+
+  # NPU Card-1 (64GB): 共享承载 Qwen3-Embedding-4B (1024维向量) + Qwen3-Reranker-4B + Qwen3-4B (极速脱敏/语境)
+  qwen3-embedding:
+    image: quay.io/ascend/vllm-ascend:v0.8.5
+    container_name: lingshu-qwen3-embed
+    restart: unless-stopped
+    devices:
+      - /dev/davinci1:/dev/davinci1
+      - /dev/davinci_manager:/dev/davinci_manager
+      - /dev/devmm_svm:/dev/devmm_svm
+      - /dev/hisi_hdc:/dev/hisi_hdc
+    volumes:
+      - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      - /data/models/Qwen3-Embedding-4B:/models/Qwen3-Embedding-4B:ro
+    ports:
+      - "8092:8000"
+    command: >
+      vllm serve /models/Qwen3-Embedding-4B
+      --served-model-name Qwen/Qwen3-Embedding-4B
+      --task embed
+      --device npu
+      --max-model-len 8192
+      --gpu-memory-utilization 0.28
+
+  qwen3-reranker:
+    image: quay.io/ascend/vllm-ascend:v0.8.5
+    container_name: lingshu-qwen3-rerank
+    restart: unless-stopped
+    devices:
+      - /dev/davinci1:/dev/davinci1
+      - /dev/davinci_manager:/dev/davinci_manager
+      - /dev/devmm_svm:/dev/devmm_svm
+      - /dev/hisi_hdc:/dev/hisi_hdc
+    volumes:
+      - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      - /data/models/Qwen3-Reranker-4B:/models/Qwen3-Reranker-4B:ro
+    ports:
+      - "8093:8000"
+    command: >
+      vllm serve /models/Qwen3-Reranker-4B
+      --served-model-name Qwen/Qwen3-Reranker-4B
+      --task score
+      --device npu
+      --max-model-len 8192
+      --gpu-memory-utilization 0.28

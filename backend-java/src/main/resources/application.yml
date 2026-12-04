@@ -1,0 +1,41 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: lingshu-multimodal-gov
+  datasource:
+    dynamic:
+      primary: dm8_meta
+      strict: true
+      datasource:
+        # 控制面：达梦数据库 DM8 (管理连接池、EMPI规则、质检工单、术语库、血缘与国密审计)
+        dm8_meta:
+          driver-class-name: dm.jdbc.driver.DmDriver
+          url: jdbc:dm://${DM8_HOST:127.0.0.1}:5236?schema=LINGSHU_GOV_META&zeroDateTimeBehavior=convertToNull
+          username: ${DM8_USER:SYSDBA}
+          password: ${DM8_PASS:ChangeMe_Xinchuang2026}
+        # 数据面：Apache Doris 2.1+ (承载 HIS/LIS/EMR/PACS 多模态融合宽表、倒排索引与1024维向量)
+        doris_cdr:
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          url: jdbc:mysql://${DORIS_FE_HOST:127.0.0.1}:9030/lingshu_multimodal_cdr?useUnicode=true&characterEncoding=utf8
+          username: ${DORIS_USER:root}
+          password: ${DORIS_PASS:}
+
+lingshu:
+  security:
+    deploy-mode: ${DEPLOY_MODE:PRIVATE_XINCHUANG} # SELF_USE | PRIVATE_XINCHUANG | MULTICENTER_SAAS
+    sm3-hmac-salt: ${SM3_SALT:LINGSHU_SM3_DEFAULT_SALT}
+  storage:
+    s3-endpoint: ${SEAWEED_S3_URL:http://127.0.0.1:8333}
+    dicomweb-root: ${DCM4CHEE_WADO_URL:http://127.0.0.1:8081/dcm4chee-arc/aets/DCM4CHEE/rs}
+  etl:
+    seatunnel-api: ${SEATUNNEL_API:http://127.0.0.1:5801}
+    dolphinscheduler-api: ${DS_API:http://127.0.0.1:12345/dolphinscheduler}
+  ascend-qwen:
+    gateway-url: ${QWEN_GATEWAY_URL:http://127.0.0.1:8090}
+    llm-model: Qwen/Qwen3-32B-W8A8
+    fast-model: Qwen/Qwen3-4B-W8A8
+    embedding-model: Qwen/Qwen3-Embedding-4B
+    reranker-model: Qwen/Qwen3-Reranker-4B
+    vl-model: Qwen/Qwen3-VL-8B

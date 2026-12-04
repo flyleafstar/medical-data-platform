@@ -1,0 +1,20 @@
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Node / Frontend
+node_modules/
+dist/
+*.local
+
+# Java / Maven
+target/
+*.class
+*.jar

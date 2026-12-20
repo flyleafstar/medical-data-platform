@@ -94,3 +94,18 @@ export const IconUploadCloud: React.FC<IconProps> = ({ size = 24 }) => (
     <path d="M5.8 9.8L8 7.6l2.2 2.2" />
   </svg>
 );
+
+export const IconAnnotation: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)}>
+    <path d="M11.2 2.4l2.4 2.4-7.2 7.2H4v-2.4l7.2-7.2z" />
+    <path d="M2.5 13.6h11" />
+  </svg>
+);
+
+export const IconDataset: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)}>
+    <ellipse cx="8" cy="3.6" rx="5.2" ry="1.8" />
+    <path d="M2.8 3.6v4.4c0 1 2.3 1.8 5.2 1.8s5.2-.8 5.2-1.8V3.6" />
+    <path d="M2.8 8v4.4c0 1 2.3 1.8 5.2 1.8s5.2-.8 5.2-1.8V8" />
+  </svg>
+);

@@ -3,7 +3,9 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { usePlatform } from "../context/PlatformContext";
 import { Episode360Drawer } from "./Episode360Drawer";
 import {
+  IconAnnotation,
   IconArchive,
+  IconDataset,
   IconFusion,
   IconGovernance,
   IconIngestion,
@@ -27,7 +29,9 @@ const NAV_ITEMS: NavItemConfig[] = [
   { path: "/quality", label: "质量校验", group: "PIPELINE", icon: <IconQuality /> },
   { path: "/governance", label: "数据治理", group: "PIPELINE", icon: <IconGovernance /> },
   { path: "/fusion", label: "数据融合", group: "ASSET", icon: <IconFusion /> },
+  { path: "/annotation", label: "临床标注", group: "ASSET", icon: <IconAnnotation /> },
   { path: "/archive", label: "数据归档", group: "ASSET", icon: <IconArchive /> },
+  { path: "/datasets", label: "科研数据集", group: "ASSET", icon: <IconDataset /> },
   { path: "/search", label: "数据检索", group: "ASSET", icon: <IconSearch /> },
   { path: "/system", label: "系统管理", group: "PLATFORM", icon: <IconSystem /> },
 ];
@@ -35,7 +39,7 @@ const NAV_ITEMS: NavItemConfig[] = [
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { runtimeMode, activeTenant, toasts } = usePlatform();
+  const { runtimeMode, activeTenant, tenants, switchTenant, toasts } = usePlatform();
 
   const currentNav =
     NAV_ITEMS.find((item) => location.pathname.startsWith(item.path)) ?? NAV_ITEMS[0];
@@ -62,27 +66,27 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <div className="sidebar-brand">
           <div className="brand-mark">LS</div>
           <div className="brand-title-group">
-            <span className="brand-title">灵枢多模态治理</span>
+            <span className="brand-title">临床科研数据平台</span>
             <span className="brand-sub">WS/T 445 · OMOP MI-CDM</span>
           </div>
         </div>
 
         <nav className="sidebar-nav" aria-label="主模块导航">
           {renderGroup("PIPELINE", "采集与治理管道")}
-          {renderGroup("ASSET", "融合归档与检索")}
-          {renderGroup("PLATFORM", "租户与安全审计")}
+          {renderGroup("ASSET", "融合标注与数据集")}
+          {renderGroup("PLATFORM", "平台与安全审计")}
         </nav>
 
         <div className="sidebar-footer">
-          <div>DM8 + Doris · Qwen3-Ascend</div>
-          <div className="mono">v1.0.0-prod</div>
+          <div>SQLite / DM8 · Doris · Qwen3</div>
+          <div className="mono">v1.1.0-research</div>
         </div>
       </aside>
 
       <div className="app-main">
         <header className="app-topbar">
           <div className="breadcrumb" aria-label="面包屑导航">
-            <span>灵枢多模态平台</span>
+            <span className="breadcrumb-root">多模态科研库</span>
             <span className="breadcrumb-sep">/</span>
             <span className="breadcrumb-current">{currentNav.label}</span>
           </div>
@@ -91,23 +95,35 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <button
               type="button"
               className="topbar-meta-chip topbar-meta-btn"
-              title="点击前往系统管理配置运行模式或检测后端连通性"
+              title="点击查看后端运行状态或切换在线/离线模式"
               onClick={() => navigate("/system")}
             >
               <StatusDot
                 tone={runtimeMode === "ONLINE" ? "success" : "warning"}
-                label={runtimeMode === "ONLINE" ? "在线模式" : "离线演示模式"}
+                label={runtimeMode === "ONLINE" ? "在线科研库" : "离线演示模式"}
               />
             </button>
 
-            <div className="topbar-meta-chip" title={`租户ID: ${activeTenant.tenantId}`}>
-              <span>{activeTenant.tenantCode}</span>
-              <span className="text-muted">·</span>
-              <span>{activeTenant.hospitalName}</span>
-            </div>
+            <label className="topbar-db-picker" title={`当前科研库 ID: ${activeTenant?.tenantId ?? ""}`}>
+              <select
+                className="topbar-db-select"
+                aria-label="切换科研数据库"
+                value={activeTenant?.tenantId ?? ""}
+                onChange={(e) => {
+                  void switchTenant(e.target.value);
+                }}
+              >
+                {tenants.map((t) => (
+                  <option key={t.tenantId} value={t.tenantId}>
+                    {t.tenantCode} · {t.hospitalName}
+                    {typeof t.caseCount === "number" ? ` (${t.caseCount}例)` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <div className="topbar-operator">
-              <span>信息科 · 张工</span>
+              <span>{activeTenant?.ownerName || "林主治医师"}</span>
             </div>
           </div>
         </header>

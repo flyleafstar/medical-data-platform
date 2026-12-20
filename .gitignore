@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+backend-python/data/
 
 # Node / Frontend
 node_modules/

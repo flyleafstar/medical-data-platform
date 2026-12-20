@@ -17,7 +17,7 @@ const PURPOSE_LABELS: Record<VaultApprovalRecord["purposeType"], string> = {
 };
 
 export const PrivacyPage: React.FC = () => {
-  const { notify } = usePlatform();
+  const { notify, refreshTrigger, bumpRefresh } = usePlatform();
   const [activeTab, setActiveTab] = useState<PrivacyTab>("vault");
 
   const [approvals, setApprovals] = useState<VaultApprovalRecord[]>([]);
@@ -45,8 +45,10 @@ export const PrivacyPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadApprovals();
-  }, []);
+    void loadApprovals();
+    setEmpiList(governanceClient.getEmpiSnapshot());
+    setDicomList(governanceClient.getDicomDeidSnapshot());
+  }, [refreshTrigger]);
 
   const handleCreateApproval = async () => {
     if (!reqPersonId.trim() || !reqReason.trim()) {
@@ -97,13 +99,14 @@ export const PrivacyPage: React.FC = () => {
     );
   };
 
-  const handleEmpiReview = (
+  const handleEmpiReview = async (
     personId: string,
     status: EmpiMasterRecord["reviewStatus"],
-    note: string
+    _note: string
   ) => {
-    const updated = governanceClient.updateEmpiReviewStatus(personId, status, note);
+    const updated = await governanceClient.reviewEmpiAsync(personId, status);
     setEmpiList(updated);
+    bumpRefresh();
     notify(`主索引 ${personId} 复核状态已更新为 ${status}`, "success");
   };
 

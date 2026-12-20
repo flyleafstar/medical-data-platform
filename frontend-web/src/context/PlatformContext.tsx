@@ -10,12 +10,20 @@ export interface ToastMessage {
 
 interface PlatformContextValue {
   runtimeMode: RuntimeConnectionMode;
+  bootstrapped: boolean;
   setRuntimeMode: (mode: RuntimeConnectionMode) => void;
   probeBackend: () => Promise<void>;
   activeTenant: WorkspaceTenant;
   tenants: WorkspaceTenant[];
-  switchTenant: (tenantId: string) => void;
+  switchTenant: (tenantId: string) => Promise<void>;
+  createWorkspace: (payload: {
+    hospitalName: string;
+    ownerName: string;
+    description: string;
+    withSampleCases: boolean;
+  }) => Promise<WorkspaceTenant>;
   refreshTenants: () => void;
+  syncFromBackend: () => Promise<void>;
   toasts: ToastMessage[];
   notify: (text: string, tone?: ToastMessage["tone"]) => void;
   drawerEpisode: MultimodalEpisode | null;
@@ -31,6 +39,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [runtimeMode, setRuntimeModeState] = useState<RuntimeConnectionMode>(
     governanceClient.getRuntimeMode()
   );
+  const [bootstrapped, setBootstrapped] = useState(false);
   const [tenants, setTenants] = useState<WorkspaceTenant[]>(() =>
     governanceClient.getTenantsSnapshot()
   );
@@ -47,9 +56,29 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }, 3600);
   }, []);
 
+  const bumpRefresh = useCallback(() => {
+    setRefreshTrigger((n) => n + 1);
+  }, []);
+
+  const syncFromBackend = useCallback(async () => {
+    await governanceClient.bootstrapFromBackend(governanceClient.getTenantId());
+    setRuntimeModeState(governanceClient.getRuntimeMode());
+    setTenants(governanceClient.getTenantsSnapshot());
+    setActiveTenantId(governanceClient.getTenantId());
+    setRefreshTrigger((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     const unsubscribe = governanceClient.subscribeMode((mode) => {
       setRuntimeModeState(mode);
+    });
+    // 启动自动探测本地持久化科研库后端（在线模式优先）
+    void governanceClient.bootstrapFromBackend().then(() => {
+      setRuntimeModeState(governanceClient.getRuntimeMode());
+      setTenants(governanceClient.getTenantsSnapshot());
+      setActiveTenantId(governanceClient.getTenantId());
+      setBootstrapped(true);
+      setRefreshTrigger((n) => n + 1);
     });
     return unsubscribe;
   }, []);
@@ -58,32 +87,60 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     (mode: RuntimeConnectionMode) => {
       governanceClient.setRuntimeMode(mode);
       setRuntimeModeState(mode);
+      if (mode === "ONLINE") {
+        void syncFromBackend();
+      }
       notify(
         mode === "ONLINE"
-          ? "已切换至在线模式（将请求 /api/v1 后端服务，异常时自动回退离线演示）"
-          : "已切换至离线演示模式（使用本地内置医疗多模态数据集）",
+          ? "已切换至在线科研库模式（SQLite 实时持久化）"
+          : "已切换至离线演示模式",
         "info"
       );
     },
-    [notify]
+    [notify, syncFromBackend]
   );
 
   const probeBackend = useCallback(async () => {
     const res = await governanceClient.probeBackendConnectivity();
     setRuntimeModeState(governanceClient.getRuntimeMode());
+    setTenants(governanceClient.getTenantsSnapshot());
+    setActiveTenantId(governanceClient.getTenantId());
+    setRefreshTrigger((n) => n + 1);
     notify(res.message, res.online ? "success" : "warning");
   }, [notify]);
 
   const switchTenant = useCallback(
-    (tenantId: string) => {
+    async (tenantId: string) => {
       governanceClient.setTenantId(tenantId);
       setActiveTenantId(tenantId);
+      if (governanceClient.getRuntimeMode() === "ONLINE") {
+        await governanceClient.bootstrapFromBackend(tenantId);
+        setTenants(governanceClient.getTenantsSnapshot());
+      }
+      setRefreshTrigger((n) => n + 1);
       const found = governanceClient
         .getTenantsSnapshot()
         .find((item) => item.tenantId === tenantId);
       if (found) {
-        notify(`当前工作空间已切换为：${found.hospitalName} (${found.tenantCode})`, "info");
+        notify(`已切换科研数据库：${found.hospitalName}`, "info");
       }
+    },
+    [notify]
+  );
+
+  const createWorkspace = useCallback(
+    async (payload: {
+      hospitalName: string;
+      ownerName: string;
+      description: string;
+      withSampleCases: boolean;
+    }) => {
+      const res = await governanceClient.createResearchWorkspace(payload);
+      setTenants(governanceClient.getTenantsSnapshot());
+      setActiveTenantId(res.data.tenantId);
+      setRefreshTrigger((n) => n + 1);
+      notify(`已新建并切换到科研数据库「${res.data.hospitalName}」`, "success");
+      return res.data;
     },
     [notify]
   );
@@ -100,9 +157,16 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setDrawerEpisode(null);
   }, []);
 
-  const bumpRefresh = useCallback(() => {
-    setRefreshTrigger((n) => n + 1);
-  }, []);
+  // 每次数据刷新时同步更新已打开的 360 抽屉
+  useEffect(() => {
+    if (!drawerEpisode) return;
+    const latest = governanceClient
+      .getEpisodesSnapshot()
+      .find((e) => e.episodeId === drawerEpisode.episodeId);
+    if (latest) {
+      setDrawerEpisode(latest);
+    }
+  }, [refreshTrigger]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeTenant =
     tenants.find((t) => t.tenantId === activeTenantId) ?? tenants[0];
@@ -111,12 +175,15 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     <PlatformContext.Provider
       value={{
         runtimeMode,
+        bootstrapped,
         setRuntimeMode,
         probeBackend,
         activeTenant,
         tenants,
         switchTenant,
+        createWorkspace,
         refreshTenants,
+        syncFromBackend,
         toasts,
         notify,
         drawerEpisode,

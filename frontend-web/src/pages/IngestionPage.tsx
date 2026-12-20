@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { governanceClient } from "../api/governanceClient";
-import { IconUploadCloud } from "../components/Icons";
+import { IconClose, IconUploadCloud } from "../components/Icons";
 import { StatusDot } from "../components/StatusDot";
 import { usePlatform } from "../context/PlatformContext";
 import {
@@ -29,7 +29,10 @@ type IngestionTab = "offline" | "connectors" | "batches";
 
 function detectModalityFromName(name: string): ModalityDomain {
   const lower = name.toLowerCase();
-  if (lower.endsWith(".dcm") || lower.includes("dicom") || lower.includes("pacs") || lower.includes("ct")) {
+  if (lower.endsWith(".zip")) {
+    return "HIS";
+  }
+  if (lower.endsWith(".dcm") || lower.endsWith(".dicom") || lower.includes("dicom") || lower.includes("pacs") || /(^|[^a-z])ct([^a-z]|$)/.test(lower)) {
     return "PACS";
   }
   if (lower.includes("lis") || lower.includes("lab") || lower.includes("hba1c")) {
@@ -48,7 +51,7 @@ function formatBytes(bytes: number): string {
 }
 
 export const IngestionPage: React.FC = () => {
-  const { notify } = usePlatform();
+  const { notify, refreshTrigger, bumpRefresh, createWorkspace, activeTenant } = usePlatform();
   const [activeTab, setActiveTab] = useState<IngestionTab>("offline");
 
   const [connections, setConnections] = useState<DatasourceConnection[]>(() =>
@@ -59,6 +62,16 @@ export const IngestionPage: React.FC = () => {
   );
   const [templates, setTemplates] = useState<MappingTemplate[]>([]);
   const [syncingConnId, setSyncingConnId] = useState<string | null>(null);
+  const [lastUploadedBatch, setLastUploadedBatch] = useState<ImportBatchRecord | null>(null);
+  const [inspectBatch, setInspectBatch] = useState<ImportBatchRecord | null>(null);
+
+  // 新建医生个人科研数据库弹窗
+  const [newDbOpen, setNewDbOpen] = useState(false);
+  const [newDbName, setNewDbName] = useState("");
+  const [newDbOwner, setNewDbOwner] = useState("林主治医师");
+  const [newDbDesc, setNewDbDesc] = useState("");
+  const [newDbWithSeed, setNewDbWithSeed] = useState(false);
+  const [creatingDb, setCreatingDb] = useState(false);
 
   // 离线上传队列状态
   const [pendingFiles, setPendingFiles] = useState<PendingUploadItem[]>([]);
@@ -91,6 +104,8 @@ export const IngestionPage: React.FC = () => {
   }, [activeTab]);
 
   useEffect(() => {
+    setConnections(governanceClient.getConnectionsSnapshot());
+    setBatches(governanceClient.getImportBatchesSnapshot());
     let mounted = true;
     governanceClient.listMappingTemplates().then((res) => {
       if (!mounted) return;
@@ -102,34 +117,55 @@ export const IngestionPage: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [selectedTemplateId]);
+  }, [refreshTrigger, selectedTemplateId]);
 
   const inspectCsvColumnsIfPresent = (files: File[]) => {
     const csvFile = files.find((f) => f.name.toLowerCase().endsWith(".csv"));
     if (!csvFile) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const content = typeof reader.result === "string" ? reader.result : "";
       const lines = content
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
       if (lines.length === 0) return;
-      const headers = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
+      const headers = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, "")).filter(Boolean);
       const samples = lines[1]
         ? lines[1].split(",").map((v) => v.trim().replace(/^"|"$/g, ""))
         : [];
-      const parsed: ColumnMappingItem[] = headers.filter(Boolean).map((col, idx) => {
+      const sampleRowObj: Record<string, string> = {};
+      headers.forEach((h, i) => {
+        sampleRowObj[h] = samples[i] ?? "";
+      });
+      try {
+        const aiRes = await governanceClient.previewCsvHeaders(headers, [sampleRowObj]);
+        if (aiRes.data.mappings.length > 0) {
+          setWizardDomain((aiRes.data.detectedDomain as ModalityDomain) || "HIS");
+          setWizardColumns(
+            aiRes.data.mappings.map((m) => ({
+              sourceColumn: m.sourceColumn,
+              sampleValue: m.sampleValue || "--",
+              targetField: m.targetField,
+              autoMatched: m.autoMatched,
+            }))
+          );
+          return;
+        }
+      } catch {
+        // 回落前端轻量规则
+      }
+      const parsed: ColumnMappingItem[] = headers.map((col, idx) => {
         const lower = col.toLowerCase();
         let targetField = "";
-        if (lower.includes("pat") || lower.includes("patient")) {
-          targetField = "ods_staging.raw_patient_key";
-        } else if (lower.includes("visit") || lower.includes("apply") || lower.includes("acc")) {
-          targetField = "ods_staging.raw_visit_or_acc_no";
-        } else if (lower.includes("icd")) {
-          targetField = "cdm_visit_occurrence.primary_icd10_code";
+        if (lower.includes("pat") || lower.includes("patient") || lower.includes("身份证")) {
+          targetField = "id_card";
+        } else if (lower.includes("visit") || lower.includes("syxh") || lower.includes("就诊")) {
+          targetField = "syxh";
+        } else if (lower.includes("diag") || lower.includes("诊断")) {
+          targetField = "local_diag_name";
         } else if (lower.includes("series")) {
-          targetField = "mi_image_occurrence.raw_series_desc";
+          targetField = "raw_series_desc";
         }
         return {
           sourceColumn: col,
@@ -248,10 +284,16 @@ export const IngestionPage: React.FC = () => {
         })),
       });
       setBatches(governanceClient.getImportBatchesSnapshot());
+      setLastUploadedBatch(res.data);
       setPendingFiles([]);
       setPackageName("");
+      bumpRefresh();
+      const c = res.data.ingestedCounts;
+      const summaryTxt = c
+        ? `就诊 ${c.visits} 例 · 检验 ${c.labs} 项 · 病历 ${c.emrDocs} 份 · 影像 ${c.pacsSeries} 序列`
+        : `解析 ${res.data.parsedRecordCnt} 条`;
       notify(
-        `离线数据包已入湖暂存：批次 ${res.data.batchId}（共 ${res.data.fileCount} 个文件，解析 ${res.data.parsedRecordCnt} 条）`,
+        `批次 ${res.data.batchId} 已持久化入库（共 ${res.data.fileCount} 个文件，${summaryTxt}）`,
         "success"
       );
     } catch (err) {
@@ -298,12 +340,37 @@ export const IngestionPage: React.FC = () => {
     try {
       const res = await governanceClient.triggerChannelSync(conn.connId, channel);
       setConnections(governanceClient.getConnectionsSnapshot());
+      bumpRefresh();
       notify(
         `通道 ${conn.connId} 增量同步完成：新增贴源事件 ${res.data.stagedCount} 条`,
         "success"
       );
     } finally {
       setSyncingConnId(null);
+    }
+  };
+
+  const handleCreateNewDb = async () => {
+    if (!newDbName.trim()) {
+      notify("请输入医生个人科研数据库名称", "warning");
+      return;
+    }
+    setCreatingDb(true);
+    try {
+      await createWorkspace({
+        hospitalName: newDbName.trim(),
+        ownerName: newDbOwner.trim() || "林主治医师",
+        description: newDbDesc.trim() || "医生本地上传多模态专病科研数据库",
+        withSampleCases: newDbWithSeed,
+      });
+      setNewDbOpen(false);
+      setNewDbName("");
+      setNewDbDesc("");
+      setLastUploadedBatch(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "新建科研库失败", "danger");
+    } finally {
+      setCreatingDb(false);
     }
   };
 
@@ -314,12 +381,18 @@ export const IngestionPage: React.FC = () => {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">数据接入</h1>
+          <h1 className="page-title">数据接入 · {activeTenant?.hospitalName || "科研数据库"}</h1>
           <p className="page-desc">
-            通道 A（医院中台 / 只读备库增量采集）与通道 B（离线多模态 ZIP/目录导入与字段映射模板）统一汇入 ODS 贴源缓冲层。
+            支持医生本地上传 ZIP 压缩包 / 多模态文件夹直接构建持久化个人科研数据库，亦兼容院内中台与只读备库增量接入。
           </p>
         </div>
         <div className="page-actions">
+          <a className="btn" href={governanceClient.getSampleZipUrl()}>
+            下载标准示例包 (.zip)
+          </a>
+          <button type="button" className="btn" onClick={() => setNewDbOpen(true)}>
+            新建个人科研库
+          </button>
           <button
             type="button"
             className="btn"
@@ -474,6 +547,25 @@ export const IngestionPage: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {lastUploadedBatch && (
+                <div className="inline-banner info" style={{ marginBottom: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>
+                    最近入库批次 <strong className="mono">{lastUploadedBatch.batchId}</strong>（{lastUploadedBatch.packageName}）：
+                    共 {lastUploadedBatch.fileCount} 个文件
+                    {lastUploadedBatch.ingestedCounts
+                      ? ` · 就诊 ${lastUploadedBatch.ingestedCounts.visits} / 检验 ${lastUploadedBatch.ingestedCounts.labs} / 病历 ${lastUploadedBatch.ingestedCounts.emrDocs} / 影像 ${lastUploadedBatch.ingestedCounts.pacsSeries}`
+                      : ""}
+                    {lastUploadedBatch.unmappedColumns && lastUploadedBatch.unmappedColumns.length > 0
+                      ? ` · ${lastUploadedBatch.unmappedColumns.length} 个文件含待映射字段`
+                      : ""}
+                  </span>
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <button type="button" className="btn-link" onClick={() => setInspectBatch(lastUploadedBatch)}>查看批次清单</button>
+                    <button type="button" className="btn-link" onClick={() => setLastUploadedBatch(null)}>关闭</button>
+                  </div>
+                </div>
+              )}
 
               <div className="form-grid form-grid-4" style={{ marginTop: 14 }}>
                 <div className="field-group">
@@ -773,6 +865,7 @@ export const IngestionPage: React.FC = () => {
                     <th>应用模板</th>
                     <th>解析状态</th>
                     <th>导入时间</th>
+                    <th>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -804,10 +897,15 @@ export const IngestionPage: React.FC = () => {
                                 ? "danger"
                                 : "info"
                           }
-                          label={b.parseStatus === "STAGED" ? "已入湖贴源" : b.parseStatus}
+                          label={b.parseStatus === "STAGED" ? "已入库" : b.parseStatus}
                         />
                       </td>
                       <td className="mono text-secondary">{b.createdAt}</td>
+                      <td>
+                        <button type="button" className="btn-link" onClick={() => setInspectBatch(b)}>
+                          查看清单
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -952,6 +1050,108 @@ export const IngestionPage: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 新建医生个人科研数据库弹窗 */}
+      {newDbOpen && (
+        <div className="modal-backdrop" onClick={() => setNewDbOpen(false)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">新建医生个人科研数据库</h3>
+              <button type="button" className="btn-icon" onClick={() => setNewDbOpen(false)} aria-label="关闭">
+                <IconClose />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="field-group">
+                <label className="field-label">科研数据库名称</label>
+                <input
+                  type="text"
+                  placeholder="如：张医生_早期肺腺癌随访科研库"
+                  value={newDbName}
+                  onChange={(e) => setNewDbName(e.target.value)}
+                />
+              </div>
+              <div className="field-group">
+                <label className="field-label">课题负责人 / 医师</label>
+                <input type="text" value={newDbOwner} onChange={(e) => setNewDbOwner(e.target.value)} />
+              </div>
+              <div className="field-group">
+                <label className="field-label">科研库说明</label>
+                <textarea rows={2} placeholder="记录专病方向、纳排范围与数据来源" value={newDbDesc} onChange={(e) => setNewDbDesc(e.target.value)} />
+              </div>
+              <label className="batch-check-row" style={{ fontSize: 12.5, cursor: "pointer" }}>
+                <input type="checkbox" checked={newDbWithSeed} onChange={(e) => setNewDbWithSeed(e.target.checked)} />
+                <span>预置多模态演示病例（取消勾选则创建纯净空白个人科研库）</span>
+              </label>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn" onClick={() => setNewDbOpen(false)}>取消</button>
+              <button type="button" className="btn btn-primary" disabled={creatingDb} onClick={handleCreateNewDb}>
+                {creatingDb ? "创建中..." : "确认创建并切换"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 批次逐文件解析清单抽屉 */}
+      {inspectBatch && (
+        <div className="overlay-backdrop" onClick={() => setInspectBatch(null)}>
+          <aside className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-header">
+              <div>
+                <h3 className="drawer-title">导入批次清单 · {inspectBatch.batchId}</h3>
+                <div className="drawer-sub mono">{inspectBatch.packageName} · {inspectBatch.createdAt}</div>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => setInspectBatch(null)}>
+                <IconClose size={14} /> 关闭
+              </button>
+            </div>
+            <div className="drawer-body">
+              <div className="kv-grid" style={{ marginBottom: 12 }}>
+                <div className="kv-item"><div className="kv-key">文件总数 / 入库记录</div><div className="kv-val mono">{inspectBatch.fileCount} 文件 / {inspectBatch.parsedRecordCnt} 条</div></div>
+                <div className="kv-item"><div className="kv-key">应用模板</div><div className="kv-val">{inspectBatch.templateName || "自动识别"}</div></div>
+                {inspectBatch.storagePath && (
+                  <div className="kv-item" style={{ gridColumn: "1 / -1" }}><div className="kv-key">本地落盘目录</div><div className="kv-val mono" style={{ fontSize: 11.5 }}>{inspectBatch.storagePath}</div></div>
+                )}
+              </div>
+
+              {inspectBatch.unmappedColumns && inspectBatch.unmappedColumns.length > 0 && (
+                <div className="inline-banner warning" style={{ marginBottom: 12, display: "block" }}>
+                  <strong>待字段映射提醒（{inspectBatch.unmappedColumns.length} 个文件）：</strong>
+                  {inspectBatch.unmappedColumns.map((u, idx) => (
+                    <div key={idx} className="mono" style={{ fontSize: 11.5, marginTop: 4 }}>
+                      · {u.file}：[{u.columns.join(", ")}]
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="table-wrap" style={{ border: "1px solid var(--border-default)", borderRadius: 4 }}>
+                <table className="data-table">
+                  <thead>
+                    <tr><th>文件路径</th><th>模态</th><th>大小</th><th>解析详情</th></tr>
+                  </thead>
+                  <tbody>
+                    {(inspectBatch.manifest ?? []).length === 0 ? (
+                      <tr><td colSpan={4} className="empty-state">该批次无逐文件清单记录</td></tr>
+                    ) : (
+                      (inspectBatch.manifest ?? []).map((f, idx) => (
+                        <tr key={`${f.relativePath}_${idx}`}>
+                          <td className="mono" style={{ fontSize: 12 }}>{f.relativePath}</td>
+                          <td><span className="neutral-chip mono">{f.modality}</span></td>
+                          <td className="mono">{formatBytes(f.size)}</td>
+                          <td style={{ fontSize: 12 }}>{f.detail}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </aside>
         </div>
       )}
     </div>

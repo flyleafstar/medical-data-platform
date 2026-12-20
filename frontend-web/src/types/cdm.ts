@@ -28,6 +28,10 @@ export interface DicomSeriesOccurrence {
   pixelDeidVerified: boolean;
   sliceContinuityPass: boolean;
   dicomwebWadoUri: string;
+  findings?: string;
+  impression?: string;
+  studyDateShifted?: string;
+  alignmentSource?: string;
 }
 
 export interface LisMeasurementDetail {
@@ -42,6 +46,9 @@ export interface LisMeasurementDetail {
   rangeLow: number | null;
   rangeHigh: number | null;
   abnormalFlag: "NORMAL" | "HIGH" | "LOW" | "CRITICAL_PANIC";
+  localCode?: string;
+  refRange?: string;
+  alignmentSource?: string;
 }
 
 export interface EmrStructuredNote {
@@ -59,9 +66,22 @@ export interface EmrStructuredNote {
   }>;
 }
 
+export interface ImageRoiBBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface ImageFeatureFinding {
   imageFeatureId: string;
   imageOccurrenceId: string;
+  sliceIndex?: number;
+  geometryType?: "BBOX" | "POLYGON" | "RULER";
+  bbox?: ImageRoiBBox;
+  polygon?: number[][];
+  rulerMm?: number | null;
+  huMean?: number | null;
   findingTypeStd: string;
   anatomicSiteStd: string;
   lateralityStd: "LEFT" | "RIGHT" | "BILATERAL" | "UNPAIRED";
@@ -69,7 +89,10 @@ export interface ImageFeatureFinding {
   solidRatioPct: number | null;
   stenosisPct: number | null;
   radsGrade: string | null;
-  extractorProvenance: "QWEN3_REPORT_NLP" | "MONAI_SEG_MODEL" | "RADIOLOGIST_QC";
+  extractorProvenance: "QWEN3_REPORT_NLP" | "MONAI_SEG_MODEL" | "MEDSAM_PROMPT" | "RADIOLOGIST_QC" | string;
+  annotator?: string;
+  note?: string;
+  updatedAt?: string;
 }
 
 export interface EpisodeLineageNode {
@@ -106,6 +129,9 @@ export interface MultimodalEpisode {
   conflictDetail?: string;
   hba1cValue?: number | null;
   pipelineStage?: PipelineStage;
+  annotationStage?: string;
+  rawSyxh?: string;
+  localDiagName?: string;
   lisDetails?: LisMeasurementDetail[];
   emrNotes?: EmrStructuredNote[];
   imageFeatures?: ImageFeatureFinding[];
@@ -127,10 +153,15 @@ export interface CrossModalSearchRequest {
   icd10Prefix?: string;
   dateFrom?: string;
   dateTo?: string;
+  archivedOnly?: boolean;
+  annotatedOnly?: boolean;
 }
 
 export interface CrossModalSearchResponse {
   total: number;
+  uniquePatients?: number;
+  negatedFilteredCount?: number;
+  intentConcepts?: string[];
   items: MultimodalEpisode[];
   latencyMs?: number;
   rerankModel?: string;
@@ -153,16 +184,33 @@ export interface DatasourceConnection {
   updatedAt: string;
 }
 
+export interface BatchFileManifestItem {
+  relativePath: string;
+  ext?: string;
+  size: number;
+  modality: string;
+  mappingStatus: string;
+  headers?: string[];
+  unmappedColumns?: string[];
+  rowCount?: number;
+  detail: string;
+}
+
 export interface ImportBatchRecord {
   batchId: string;
   packageName: string;
+  sourceType?: string;
   sourceDept: string;
+  storagePath?: string;
   modalitiesIncluded: string[];
   fileCount: number;
   parsedRecordCnt: number;
   hasForeignApplyNo: boolean;
   parseStatus: "UPLOADING" | "PARSING" | "STAGED" | "FAILED";
   templateName?: string;
+  manifest?: BatchFileManifestItem[];
+  unmappedColumns?: Array<{ file: string; domain: string; columns: string[] }>;
+  ingestedCounts?: { visits: number; labs: number; emrDocs: number; pacsSeries: number };
   createdBy: string;
   createdAt: string;
 }
@@ -340,6 +388,17 @@ export interface FusionWindowPolicy {
   pacsWindowPostDays: number;
   pathologyPostDays: number;
   priorityExactKey: boolean;
+  deptMatchHint?: string;
+}
+
+export interface OrphanModalityRecord {
+  modality: "LIS" | "EMR" | "PACS";
+  recordId: string;
+  personId: string;
+  eventDate: string;
+  summary: string;
+  reason: string;
+  candidateEpisodeIds: string[];
 }
 
 export interface ArchiveLedgerRecord {
@@ -376,11 +435,248 @@ export interface WorkspaceTenant {
   tenantCode: string;
   hospitalName: string;
   orgCode: string;
-  deployMode: "PRIVATE_XINCHUANG" | "SELF_USE" | "MULTICENTER_SAAS";
+  deployMode: "PRIVATE_XINCHUANG" | "SELF_USE" | "MULTICENTER_SAAS" | "LOCAL_RESEARCH_DB";
   sm4KeyAlias: string;
   licenseFingerprint: string;
   expireAt: string;
   status: "ACTIVE" | "EXPIRING_SOON" | "SUSPENDED";
+  ownerName?: string;
+  description?: string;
+  caseCount?: number;
+  datasetCount?: number;
+}
+
+/* ==================== 9. 临床多模态标注工作台 ==================== */
+
+export type EntityAssertion = "AFFIRMED" | "NEGATED" | "HISTORICAL" | "FAMILY_HISTORY";
+
+export interface AnnotationEntitySpan {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  label: string;
+  assertion: EntityAssertion;
+  stdCode?: string;
+  source?: string;
+}
+
+export interface AnnotationEntitySchemaItem {
+  label: string;
+  color: string;
+  bg: string;
+  stdVocab: string;
+}
+
+export interface AnnotationRelationSchemaItem {
+  code: string;
+  label: string;
+  fromLabels: string[];
+  toLabels: string[];
+  color: string;
+}
+
+export interface AnnotationRelationItem {
+  id: string;
+  fromSpanId: string;
+  toSpanId: string;
+  fromText: string;
+  toText: string;
+  relationType: string;
+  relationLabel: string;
+  source?: string;
+}
+
+export interface PathologySlideRecord {
+  slideId: string;
+  episodeId: string;
+  specimenNo: string;
+  stainType: string;
+  objectiveMag: string;
+  organSite: string;
+  histologyDiag: string;
+  widthPx: number;
+  heightPx: number;
+  mppUm: number;
+  imageUrl: string;
+}
+
+export interface PathologyAnnotationRecord {
+  pathAnnoId: string;
+  episodeId: string;
+  slideId: string;
+  geometryType: "POLYGON" | "POINT";
+  coordinates: number[][];
+  cellClass: string;
+  qupathColor: string;
+  positivePct: number | null;
+  areaUm2: number | null;
+  provenance: string;
+  annotator: string;
+  note: string;
+  updatedAt: string;
+}
+
+export interface PreannotationEngineRecord {
+  engineId: string;
+  engineCode: string;
+  engineName: string;
+  protocolType: string;
+  modalityScope: string;
+  licenseSpdx: string;
+  endpointUrl: string;
+  modelName: string;
+  hasAuthToken?: boolean;
+  enabled: boolean;
+  fallbackMode: string;
+  lastStatus: string;
+  lastLatencyMs: number;
+  updatedAt: string;
+  probeDetail?: string;
+}
+
+export interface PacsSeriesViewerMetadata {
+  pacsId: string;
+  sourceMode: "HOSPITAL_UPLOADED_DICOM" | "BUILTIN_CLINICAL_SAMPLE_DICOM" | "SYNTHETIC_FALLBACK";
+  isUploadedMultiSlice: boolean;
+  sliceCount: number;
+  nominalSliceCount: number;
+  modality: string;
+  transferSyntaxUid: string;
+  isCompressed: boolean;
+  rows: number;
+  cols: number;
+  pixelSpacingMm: number;
+  sliceThicknessMm: number | null;
+  bitsAllocated: number;
+  bitsStored: number;
+  windowCenter: number;
+  windowWidth: number;
+  rescaleIntercept: number;
+  rescaleSlope: number;
+  manufacturer: string;
+  modelName: string;
+  protocolName: string;
+  imageType: string;
+}
+
+export interface ImagePresegmentationResult {
+  engineCode: string;
+  mode: string;
+  latencyMs: number;
+  geometryType: "POLYGON" | "BBOX";
+  bbox?: ImageRoiBBox;
+  polygon?: number[][];
+  coordinates?: number[][];
+  maxDiameterMm?: number | null;
+  solidRatioPct?: number | null;
+  huMean?: number | null;
+  laterality?: "LEFT" | "RIGHT" | "BILATERAL" | "UNPAIRED";
+  findingType?: string;
+  anatomicSite?: string;
+  radsGrade?: string;
+  cellClass?: string;
+  qupathColor?: string;
+  positivePct?: number | null;
+  areaUm2?: number | null;
+}
+
+export interface AnnotationTaskRecord {
+  taskId: string;
+  episodeId: string;
+  personId: string;
+  docId: string;
+  deptName: string;
+  primaryIcd10Code: string;
+  primaryIcd10Name: string;
+  patientGender: string;
+  patientAgeBand: string;
+  anchorEventDate: string;
+  stage: "PRE_LABELED" | "IN_REVIEW" | "ARBITRATING" | "APPROVED";
+  deidText: string;
+  allowlistHits: string[];
+  aiSpans: AnnotationEntitySpan[];
+  annotatorASpans: AnnotationEntitySpan[];
+  annotatorBSpans: AnnotationEntitySpan[];
+  finalSpans: AnnotationEntitySpan[];
+  relations?: AnnotationRelationItem[];
+  phenotype: {
+    riskStratification?: string;
+    primaryOutcomeConfirmed?: boolean;
+    cohortEligible?: string;
+    clinicalNote?: string;
+  };
+  iaaF1: number;
+  annotatorA: string;
+  annotatorB: string;
+  arbitrator: string;
+  note: string;
+  updatedAt: string;
+  pacsSeriesList: DicomSeriesOccurrence[];
+  imageFeatures: ImageFeatureFinding[];
+  pathologySlides?: PathologySlideRecord[];
+  pathologyAnnotations?: PathologyAnnotationRecord[];
+  lisDetails: LisMeasurementDetail[];
+}
+
+export interface AnnotationWorkspaceData {
+  entitySchema: AnnotationEntitySchemaItem[];
+  relationSchema?: AnnotationRelationSchemaItem[];
+  assertionOptions: Array<{ code: EntityAssertion; label: string }>;
+  preannotationEngines?: PreannotationEngineRecord[];
+  summary: {
+    totalTasks: number;
+    approvedCount: number;
+    arbitratingCount: number;
+    avgIaaF1: number;
+    totalImageRois: number;
+    totalPathologyAnnotations?: number;
+    totalRelations?: number;
+  };
+  tasks: AnnotationTaskRecord[];
+}
+
+/* ==================== 10. 版本化科研数据集与导出 ==================== */
+
+export interface DatasetSplitConfig {
+  trainRatio: number;
+  valRatio: number;
+  testRatio?: number;
+  seed: number;
+}
+
+export interface ResearchDatasetStats {
+  patientCount: number;
+  episodeCount: number;
+  trainPatients: number;
+  valPatients: number;
+  testPatients: number;
+  trainEpisodes: number;
+  valEpisodes: number;
+  testEpisodes: number;
+  crossSplitPatientOverlap: number;
+  annotatedEpisodes: number;
+  pacsEpisodes: number;
+  roiCount: number;
+}
+
+export interface ResearchDatasetRecord {
+  datasetId: string;
+  name: string;
+  versionTag: string;
+  description: string;
+  filterCriteria: Record<string, unknown>;
+  splitConfig: DatasetSplitConfig;
+  episodeIds: string[];
+  splits: Record<string, "TRAIN" | "VAL" | "TEST">;
+  stats: ResearchDatasetStats;
+  sm3Fingerprint: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface ResearchDatasetDetail extends ResearchDatasetRecord {
+  samples: Array<MultimodalEpisode & { split: "TRAIN" | "VAL" | "TEST" }>;
 }
 
 export interface PlatformTaskRecord {

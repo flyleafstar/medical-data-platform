@@ -19,6 +19,7 @@ EXPECTED_FILES: Dict[str, str] = {
     "02_doris_multimodal_cdm.sql": "DORIS",
     "03_dm8_rbac_approval_mapping.sql": "DM8",
     "04_doris_vector_and_lineage.sql": "DORIS",
+    "05_dm8_annotation_and_dataset.sql": "DM8",
 }
 
 # Known global-scope metadata tables in baseline 01_dm8_governance_meta.sql
@@ -65,6 +66,16 @@ EXPECTED_TABLES_BY_FILE: Dict[str, Set[str]] = {
         "cdm_episode_search_index",
         "dws_dept_quality_daily",
         "dwd_archive_version_history",
+    },
+    "05_dm8_annotation_and_dataset.sql": {
+        "GOV_FUSION_MANUAL_LINK",
+        "GOV_ANNOTATION_TASK",
+        "MI_IMAGE_ROI_ANNOTATION",
+        "GOV_RESEARCH_DATASET",
+        "GOV_DATASET_PATIENT_SPLIT",
+        "MI_PATHOLOGY_SLIDE",
+        "MI_PATHOLOGY_ANNOTATION",
+        "GOV_PREANNOTATION_ENGINE",
     },
 }
 

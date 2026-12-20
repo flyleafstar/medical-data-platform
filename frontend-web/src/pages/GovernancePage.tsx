@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { governanceClient } from "../api/governanceClient";
 import { StatusDot } from "../components/StatusDot";
 import { usePlatform } from "../context/PlatformContext";
@@ -46,12 +46,16 @@ const NORMALIZATION_OPERATORS = [
 ];
 
 export const GovernancePage: React.FC = () => {
-  const { notify } = usePlatform();
+  const { notify, refreshTrigger, bumpRefresh } = usePlatform();
   const [activeTab, setActiveTab] = useState<GovTab>("concepts");
 
   const [mappings, setMappings] = useState<ConceptMappingRecord[]>(() =>
     governanceClient.getConceptMappingsSnapshot()
   );
+
+  useEffect(() => {
+    setMappings(governanceClient.getConceptMappingsSnapshot());
+  }, [refreshTrigger]);
   const [domainFilter, setDomainFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [keyword, setKeyword] = useState("");
@@ -82,9 +86,10 @@ export const GovernancePage: React.FC = () => {
     return true;
   });
 
-  const handleReview = (mapId: string, mapStatus: "APPROVED" | "REJECTED") => {
-    const next = governanceClient.updateConceptMapping(mapId, { mapStatus });
+  const handleReview = async (mapId: string, mapStatus: "APPROVED" | "REJECTED") => {
+    const next = await governanceClient.upsertConceptAsync({ mapStatus }, mapId);
     setMappings(next);
+    bumpRefresh();
     notify(
       `术语映射 ${mapId} 已${mapStatus === "APPROVED" ? "审核通过并下发标准词库" : "驳回"}`,
       mapStatus === "APPROVED" ? "success" : "warning"
@@ -98,28 +103,32 @@ export const GovernancePage: React.FC = () => {
     setEditVocab(rec.stdVocabulary);
   };
 
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!editing || !editCode.trim() || !editName.trim()) {
       notify("标准编码与标准名称不能为空", "warning");
       return;
     }
-    const next = governanceClient.updateConceptMapping(editing.mapId, {
-      stdCode: editCode.trim(),
-      stdName: editName.trim(),
-      stdVocabulary: editVocab.trim() || editing.stdVocabulary,
-      mapStatus: "APPROVED",
-    });
+    const next = await governanceClient.upsertConceptAsync(
+      {
+        stdCode: editCode.trim(),
+        stdName: editName.trim(),
+        stdVocabulary: editVocab.trim() || editing.stdVocabulary,
+        mapStatus: "APPROVED",
+      },
+      editing.mapId
+    );
     setMappings(next);
     setEditing(null);
+    bumpRefresh();
     notify(`术语映射 ${editing.mapId} 已修正标准目标码并审核通过`, "success");
   };
 
-  const handleAddMapping = () => {
+  const handleAddMapping = async () => {
     if (!newLocalCode.trim() || !newLocalTerm.trim() || !newStdCode.trim() || !newStdName.trim()) {
       notify("请完整填写本地编码、本地名称及目标标准编码/名称", "warning");
       return;
     }
-    const next = governanceClient.addConceptMapping({
+    const next = await governanceClient.upsertConceptAsync({
       domainId: newDomain,
       vendorTag: newVendor.trim() || "CUSTOM",
       localCode: newLocalCode.trim(),
@@ -136,6 +145,7 @@ export const GovernancePage: React.FC = () => {
     setNewLocalTerm("");
     setNewStdCode("");
     setNewStdName("");
+    bumpRefresh();
     notify("已新增手工标准术语映射并生效", "success");
   };
 

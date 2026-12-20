@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { governanceClient } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import { IconClose } from "./Icons";
@@ -7,6 +8,7 @@ import { StatusDot } from "./StatusDot";
 type DrawerTab = "overview" | "lis" | "emr" | "pacs" | "lineage";
 
 export const Episode360Drawer: React.FC = () => {
+  const navigate = useNavigate();
   const { drawerEpisode, closeEpisodeDrawer, openEpisodeDrawer, notify, bumpRefresh } =
     usePlatform();
   const [activeTab, setActiveTab] = useState<DrawerTab>("overview");
@@ -16,6 +18,16 @@ export const Episode360Drawer: React.FC = () => {
 
   const ep = drawerEpisode;
   const canArchive = !ep.archiveNo && ep.crossModalQcStatus === "PASS";
+
+  const handleUnlinkModality = async (modality: "LIS" | "PACS", recordId: string) => {
+    try {
+      await governanceClient.manualFusionLink(ep.episodeId, modality, recordId, "UNLINK", "360° 档案中人工解绑");
+      bumpRefresh();
+      notify(`已将 ${modality} 记录 ${recordId} 解绑并退回孤儿池`, "info");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "解绑失败", "danger");
+    }
+  };
 
   const handleQuickArchive = async () => {
     setArchiving(true);
@@ -66,6 +78,17 @@ export const Episode360Drawer: React.FC = () => {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const targetId = ep.episodeId;
+                closeEpisodeDrawer();
+                navigate(`/annotation?episodeId=${encodeURIComponent(targetId)}`);
+              }}
+            >
+              前往临床标注
+            </button>
             {canArchive && (
               <button
                 type="button"
@@ -258,12 +281,13 @@ export const Episode360Drawer: React.FC = () => {
                         <th>参考区间</th>
                         <th>状态标记</th>
                         <th>偏移检验时间</th>
+                        <th>操作</th>
                       </tr>
                     </thead>
                     <tbody>
                       {(ep.lisDetails ?? []).length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="empty-state">
+                          <td colSpan={8} className="empty-state">
                             当前事件包暂无已展开的 LIS 明细记录
                           </td>
                         </tr>
@@ -274,7 +298,7 @@ export const Episode360Drawer: React.FC = () => {
                             <td>
                               <div>{row.localItemName}</div>
                               <div className="text-muted" style={{ fontSize: 11 }}>
-                                {row.loincStdName}
+                                {row.loincStdName}{row.alignmentSource ? ` · ${row.alignmentSource}` : ""}
                               </div>
                             </td>
                             <td className="mono" style={{ fontWeight: 600 }}>
@@ -298,6 +322,11 @@ export const Episode360Drawer: React.FC = () => {
                               )}
                             </td>
                             <td className="mono text-secondary">{row.measureTimeShifted}</td>
+                            <td>
+                              <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("LIS", row.measurementId)}>
+                                解绑
+                              </button>
+                            </td>
                           </tr>
                         ))
                       )}
@@ -406,7 +435,12 @@ export const Episode360Drawer: React.FC = () => {
                       <span className="panel-title">{series.stdProtocolName}</span>
                       <span className="panel-subtitle mono">{series.stdProtocolCode}</span>
                     </div>
-                    <span className="neutral-chip">{series.modalityCode}</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="neutral-chip">{series.modalityCode}</span>
+                      <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("PACS", series.imageOccurrenceId)}>
+                        解绑序列
+                      </button>
+                    </div>
                   </div>
                   <div className="panel-body">
                     <div className="kv-grid">

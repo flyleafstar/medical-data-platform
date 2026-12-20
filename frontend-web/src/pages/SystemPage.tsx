@@ -3,7 +3,6 @@ import { governanceClient } from "../api/governanceClient";
 import { StatusDot } from "../components/StatusDot";
 import { ThroughputChart } from "../components/ThroughputChart";
 import { usePlatform } from "../context/PlatformContext";
-import { computeDemoSm3Hex } from "../mock/demoData";
 import type { PlatformTaskRecord, Sm3AuditRecord, WorkspaceTenant } from "../types/cdm";
 
 type SystemTab = "tenants" | "tasks" | "audit";
@@ -62,12 +61,12 @@ export const SystemPage: React.FC = () => {
     setEditSm4Alias(t.sm4KeyAlias);
   };
 
-  const handleSaveTenant = () => {
+  const handleSaveTenant = async () => {
     if (!editingTenant || !editHospName.trim() || !editSm4Alias.trim()) {
-      notify("医院名称与 SM4 密钥别名不能为空", "warning");
+      notify("医院/科研库名称与 SM4 密钥别名不能为空", "warning");
       return;
     }
-    governanceClient.updateTenantConfig(editingTenant.tenantId, {
+    await governanceClient.updateTenantConfigAsync(editingTenant.tenantId, {
       hospitalName: editHospName.trim(),
       deployMode: editDeployMode,
       sm4KeyAlias: editSm4Alias.trim(),
@@ -78,33 +77,22 @@ export const SystemPage: React.FC = () => {
     notify(`工作空间 ${editingTenant.tenantCode} 配置已更新并写入 SM3 审计链`, "success");
   };
 
-  const handleVerifyAuditChain = () => {
+  const handleVerifyAuditChain = async () => {
+    const res = await governanceClient.verifyAuditChainOnline();
     const latest = governanceClient.getAuditChainSnapshot();
     setAuditLogs(latest);
-    let brokenAt: number | null = null;
-    for (let i = 0; i < latest.length; i++) {
-      const curr = latest[i];
-      const expectedPrev = i === 0 ? "0".repeat(64) : latest[i - 1].currSm3Hash;
-      const expectedCurr = computeDemoSm3Hex(
-        `${expectedPrev}|${curr.auditId}|${curr.moduleCode}|${curr.actionName}|${curr.targetKey}|${curr.changePayload}`
-      );
-      if (curr.prevSm3Hash !== expectedPrev || curr.currSm3Hash !== expectedCurr) {
-        brokenAt = curr.auditId;
-        break;
-      }
-    }
-    if (brokenAt === null) {
+    if (res.data.valid) {
       setAuditVerifyMsg({
         ok: true,
-        detail: `SM3 链式防篡改校验通过：全部 ${latest.length} 条审计记录前后哈希连续一致，未检出篡改迹象。`,
+        detail: `国密 SM3 链式防篡改校验通过：全部 ${res.data.checkedCount} 条审计记录前后哈希连续一致，未检出篡改迹象。`,
       });
-      notify(`SM3 审计链完整性校验通过 (${latest.length}/${latest.length})`, "success");
+      notify(`SM3 审计链完整性校验通过 (${res.data.checkedCount}/${res.data.checkedCount})`, "success");
     } else {
       setAuditVerifyMsg({
         ok: false,
-        detail: `校验异常：AUDIT_ID=${brokenAt} 处检测到哈希链断裂。`,
+        detail: `校验异常：AUDIT_ID=${res.data.brokenAuditIds.join(",")} 处检测到哈希链断裂。`,
       });
-      notify(`SM3 审计链校验发现异常 (AUDIT_ID=${brokenAt})`, "danger");
+      notify(`SM3 审计链校验发现异常`, "danger");
     }
   };
 
@@ -398,37 +386,33 @@ export const SystemPage: React.FC = () => {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>审计 ID</th>
-                    <th>业务模块</th>
+                    <th>ID</th>
+                    <th>模块</th>
                     <th>操作事件</th>
                     <th>目标主键</th>
                     <th>操作人</th>
                     <th>变更摘要</th>
-                    <th>前序 SM3 哈希</th>
-                    <th>当前 SM3 哈希</th>
+                    <th>当前 SM3 链哈希</th>
                     <th>记录时间</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {[...auditLogs].reverse().map((log) => (
+                  {auditLogs.map((log) => (
                     <tr key={log.auditId}>
                       <td className="mono">{log.auditId}</td>
-                      <td>
+                      <td style={{ whiteSpace: "nowrap" }}>
                         <span className="neutral-chip">{log.moduleCode}</span>
                       </td>
-                      <td className="mono">{log.actionName}</td>
-                      <td className="mono">{log.targetKey}</td>
-                      <td>{log.operatorId}</td>
-                      <td className="mono text-secondary" style={{ maxWidth: 220, wordBreak: "break-all" }}>
+                      <td className="mono" style={{ fontSize: 11.5 }}>{log.actionName}</td>
+                      <td className="mono" style={{ fontSize: 11.5 }}>{log.targetKey}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{log.operatorId}</td>
+                      <td className="mono text-secondary" style={{ maxWidth: 260, fontSize: 11.5, wordBreak: "break-word" }}>
                         {log.changePayload}
                       </td>
-                      <td className="mono text-muted" title={log.prevSm3Hash}>
-                        {log.prevSm3Hash.slice(0, 12)}...
-                      </td>
-                      <td className="mono text-primary-blue" title={log.currSm3Hash}>
+                      <td className="mono text-primary-blue" style={{ whiteSpace: "nowrap", fontSize: 11.5 }} title={`Prev: ${log.prevSm3Hash}\nCurr: ${log.currSm3Hash}`}>
                         {log.currSm3Hash.slice(0, 12)}...
                       </td>
-                      <td className="mono text-secondary">{log.createdAt}</td>
+                      <td className="mono text-secondary" style={{ whiteSpace: "nowrap", fontSize: 11.5 }}>{log.createdAt}</td>
                     </tr>
                   ))}
                 </tbody>

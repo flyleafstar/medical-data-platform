@@ -2,7 +2,9 @@ import React from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { PlatformProvider } from "./context/PlatformContext";
+import { AnnotationPage } from "./pages/AnnotationPage";
 import { ArchivePage } from "./pages/ArchivePage";
+import { DatasetsPage } from "./pages/DatasetsPage";
 import { FusionPage } from "./pages/FusionPage";
 import { GovernancePage } from "./pages/GovernancePage";
 import { IngestionPage } from "./pages/IngestionPage";
@@ -23,7 +25,9 @@ export const App: React.FC = () => {
             <Route path="/quality" element={<QualityPage />} />
             <Route path="/governance" element={<GovernancePage />} />
             <Route path="/fusion" element={<FusionPage />} />
+            <Route path="/annotation" element={<AnnotationPage />} />
             <Route path="/archive" element={<ArchivePage />} />
+            <Route path="/datasets" element={<DatasetsPage />} />
             <Route path="/search" element={<SearchPage />} />
             <Route path="/system" element={<SystemPage />} />
             <Route path="*" element={<Navigate to="/ingestion" replace />} />

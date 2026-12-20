@@ -7,7 +7,7 @@ import type { QcIssueRecord, QcRule, SaveQcRuleRequest } from "../types/cdm";
 type QualityTab = "rules" | "issues";
 
 export const QualityPage: React.FC = () => {
-  const { notify, bumpRefresh } = usePlatform();
+  const { notify, bumpRefresh, refreshTrigger } = usePlatform();
   const [activeTab, setActiveTab] = useState<QualityTab>("rules");
 
   const [rules, setRules] = useState<QcRule[]>([]);
@@ -37,8 +37,9 @@ export const QualityPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadRules();
-  }, []);
+    void loadRules();
+    setIssues(governanceClient.getQcIssuesSnapshot());
+  }, [refreshTrigger]);
 
   const handleToggleRule = async (rule: QcRule) => {
     const nextEnabled = !rule.enabled;
@@ -92,11 +93,11 @@ export const QualityPage: React.FC = () => {
     }
   };
 
-  const handleResolveIssue = (
+  const handleResolveIssue = async (
     issue: QcIssueRecord,
     status: "AUTO_CLEANED" | "MANUAL_FIXED" | "QUARANTINED"
   ) => {
-    const next = governanceClient.resolveQcIssue(issue.issueId, status);
+    const next = await governanceClient.resolveQcIssueAsync(issue.issueId, status);
     setIssues(next);
     bumpRefresh();
     notify(
@@ -270,8 +271,8 @@ export const QualityPage: React.FC = () => {
                         />
                       </td>
                       <td className="mono">{rule.hitCount}</td>
-                      <td>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 8, whiteSpace: "nowrap" }}>
                           <button
                             type="button"
                             role="switch"
@@ -282,7 +283,7 @@ export const QualityPage: React.FC = () => {
                           >
                             <span className="switch-thumb" />
                           </button>
-                          <span className="text-secondary" style={{ fontSize: 12 }}>
+                          <span className="text-secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
                             {rule.enabled ? "已启用" : "已停用"}
                           </span>
                         </div>

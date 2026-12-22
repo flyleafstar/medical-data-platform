@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="766" viewBox="0 0 1320 766" role="img" aria-labelledby="title desc">
+<title id="title">从数据接入到受控下载</title>
+<desc id="desc">四类入口。普通资料汇入就诊事件，肿瘤专题保留独立时间轴。科研数据集冻结后，由独立人员发布全库，再双审导出。</desc>
+<style>text {white-space:pre;font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}</style>
+<rect x="1" y="1" width="1318" height="764" rx="17" fill="#FFFFFF" stroke="#CBD9E3" stroke-width="1.6"/>
+<rect x="35" y="25" width="51" height="36" rx="7" fill="#112F48"/>
+<text x="60.5" y="51" font-size="22" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="middle">02</text>
+<text x="102" y="53" font-size="29" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">从数据接入到受控下载</text>
+<text x="1282" y="51" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="end">按数据来源选择路径，按同一规则交付</text>
+<path d="M35 81 L1285 81" fill="none" stroke="#CBD9E3" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="38" y="119" font-size="21" fill="#465F73" font-weight="600" xml:space="preserve" text-anchor="start">数据来源</text>
+<text x="463" y="119" font-size="21" fill="#465F73" font-weight="600" xml:space="preserve" text-anchor="start">校验与处理</text>
+<text x="889" y="119" font-size="21" fill="#465F73" font-weight="600" xml:space="preserve" text-anchor="start">形成的记录</text>
+<rect x="35" y="137" width="375" height="82" rx="10" fill="#EAF1FF"/>
+<text x="53" y="169" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">院内已发布批次</text>
+<text x="53" y="199" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">就诊先行，检验随后</text>
+<path d="M416 177 L446.0 177.0" fill="none" stroke="#1B50A8" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M452 177 L442.0 182.7 L442.0 171.3 Z" fill="#1B50A8" stroke="#1B50A8" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="460" y="137" width="375" height="82" rx="10" fill="#EAF1FF"/>
+<text x="478" y="169" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">Java 重读有效行</text>
+<text x="478" y="199" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">来源批次编号 + 发布版本</text>
+<path d="M841 177 L871.0 177.0" fill="none" stroke="#1B50A8" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M877 177 L867.0 182.7 L867.0 171.3 Z" fill="#1B50A8" stroke="#1B50A8" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="885" y="137" width="400" height="82" rx="10" fill="#EAF1FF"/>
+<text x="903" y="169" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">导入批次与来源关联</text>
+<text x="903" y="199" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">原库撤回或变版，关联库停用</text>
+<rect x="35" y="234" width="375" height="82" rx="10" fill="#EAF1FF"/>
+<text x="53" y="266" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">院内增量</text>
+<text x="53" y="296" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">只读视图或 CSV 变更流</text>
+<path d="M416 274 L446.0 274.0" fill="none" stroke="#1B50A8" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M452 274 L442.0 279.7 L442.0 268.3 Z" fill="#1B50A8" stroke="#1B50A8" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="460" y="234" width="375" height="82" rx="10" fill="#EAF1FF"/>
+<text x="478" y="266" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">预演后核对水位与内容</text>
+<text x="478" y="296" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">同一来源连续序号，整页提交</text>
+<path d="M841 274 L871.0 274.0" fill="none" stroke="#1B50A8" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M877 274 L867.0 279.7 L867.0 268.3 Z" fill="#1B50A8" stroke="#1B50A8" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="885" y="234" width="400" height="82" rx="10" fill="#EAF1FF"/>
+<text x="903" y="266" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">就诊、检验与变更日志</text>
+<text x="903" y="296" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">保留每次执行和撤回依据</text>
+<rect x="35" y="331" width="375" height="82" rx="10" fill="#E5F5F1"/>
+<text x="53" y="363" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">文件与多模态资料</text>
+<text x="53" y="393" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">结构化表、文书、影像、病理</text>
+<path d="M416 371 L446.0 371.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M452 371 L442.0 376.7 L442.0 365.3 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="460" y="331" width="375" height="82" rx="10" fill="#E5F5F1"/>
+<text x="478" y="363" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">校验、解析与原件保护</text>
+<text x="478" y="393" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">映射表头或建立独立资产事件</text>
+<path d="M841 371 L871.0 371.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M877 371 L867.0 376.7 L867.0 365.3 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="885" y="331" width="400" height="82" rx="10" fill="#E5F5F1"/>
+<text x="903" y="363" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">普通科研事件</text>
+<text x="903" y="393" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">主索引、术语、关联与质控共同决定</text>
+<rect x="35" y="428" width="375" height="82" rx="10" fill="#E5F5F1"/>
+<text x="53" y="460" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">肿瘤专题</text>
+<text x="53" y="490" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">MSK-CHORD  /  I-SPY 1</text>
+<path d="M416 468 L446.0 468.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M452 468 L442.0 473.7 L442.0 462.3 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="460" y="428" width="375" height="82" rx="10" fill="#E5F5F1"/>
+<text x="478" y="460" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">校验清单与来源摘要</text>
+<text x="478" y="490" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">按研究分别建立患者病程</text>
+<path d="M841 468 L871.0 468.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M877 468 L867.0 473.7 L867.0 462.3 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="885" y="428" width="400" height="82" rx="10" fill="#E5F5F1"/>
+<text x="903" y="460" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">专题患者与时间轴</text>
+<text x="903" y="490" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">保留研究内标识和相对时间</text>
+<path d="M37 534 L1283 534" fill="none" stroke="#CBD9E3" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="37" y="565" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">交付流程</text>
+<text x="161" y="565" font-size="20" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">普通库以通过质控的事件入组，专题库以研究患者入组。项目版本另验任务复核证据。</text>
+<rect x="35" y="586" width="222" height="83" rx="10" fill="#ECF2F7"/>
+<text x="53" y="618" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">检索与选人</text>
+<text x="53" y="648" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">确认范围和分组</text>
+<path d="M260 627 L280.0 627.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M286 627 L276.0 632.7 L276.0 621.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="292" y="586" width="222" height="83" rx="10" fill="#ECF2F7"/>
+<text x="310" y="618" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">冻结科研集</text>
+<text x="310" y="648" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">内容与清单摘要</text>
+<path d="M517 627 L537.0 627.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M543 627 L533.0 632.7 L533.0 621.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="549" y="586" width="222" height="83" rx="10" fill="#E5F5F1"/>
+<text x="567" y="618" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">发布科研库</text>
+<text x="567" y="648" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">独立审核本轮版本</text>
+<path d="M774 627 L794.0 627.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M800 627 L790.0 632.7 L790.0 621.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="806" y="586" width="222" height="83" rx="10" fill="#ECF2F7"/>
+<text x="824" y="618" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">申请与双审</text>
+<text x="824" y="648" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">限定用途和次数</text>
+<path d="M1031 627 L1051.0 627.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M1057 627 L1047.0 632.7 L1047.0 621.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1063" y="586" width="222" height="83" rx="10" fill="#ECF2F7"/>
+<text x="1081" y="618" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">本人下载</text>
+<text x="1081" y="648" font-size="19" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">校验版本及文件</text>
+<rect x="35" y="692" width="1250" height="50" rx="7" fill="#FFF4DF"/>
+<text x="54" y="725" font-size="20" fill="#8C470A" font-weight="600" xml:space="preserve" text-anchor="start">撤回边界     新版本、撤回、过期或超次会阻止后续下载。已经离开平台的文件仍需线下追踪。</text>
+</svg>

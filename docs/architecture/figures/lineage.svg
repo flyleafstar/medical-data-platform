@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="787" viewBox="0 0 1320 787" role="img" aria-labelledby="title desc">
+<title id="title">一个科研版本如何追溯到来源</title>
+<desc id="desc">左列给出来源，中列给出业务记录，右列给出治理证据。自上而下可按科研库、批次、事件、数据集和申请编号追溯。连线表示业务依赖。</desc>
+<style>text {white-space:pre;font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}</style>
+<rect x="1" y="1" width="1318" height="785" rx="17" fill="#FFFFFF" stroke="#CBD9E3" stroke-width="1.6"/>
+<rect x="35" y="25" width="51" height="36" rx="7" fill="#112F48"/>
+<text x="60.5" y="51" font-size="22" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="middle">04</text>
+<text x="102" y="53" font-size="29" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">一个科研版本如何追溯到来源</text>
+<text x="1282" y="51" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="end">逻辑关联  /  跨库通过网关核验</text>
+<path d="M35 81 L1285 81" fill="none" stroke="#CBD9E3" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="37" y="119" font-size="21" fill="#465F73" font-weight="600" xml:space="preserve" text-anchor="start">来源与范围</text>
+<text x="457" y="119" font-size="21" fill="#465F73" font-weight="600" xml:space="preserve" text-anchor="start">主记录与派生结果</text>
+<text x="878" y="119" font-size="21" fill="#465F73" font-weight="600" xml:space="preserve" text-anchor="start">判断依据与回执</text>
+<rect x="35" y="137" width="374" height="112" rx="10" fill="#EAF1FF"/>
+<text x="53" y="169" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">院内来源  ·  可选</text>
+<text x="53" y="199" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">pilot_objects  →  pilot_source_links</text>
+<text x="53" y="225" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">source_id  +  source_version</text>
+<rect x="456" y="137" width="374" height="112" rx="10" fill="#ECF2F7"/>
+<text x="474" y="169" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">接入批次</text>
+<text x="474" y="199" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">import_batches</text>
+<text x="474" y="225" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">tenant_id  +  batch_id</text>
+<rect x="877" y="137" width="408" height="112" rx="10" fill="#E5F5F1"/>
+<text x="895" y="169" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">文件或增量来源</text>
+<text x="895" y="199" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">上传清单  /  feed_events</text>
+<text x="895" y="225" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">feed  +  seq  /  record_key</text>
+<path d="M413 192 L444.0 192.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M450 192 L440.0 197.7 L440.0 186.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M873 192 L842.0 192.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M836 192 L846.0 186.3 L846.0 197.7 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M643 251 L643.0 266.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M643 272 L637.3 262.0 L648.7 262.0 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="35" y="276" width="374" height="112" rx="10" fill="#EAF1FF"/>
+<text x="53" y="308" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">检验、文书与影像资料</text>
+<text x="53" y="338" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">raw_labs  /  raw_emr_docs</text>
+<text x="53" y="364" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">raw_pacs_series  /  pathology_slides</text>
+<rect x="456" y="276" width="374" height="112" rx="10" fill="#ECF2F7"/>
+<text x="474" y="308" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">就诊锚点与事件视图</text>
+<text x="474" y="338" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">raw_visits  →  episodeId</text>
+<text x="474" y="364" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">personId  +  就诊键  syxh</text>
+<rect x="877" y="276" width="408" height="112" rx="10" fill="#E5F5F1"/>
+<text x="895" y="308" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">生效的治理决定</text>
+<text x="895" y="338" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">identity_changes  /  standard_changes</text>
+<text x="895" y="364" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">fusion_links  /  qc_issue_resolutions</text>
+<path d="M413 331 L444.0 331.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M450 331 L440.0 336.7 L440.0 325.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M873 331 L842.0 331.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M836 331 L846.0 325.3 L846.0 336.7 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M643 390 L643.0 405.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M643 411 L637.3 401.0 L648.7 401.0 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="35" y="415" width="374" height="112" rx="10" fill="#EAF1FF"/>
+<text x="53" y="447" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">项目与治理批次  ·  可选</text>
+<text x="53" y="477" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">research_projects  /  work_batches</text>
+<text x="53" y="503" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">project_tasks  →  project_versions</text>
+<rect x="456" y="415" width="374" height="112" rx="10" fill="#ECF2F7"/>
+<text x="474" y="447" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">科研数据集</text>
+<text x="474" y="477" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">research_datasets</text>
+<text x="474" y="503" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">dataset_id  +  成员与分组</text>
+<rect x="877" y="415" width="408" height="112" rx="10" fill="#E5F5F1"/>
+<text x="895" y="447" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">冻结时的内容与依据</text>
+<text x="895" y="477" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">dataset_snapshots</text>
+<text x="895" y="503" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">清单摘要  +  内容摘要</text>
+<path d="M413 470 L444.0 470.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M450 470 L440.0 475.7 L440.0 464.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M836 470 L866.0 470.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M872 470 L862.0 475.7 L862.0 464.3 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M643 529 L643.0 544.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M643 550 L637.3 540.0 L648.7 540.0 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="35" y="554" width="374" height="112" rx="10" fill="#EAF1FF"/>
+<text x="53" y="586" font-size="22" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">整库发布与本轮编辑者</text>
+<text x="53" y="616" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">workspace_releases</text>
+<text x="53" y="642" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">workspace_editors  /  version</text>
+<rect x="456" y="554" width="374" height="112" rx="10" fill="#ECF2F7"/>
+<text x="474" y="586" font-size="22" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">导出申请与文件</text>
+<text x="474" y="616" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">controlled_exports</text>
+<text x="474" y="642" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">id  +  dataset_id  +  version</text>
+<rect x="877" y="554" width="408" height="112" rx="10" fill="#E5F5F1"/>
+<text x="895" y="586" font-size="22" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">操作与完整性核对</text>
+<text x="895" y="616" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">audit_chain  /  file_hash</text>
+<text x="895" y="642" font-size="18" fill="#27465D" font-weight="400" xml:space="preserve" text-anchor="start">两次审核、下载次数与文件摘要</text>
+<path d="M413 609 L444.0 609.0" fill="none" stroke="#426481" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M450 609 L440.0 614.7 L440.0 603.3 Z" fill="#426481" stroke="#426481" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M836 609 L866.0 609.0" fill="none" stroke="#086A60" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M872 609 L862.0 614.7 L862.0 603.3 Z" fill="#086A60" stroke="#086A60" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="35" y="713" width="1250" height="50" rx="7" fill="#ECF2F7"/>
+<text x="54" y="746" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">读图     箭头表示业务依赖，实际关联须校验 tenant_id。专题库用研究患者 ref 和专题表替代普通就诊事件。</text>
+</svg>

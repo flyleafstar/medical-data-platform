@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="777" viewBox="0 0 1320 777" role="img" aria-labelledby="title desc">
+<title id="title">复核、冻结、发布与导出的责任分工</title>
+<desc id="desc">任务由执行人以外的审核人复核。科研库由本轮未参与编辑的审核人发布。申请人以外的两位不同审核人依次审批导出，申请人再下载。</desc>
+<style>text {white-space:pre;font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}</style>
+<rect x="1" y="1" width="1318" height="775" rx="17" fill="#FFFFFF" stroke="#CBD9E3" stroke-width="1.6"/>
+<rect x="35" y="25" width="51" height="36" rx="7" fill="#112F48"/>
+<text x="60.5" y="51" font-size="22" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="middle">05</text>
+<text x="102" y="53" font-size="29" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">复核、冻结、发布与导出的责任分工</text>
+<text x="1282" y="51" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="end">以项目形成的科研数据集为例</text>
+<path d="M35 81 L1285 81" fill="none" stroke="#CBD9E3" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="35" y="105" width="1250" height="54" rx="8" fill="#112F48"/>
+<text x="52" y="140" font-size="21" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="start">环节</text>
+<text x="287" y="140" font-size="21" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="start">谁能操作</text>
+<text x="598" y="140" font-size="21" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="start">必须满足</text>
+<text x="968" y="140" font-size="21" fill="#FFFFFF" font-weight="600" xml:space="preserve" text-anchor="start">留下的依据</text>
+<rect x="35" y="163" width="1250" height="85" rx="3" fill="#F2F6F9"/>
+<text x="53" y="214" font-size="21" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">01   任务复核</text>
+<text x="287" y="196" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">当前执行人提交</text>
+<text x="287" y="225" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">由其他审核人复核</text>
+<text x="598" y="196" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">范围与资料仍符合要求</text>
+<text x="598" y="225" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">退回后处理并再次提交</text>
+<text x="968" y="196" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">任务提交与复核意见</text>
+<text x="968" y="225" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">任务证据摘要</text>
+<rect x="35" y="250" width="1250" height="85" rx="3" fill="#FFFFFF"/>
+<text x="53" y="301" font-size="21" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">02   冻结版本</text>
+<text x="287" y="283" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">项目负责人或管理员</text>
+<text x="287" y="312" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">需有编辑权限</text>
+<text x="598" y="283" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">治理任务均通过，成员有效</text>
+<text x="598" y="312" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">新版本单独保存</text>
+<text x="968" y="283" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">数据集编号与内容快照</text>
+<text x="968" y="312" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">项目与版本关联</text>
+<rect x="35" y="337" width="1250" height="85" rx="3" fill="#F2F6F9"/>
+<text x="53" y="388" font-size="21" fill="#1B50A8" font-weight="600" xml:space="preserve" text-anchor="start">03   整库发布</text>
+<text x="287" y="370" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">有审核权限的账号</text>
+<text x="287" y="399" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">本轮未参与编辑</text>
+<text x="598" y="370" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">版本一致，有可发布记录</text>
+<text x="598" y="399" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">普通非示例库无开放阻断项</text>
+<text x="968" y="370" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">科研库版本与发布意见</text>
+<text x="968" y="399" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">独立发布记录</text>
+<rect x="35" y="424" width="1250" height="85" rx="3" fill="#FFFFFF"/>
+<text x="53" y="475" font-size="21" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">04   提出申请</text>
+<text x="287" y="457" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">申请人选择已发布数据集</text>
+<text x="287" y="486" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">选择实际交付版本</text>
+<text x="598" y="457" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">用途、格式、时限与次数有效</text>
+<text x="598" y="486" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">核对项目证据与成员有效性</text>
+<text x="968" y="457" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">申请编号与文件摘要</text>
+<text x="968" y="486" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">固定待审文件</text>
+<rect x="35" y="511" width="1250" height="85" rx="3" fill="#F2F6F9"/>
+<text x="53" y="562" font-size="21" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">05   两人审批</text>
+<text x="287" y="544" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">初审人与复审人不同</text>
+<text x="287" y="573" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">均需审核权限</text>
+<text x="598" y="544" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">两人均不能是申请人</text>
+<text x="598" y="573" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">拒绝后停止交付</text>
+<text x="968" y="544" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">审核人、结论与意见</text>
+<text x="968" y="573" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">授权状态</text>
+<rect x="35" y="598" width="1250" height="85" rx="3" fill="#FFFFFF"/>
+<text x="53" y="649" font-size="21" fill="#086A60" font-weight="600" xml:space="preserve" text-anchor="start">06   下载核验</text>
+<text x="287" y="631" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">仅申请人本人</text>
+<text x="287" y="660" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">每次下载都校验</text>
+<text x="598" y="631" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">仍获准，未过期且还有次数</text>
+<text x="598" y="660" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">版本、项目证据和摘要有效</text>
+<text x="968" y="631" font-size="20" fill="#112F48" font-weight="600" xml:space="preserve" text-anchor="start">文件校验与下载计数</text>
+<text x="968" y="660" font-size="19" fill="#465F73" font-weight="400" xml:space="preserve" text-anchor="start">下载审计</text>
+<path d="M270 165 L270 677" fill="none" stroke="#CBD9E3" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M581 165 L581 677" fill="none" stroke="#CBD9E3" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M951 165 L951 677" fill="none" stroke="#CBD9E3" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="35" y="703" width="1250" height="50" rx="7" fill="#FFF4DF"/>
+<text x="54" y="736" font-size="20" fill="#8C470A" font-weight="600" xml:space="preserve" text-anchor="start">内容变更     触发科研库换版的写入会使库回到草稿，撤销旧的待审和有效授权。项目排期等管理操作单独记录。</text>
+</svg>

@@ -4,6 +4,12 @@
 
 本版用于本机单院流程验证。默认使用 H2 和 SQLite，未接入医院生产数据或真实模型服务。
 
+## 平台架构与数据链路
+
+[架构总览](docs/architecture/README.md) · [数据从哪里来、如何交付](docs/architecture/data-flow.md) · [接口与数据表](docs/architecture/reference.md) · [字段字典](docs/architecture/columns.csv) · [部署和验收](docs/architecture/operations.md) · [图解手册 PDF](docs/architecture/platform-and-data-flow.pdf)
+
+[![平台运行架构。浏览器通过 Java 访问院内工作台和 Python 科研服务，两端分别管理 H2 和 SQLite。](docs/architecture/figures/platform.svg)](docs/architecture/README.md)
+
 ## 按项目组织科研工作
 
 编辑和审核人员进入科研库后，首页是[项目管理](http://127.0.0.1:8087/research/projects)。可以直接选择旧科研集「用此版本立项」，也可以先建项目再接入资料。任务中心负责领取、改派和复核治理任务。数据资产中心管理接入批次、治理批次与科研数据集。查询人员仍只读已发布内容。

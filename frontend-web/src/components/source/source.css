@@ -1,0 +1,36 @@
+.src-dialog {box-sizing:border-box;width:min(1120px,95vw);max-height:94dvh;border:1px solid #d5e0e7;border-radius:10px;padding:18px 22px;color:#153248}
+.src-dialog::backdrop {background:#0b263b80}
+.src-dialog :is(header,footer),.src-row {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.src-dialog :is(header,footer) {justify-content:space-between}
+.src-dialog h2 {margin:0;font-size:18px}
+.src-dialog footer {border-top:1px solid #d5e0e7;padding-top:14px;margin-top:18px}
+.src-dialog p,.src-preview p {color:#486576;font-size:13px;line-height:1.65}
+.src-dialog p.src-error {color:#b12732}
+.src-review {display:grid;grid-template-columns:1.2fr 1fr;gap:20px}
+.src-review label {display:flex;flex-direction:column;gap:12px;font-weight:600}
+.src-review textarea {box-sizing:border-box;flex:1;resize:vertical;padding:12px;min-height:200px;font:14px/1.8 system-ui;color:inherit;border:1px solid #ccd7e1;border-radius:5px}
+.src-paper {max-height:55dvh;overflow:auto;border:1px solid #dde4ec;border-radius:5px;background:#eef3f9}
+.src-paper img {width:100%;min-width:520px;display:block}
+.src-row {margin:10px 0}
+.src-row input[type=range] {min-width:72px;flex:1}
+.src-preview select {color:inherit;max-width:100%;padding:5px;border:1px solid #c5d7e1;border-radius:4px;background:#fff}
+.src-preview .src-frame {position:relative;overflow:hidden;width:100%;height:clamp(260px,48dvh,640px);background:#09151f;border-radius:6px}
+@media(max-width:740px){
+  .src-review {grid-template-columns:minmax(0,1fr);gap:12px}
+  .src-dialog {padding:14px}
+  .src-paper {max-height:36dvh}
+  .src-review textarea {min-height:160px}
+}
+
+.src-local {width:min(860px,96vw)}
+.src-local-picker {display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;line-height:1.65;padding:10px;background:#f3f7fa;border:1px dashed #9ab9c8}
+.src-local-picker input {max-width:100%}
+.src-windows label {display:flex;flex:1;gap:8px;align-items:center;min-width:min(100%,200px);font-variant-numeric:tabular-nums}
+.src-planes:not([hidden]) {display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.src-planes .src-frame {margin-top:5px;height:clamp(195px,30dvh,360px)}
+.src-planes>div {font-weight:600}
+@media(max-width:560px){
+  .src-planes:not([hidden]) {grid-template-columns:minmax(0,1fr)}
+  .src-local .src-frame {height:36dvh}
+  .src-local-picker {padding:8px}
+}

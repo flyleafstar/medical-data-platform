@@ -1,7 +1,8 @@
+import { useGovernanceScope } from "../components/GovernanceScope";
 import React, { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { governanceClient } from "../api/governanceClient";
 import { StatusDot } from "../components/StatusDot";
+import { Alignment } from "../components/Alignment";
 import { usePlatform } from "../context/PlatformContext";
 import type {
   FusionWindowPolicy,
@@ -10,7 +11,7 @@ import type {
 } from "../types/cdm";
 
 export const FusionPage: React.FC = () => {
-  const navigate = useNavigate();
+  const scope = useGovernanceScope();
   const { openEpisodeDrawer, notify, refreshTrigger, bumpRefresh } = usePlatform();
 
   const [policies, setPolicies] = useState<FusionWindowPolicy[]>(() =>
@@ -19,20 +20,22 @@ export const FusionPage: React.FC = () => {
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>(
     policies[0]?.policyId ?? ""
   );
-  const [lisPreDays, setLisPreDays] = useState<number>(14);
-  const [lisPostDays, setLisPostDays] = useState<number>(7);
-  const [pacsPreDays, setPacsPreDays] = useState<number>(30);
-  const [pacsPostDays, setPacsPostDays] = useState<number>(7);
-  const [priorityExactKey, setPriorityExactKey] = useState<boolean>(true);
-  const [deptMatchHint, setDeptMatchHint] = useState<string>("");
+  const [lisPreDays, setLisPreDays] = useState<number>(policies[0]?.lisWindowPreDays ?? 14);
+  const [lisPostDays, setLisPostDays] = useState<number>(policies[0]?.lisWindowPostDays ?? 7);
+  const [pacsPreDays, setPacsPreDays] = useState<number>(policies[0]?.pacsWindowPreDays ?? 30);
+  const [pacsPostDays, setPacsPostDays] = useState<number>(policies[0]?.pacsWindowPostDays ?? 7);
+  const [priorityExactKey, setPriorityExactKey] = useState<boolean>(policies[0]?.priorityExactKey ?? true);
+  const [deptMatchHint, setDeptMatchHint] = useState<string>(policies[0]?.deptMatchHint ?? "");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
 
-  const [episodes, setEpisodes] = useState<MultimodalEpisode[]>(() =>
+  const [allEpisodes, setEpisodes] = useState<MultimodalEpisode[]>(() =>
     governanceClient.getEpisodesSnapshot()
   );
-  const [orphans, setOrphans] = useState<OrphanModalityRecord[]>(() =>
+  const [allOrphans, setOrphans] = useState<OrphanModalityRecord[]>(() =>
     governanceClient.getOrphanRecordsSnapshot()
   );
+  const episodes = scope.id ? allEpisodes.filter(e=>scope.refs.has(e.episodeId)) : allEpisodes;
+  const orphans = scope.id ? allOrphans.filter(o=>scope.orphans.has(o.recordId)) : allOrphans;
   const [orphanTargets, setOrphanTargets] = useState<Record<string, string>>({});
   const [fusing, setFusing] = useState(false);
 
@@ -94,15 +97,17 @@ export const FusionPage: React.FC = () => {
   const handleExecuteFusion = async () => {
     setFusing(true);
     try {
-      const res = await governanceClient.fusePatientEpisodes(pacsPreDays, pacsPostDays);
+      const res = await governanceClient.fusePatientEpisodes();
       setEpisodes(res.data);
       setOrphans(governanceClient.getOrphanRecordsSnapshot());
       bumpRefresh();
       const conflictCnt = res.data.filter((e) => e.crossModalQcStatus === "CONFLICT_BLOCKED").length;
       notify(
-        `多模态融合重算完成（前 ${pacsPreDays}d / 后 ${pacsPostDays}d）：共 ${res.data.length} 个事件包，冲突拦截 ${conflictCnt} 个`,
+        `已按各病种保存的策略重算，共 ${res.data.length} 个事件包，质控拦截 ${conflictCnt} 个`,
         conflictCnt > 0 ? "warning" : "success"
       );
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "融合计算失败，请刷新后重试。", "danger");
     } finally {
       setFusing(false);
     }
@@ -111,10 +116,10 @@ export const FusionPage: React.FC = () => {
   const handleManualLink = async (orphan: OrphanModalityRecord) => {
     const targetEpisodeId =
       orphanTargets[orphan.recordId] ||
-      orphan.candidateEpisodeIds[0] ||
+      orphan.candidateEpisodeIds.find(id=>episodes.some(ep=>ep.episodeId===id)) ||
       episodes[0]?.episodeId ||
       "";
-    if (!targetEpisodeId) {
+    if (!targetEpisodeId||!episodes.some(e=>e.episodeId===targetEpisodeId)) {
       notify("请选择要挂接的目标融合事件包", "warning");
       return;
     }
@@ -141,11 +146,13 @@ export const FusionPage: React.FC = () => {
     categoryFilter === "ALL" ? episodes : episodes.filter((e) => e.episodeCategory === categoryFilter);
 
   const exactCnt = episodes.filter((e) => e.alignmentMethod === "EXACT_APPLY_NO").length;
-  const windowCnt = episodes.filter((e) => e.alignmentMethod === "TEMPORAL_WINDOW").length;
+  const windowCnt = episodes.filter((e) => ["TEMPORAL_WINDOW", "MANUAL_LINK"].includes(e.alignmentMethod)).length;
+  const independentCnt = episodes.length - exactCnt - windowCnt;
   const conflictCnt = episodes.filter((e) => e.crossModalQcStatus === "CONFLICT_BLOCKED").length;
 
   return (
     <div>
+      {scope.banner}
       <div className="page-header">
         <div>
           <h1 className="page-title">数据融合</h1>
@@ -154,10 +161,10 @@ export const FusionPage: React.FC = () => {
           </p>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn" disabled={fusing} onClick={handleSaveCurrentPolicy}>
+          <button type="button" className="btn" disabled={fusing||Boolean(scope.id)} onClick={handleSaveCurrentPolicy}>
             保存当前病种策略
           </button>
-          <button type="button" className="btn btn-primary" disabled={fusing} onClick={handleExecuteFusion}>
+          <button type="button" className="btn btn-primary" disabled={fusing||Boolean(scope.id)} onClick={handleExecuteFusion}>
             {fusing ? "融合计算中..." : "全局重算多模态融合"}
           </button>
         </div>
@@ -165,9 +172,9 @@ export const FusionPage: React.FC = () => {
 
       <div className="kpi-grid">
         <div className="kpi-card">
-          <div className="kpi-label">已融合事件包</div>
+          <div className="kpi-label">事件包总数</div>
           <div className="kpi-value">{episodes.length}</div>
-          <div className="kpi-sub">精确主键 {exactCnt} · 时间窗/人工 {windowCnt}</div>
+          <div className="kpi-sub">精确主键 {exactCnt} · 时间窗或人工 {windowCnt} · 独立记录 {independentCnt}</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">待人工挂接孤儿记录</div>
@@ -176,22 +183,24 @@ export const FusionPage: React.FC = () => {
         </div>
         <div className="kpi-card">
           <div className="kpi-label">四域完备事件包</div>
-          <div className="kpi-value">{episodes.filter((e) => e.modalitiesBitmap.length >= 4).length}</div>
+          <div className="kpi-value">{episodes.filter((e) =>
+            (["HIS", "LIS", "EMR", "PACS"] as const).every(m => e.modalitiesBitmap.includes(m))
+          ).length}</div>
           <div className="kpi-sub">同时涵盖 HIS + LIS + EMR + PACS</div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">跨模态冲突拦截</div>
+          <div className="kpi-label">未通过质控</div>
           <div className="kpi-value">{conflictCnt}</div>
-          <div className="kpi-sub">需在质量校验修正侧别或异常后归档</div>
+          <div className="kpi-sub">到质量校验查看冲突或文书复核要求</div>
         </div>
       </div>
 
-      {/* 分病种/分模态时间窗策略配置 */}
+      {!scope.id && <>
       <div className="panel">
         <div className="panel-header">
           <div>
             <h2 className="panel-title">分病种 / 分模态临床时间窗策略配置</h2>
-            <span className="panel-subtitle">不同临床场景（手术/介入/慢病）可分别设置 LIS 检验与 PACS 影像的前后对齐窗口</span>
+            <span className="panel-subtitle">检验和影像可分别设置时间窗。修改后请先保存当前病种策略，全局重算只使用已保存的设置。</span>
           </div>
         </div>
         <div className="panel-body">
@@ -228,7 +237,7 @@ export const FusionPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 未关联孤儿记录池（手动融合） */}
+      </>}
       <div className="panel">
         <div className="panel-header">
           <div>
@@ -238,7 +247,7 @@ export const FusionPage: React.FC = () => {
         </div>
         <div className="panel-body-flush">
           {orphans.length === 0 ? (
-            <div className="empty-state">当前科研库全部 LIS / EMR / PACS 记录均已成功融合，无游离孤儿记录。</div>
+            <div className="empty-state">已入库记录中没有待挂接项。独立资料保留为单独事件，未入库记录请到质量校验查看。</div>
           ) : (
             <div className="table-wrap">
               <table className="data-table">
@@ -255,7 +264,7 @@ export const FusionPage: React.FC = () => {
                 </thead>
                 <tbody>
                   {orphans.map((o) => {
-                    const defaultEp = o.candidateEpisodeIds[0] || episodes[0]?.episodeId || "";
+                    const defaultEp = o.candidateEpisodeIds.find(id=>episodes.some(ep=>ep.episodeId===id)) || episodes[0]?.episodeId || "";
                     const chosenEp = orphanTargets[o.recordId] ?? defaultEp;
                     return (
                       <tr key={`${o.modality}_${o.recordId}`}>
@@ -309,7 +318,7 @@ export const FusionPage: React.FC = () => {
         <div className="panel-header">
           <div>
             <h2 className="panel-title">多模态临床事件融合包列表 ({filteredEpisodes.length})</h2>
-            <span className="panel-subtitle">点击「360° 档案」可检视全模态明细与解绑误关联项，点击「临床标注」直接进入 EMR/ROI 标注</span>
+            <span className="panel-subtitle">打开「360° 档案」核对原件、各类数据和关联依据，可解绑误关联的记录</span>
           </div>
           <select
             className="field-control"
@@ -333,7 +342,7 @@ export const FusionPage: React.FC = () => {
                   <th>主诊断 (ICD-10)</th>
                   <th>对齐方式</th>
                   <th>模态覆盖</th>
-                  <th>LIS / 实体 / PACS / ROI</th>
+                  <th>检验 / 文书 / 影像 / 切片</th>
                   <th>跨模态质控</th>
                   <th>操作</th>
                 </tr>
@@ -354,8 +363,7 @@ export const FusionPage: React.FC = () => {
                       <div className="mono text-muted" style={{ fontSize: 11 }}>{ep.primaryIcd10Code}</div>
                     </td>
                     <td>
-                      <div>{ep.alignmentMethod === "EXACT_APPLY_NO" ? "主键精确关联" : "时间窗/人工融合"}</div>
-                      <div className="mono text-muted" style={{ fontSize: 11 }}>{Math.round(ep.alignmentConfidence * 100)}%</div>
+                      <Alignment episode={ep} />
                     </td>
                     <td>
                       <div className="neutral-chip-list">
@@ -363,7 +371,7 @@ export const FusionPage: React.FC = () => {
                       </div>
                     </td>
                     <td className="mono">
-                      {ep.lisMetricCount} / {ep.emrEntityCount} / {ep.pacsSeriesList.length} / {ep.imageFeatures?.length ?? 0}
+                      {ep.lisMetricCount} / {ep.emrDocumentCount} / {ep.pacsSeriesList.length} / {ep.pathologySlideCount ?? 0}
                     </td>
                     <td>
                       {ep.crossModalQcStatus === "PASS" ? (
@@ -375,9 +383,6 @@ export const FusionPage: React.FC = () => {
                     <td>
                       <div style={{ display: "flex", gap: 8, whiteSpace: "nowrap" }}>
                         <button type="button" className="btn-link" onClick={() => openEpisodeDrawer(ep)}>360° 档案</button>
-                        <button type="button" className="btn-link" onClick={() => navigate(`/annotation?episodeId=${encodeURIComponent(ep.episodeId)}`)}>
-                          临床标注
-                        </button>
                       </div>
                     </td>
                   </tr>

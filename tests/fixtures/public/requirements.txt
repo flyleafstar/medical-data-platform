@@ -1,0 +1,2 @@
+# Only used to generate legacy .xls test files from the public CSV columns.
+xlwt==1.3.0

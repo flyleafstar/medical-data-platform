@@ -1,0 +1,2 @@
+# Model responses are checked locally against the exact request schema.
+jsonschema==4.26.0

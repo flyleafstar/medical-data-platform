@@ -5,7 +5,6 @@
    Implicit VR Little Endian、Explicit VR Little/Big Endian、12-bit/16-bit 有符号与无符号像素、多值窗宽窗位，以及
    JPEG Lossless / JPEG 2000 / JPEG-LS / RLE 封装压缩像素流识别）。
 2. 按 InstanceNumber (0020,0013) 与 ImagePositionPatient Z 轴坐标 (0020,0032) 对多帧薄层 CT 序列进行真实解剖顺序重排与缓存。
-3. 支持在真实 512×512 16-bit CT HU 像素矩阵上执行 MONAI Label / MedSAM 局部自适应病灶轮廓预分割与定量测量。
 """
 
 from __future__ import annotations
@@ -15,6 +14,8 @@ import math
 import struct
 from pathlib import Path
 from typing import Any
+
+from app.upload_store import UploadStore
 
 LONG_VRS = {"OB", "OD", "OF", "OL", "OW", "SQ", "UC", "UR", "UT", "UN"}
 ASCII_VRS = {
@@ -547,151 +548,8 @@ def build_dicom_part10_bytes(
     return (b"\x00" * 128) + b"DICM" + meta_group_len + meta_body + dataset
 
 
-def auto_segment_dicom_hu_matrix(
-    hu_pixels: list[int],
-    rows: int,
-    cols: int,
-    pixel_spacing_mm: float = 0.80,
-    prompt_bbox: dict[str, float] | None = None,
-    prompt_point: dict[str, float] | None = None,
-    modality: str = "CT",
-) -> dict[str, Any]:
-    """在真实 512×512 或 160×160 DICOM 像素矩阵上执行框提示/点提示/全片自动肺野轮廓分割."""
-    scale_step = max(1, min(rows, cols) // 80)
-    ring_px = max(14, int(round(18.0 / max(0.35, pixel_spacing_mm))))
-
-    if prompt_bbox and prompt_bbox.get("w", 0) > 0.015 and prompt_bbox.get("h", 0) > 0.015:
-        x0 = max(1, int(prompt_bbox["x"] * cols))
-        y0 = max(1, int(prompt_bbox["y"] * rows))
-        x1 = min(cols - 2, int((prompt_bbox["x"] + prompt_bbox["w"]) * cols))
-        y1 = min(rows - 2, int((prompt_bbox["y"] + prompt_bbox["h"]) * rows))
-    elif prompt_point:
-        px = int(float(prompt_point.get("x", 0.34)) * cols)
-        py = int(float(prompt_point.get("y", 0.41)) * rows)
-        half = max(10, int(round(20.0 / max(0.35, pixel_spacing_mm))))
-        x0, x1 = max(1, px - half), min(cols - 2, px + half)
-        y0, y1 = max(1, py - half), min(rows - 2, py + half)
-    else:
-        best_score = -99999.0
-        best_rc = (int(rows * 0.42), int(cols * 0.34))
-        for r in range(int(rows * 0.22), int(rows * 0.74), scale_step * 2):
-            for c in range(int(cols * 0.16), int(cols * 0.84), scale_step * 2):
-                if abs(c - cols * 0.5) < cols * 0.10:
-                    continue
-                val = hu_pixels[r * cols + c]
-                if not (-560 <= val <= 200):
-                    continue
-                ring_vals = []
-                for ang in (0.0, 1.5708, 3.1416, 4.7124):
-                    rr = min(rows - 1, max(0, int(round(r + ring_px * math.sin(ang)))))
-                    cc = min(cols - 1, max(0, int(round(c + ring_px * math.cos(ang)))))
-                    ring_vals.append(hu_pixels[rr * cols + cc])
-                if all(-960 <= rv <= -540 for rv in ring_vals):
-                    ring_avg = sum(ring_vals) / len(ring_vals)
-                    score = val - ring_avg
-                    if score > best_score:
-                        best_score = score
-                        best_rc = (r, c)
-        half = max(12, int(round(18.0 / max(0.35, pixel_spacing_mm))))
-        y0, y1 = max(1, best_rc[0] - half), min(rows - 2, best_rc[0] + half)
-        x0, x1 = max(1, best_rc[1] - half), min(cols - 2, best_rc[1] + half)
-
-    roi_vals = [hu_pixels[r * cols + c] for r in range(y0, y1 + 1) for c in range(x0, x1 + 1)]
-    if not roi_vals:
-        roi_vals = [0]
-    sorted_vals = sorted(roi_vals)
-    bg_p25 = sorted_vals[int(len(sorted_vals) * 0.25)]
-    fg_p85 = sorted_vals[int(len(sorted_vals) * 0.85)]
-    if (modality or "CT").upper() == "XA":
-        thresh_low_mode = True
-        threshold = bg_p25 + 0.38 * (fg_p85 - bg_p25)
-    else:
-        thresh_low_mode = False
-        threshold = max(-540.0, bg_p25 + 0.44 * (fg_p85 - bg_p25)) if bg_p25 < -500 else (bg_p25 + 0.50 * (fg_p85 - bg_p25))
-
-    fg_coords: list[tuple[int, int, int]] = []
-    for r in range(y0, y1 + 1):
-        for c in range(x0, x1 + 1):
-            v = hu_pixels[r * cols + c]
-            is_fg = (v <= threshold) if thresh_low_mode else (v >= threshold)
-            if is_fg:
-                fg_coords.append((c, r, v))
-
-    if len(fg_coords) < 6:
-        cx_px = (x0 + x1) * 0.5
-        cy_px = (y0 + y1) * 0.5
-        rad_px = max(4.0, min(x1 - x0, y1 - y0) * 0.35)
-        polygon = [
-            [
-                round(max(0.01, min(0.99, (cx_px + rad_px * math.cos(2 * math.pi * k / 16)) / cols)), 4),
-                round(max(0.01, min(0.99, (cy_px + rad_px * math.sin(2 * math.pi * k / 16)) / rows)), 4),
-            ]
-            for k in range(16)
-        ]
-        hu_mean = round(sum(roi_vals) / len(roi_vals), 1)
-        diam_mm = round(rad_px * 2.0 * pixel_spacing_mm, 1)
-        solid_pct = 45.0
-    else:
-        cx_px = sum(p[0] for p in fg_coords) / len(fg_coords)
-        cy_px = sum(p[1] for p in fg_coords) / len(fg_coords)
-        hu_mean = round(sum(p[2] for p in fg_coords) / len(fg_coords), 1)
-        solid_cnt = sum(1 for p in fg_coords if p[2] >= -160)
-        solid_pct = round((solid_cnt / len(fg_coords)) * 100.0, 1) if (modality or "CT").upper() == "CT" else None
-
-        num_rays = 20
-        ray_radii: list[float] = []
-        max_walk = max(12, max(x1 - x0, y1 - y0))
-        for k in range(num_rays):
-            ang = 2.0 * math.pi * k / num_rays
-            dx, dy = math.cos(ang), math.sin(ang)
-            max_r = 2.5
-            for step in range(1, max_walk):
-                cc = int(round(cx_px + dx * step))
-                rr = int(round(cy_px + dy * step))
-                if cc < x0 or cc > x1 or rr < y0 or rr > y1:
-                    break
-                v = hu_pixels[rr * cols + cc]
-                is_fg = (v <= threshold) if thresh_low_mode else (v >= threshold)
-                if is_fg:
-                    max_r = float(step)
-                elif step > max_r + 2.5:
-                    break
-            ray_radii.append(max_r)
-
-        smoothed = [
-            0.25 * ray_radii[(i - 1) % num_rays] + 0.50 * ray_radii[i] + 0.25 * ray_radii[(i + 1) % num_rays]
-            for i in range(num_rays)
-        ]
-        polygon = [
-            [
-                round(max(0.01, min(0.99, (cx_px + smoothed[i] * math.cos(2.0 * math.pi * i / num_rays)) / cols)), 4),
-                round(max(0.01, min(0.99, (cy_px + smoothed[i] * math.sin(2.0 * math.pi * i / num_rays)) / rows)), 4),
-            ]
-            for i in range(num_rays)
-        ]
-        diam_mm = round((max(smoothed) + min(smoothed)) * pixel_spacing_mm, 1)
-
-    xs = [pt[0] for pt in polygon]
-    ys = [pt[1] for pt in polygon]
-    bbox = {
-        "x": round(min(xs), 4),
-        "y": round(min(ys), 4),
-        "w": round(max(0.015, max(xs) - min(xs)), 4),
-        "h": round(max(0.015, max(ys) - min(ys)), 4),
-    }
-    return {
-        "geometryType": "POLYGON",
-        "bbox": bbox,
-        "polygon": polygon,
-        "maxDiameterMm": diam_mm,
-        "solidRatioPct": solid_pct,
-        "huMean": hu_mean,
-        "laterality": "LEFT" if (bbox["x"] + bbox["w"] * 0.5) > 0.52 else "RIGHT",
-    }
-
-
 def build_pathology_slide_svg(stain_type: str = "H&E", slide_title: str = "右肺上叶浸润性腺癌 40x") -> bytes:
-    """生成高分辨率数字病理组织切片矢量显微图像 (1600×1100)，供 OpenSeadragon 深度缩放浏览与细胞级多边形标注."""
+    """生成高分辨率数字病理组织切片矢量显微图像 (1600×1100)，供 OpenSeadragon 缩放核对."""
     is_ihc = "PD-L1" in stain_type.upper() or "IHC" in stain_type.upper() or "KI-67" in stain_type.upper()
     bg_fill = "#f7f4ef" if is_ihc else "#fdf4f8"
     stroma_stroke = "#dfd4c3" if is_ihc else "#f2bfd4"
@@ -761,12 +619,12 @@ def build_pathology_slide_svg(stain_type: str = "H&E", slide_title: str = "右�
     return "".join(parts).encode("utf-8")
 
 
-def list_ordered_series_files(series_dir: Path) -> list[Path]:
+def list_ordered_series_files(series_dir: Path, store: UploadStore) -> list[Path]:
     """按 DICOM InstanceNumber (0020,0013) 与空间 Z 轴坐标 (0020,0032) 对序列目录内帧文件解剖排序并缓存."""
     key = str(series_dir)
     candidates = [
         p for p in series_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in (".dcm", ".dicom", ".ima", ".png", ".jpg", ".jpeg")
+        if p.is_file() and p.suffix.lower() in (".dcm", ".dicom", ".ima")
     ]
     cached = _SERIES_ORDER_CACHE.get(key)
     if cached and cached[0] == len(candidates):
@@ -776,8 +634,7 @@ def list_ordered_series_files(series_dir: Path) -> list[Path]:
     for p in candidates:
         if p.suffix.lower() in (".dcm", ".dicom", ".ima"):
             try:
-                with p.open("rb") as fh:
-                    head = fh.read(8192)
+                head = store.read(p)[:8192]
                 meta = read_dicom_header_summary(head)
                 if meta:
                     inst = meta["instanceNumber"] if meta["instanceNumber"] > 0 else 999999
@@ -794,7 +651,7 @@ def list_ordered_series_files(series_dir: Path) -> list[Path]:
 
 
 def resolve_uploaded_series_file(
-    uploads_root: Path,
+    store: UploadStore,
     tenant_id: str,
     batch_id: str,
     storage_rel_path: str,
@@ -803,14 +660,15 @@ def resolve_uploaded_series_file(
     """若该 PACS 序列来自医生本地上传目录，按真实解剖层序读取对应 .dcm 原文件."""
     if not batch_id or not storage_rel_path:
         return None
+    uploads_root = store.root
     base = (uploads_root / tenant_id / batch_id / storage_rel_path).resolve()
     tenant_root = (uploads_root / tenant_id).resolve()
-    if not str(base).startswith(str(tenant_root)):
+    if not base.is_relative_to(tenant_root / batch_id):
         return None
     if base.is_file():
         return base
     if base.is_dir():
-        ordered = list_ordered_series_files(base)
+        ordered = list_ordered_series_files(base, store)
         if ordered:
             idx = max(0, min(len(ordered) - 1, slice_index - 1))
             return ordered[idx]

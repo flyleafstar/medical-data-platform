@@ -1,23 +1,39 @@
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { lazy, Suspense, useState } from "react";
 import { governanceClient } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import { IconClose } from "./Icons";
 import { StatusDot } from "./StatusDot";
+import { Pager } from "./RecordBrowser";
+import { Alignment } from "./Alignment";
 
-type DrawerTab = "overview" | "lis" | "emr" | "pacs" | "lineage";
+const SourceViewer=lazy(()=>import("./source/SourceViewer"));
+
+type DrawerTab = "sources" | "overview" | "lis" | "emr" | "pacs" | "lineage";
 
 export const Episode360Drawer: React.FC = () => {
-  const navigate = useNavigate();
-  const { drawerEpisode, closeEpisodeDrawer, openEpisodeDrawer, notify, bumpRefresh } =
+  const { canEdit: editor, board, session, drawerEpisode, closeEpisodeDrawer, openEpisodeDrawer, notify, bumpRefresh } =
     usePlatform();
-  const [activeTab, setActiveTab] = useState<DrawerTab>("overview");
+  // Inspection from a project is read-only. Edit in the assigned tool instead.
+  const canEdit = editor && !board && !drawerEpisode?.focus;
+  const target = drawerEpisode?.focus?.id;
+  const [activeTab, setActiveTab] = useState<DrawerTab>(drawerEpisode?.focus?.tab ?? "overview");
+  const [term, setTerm] = useState("");
+  const [page, setPage] = useState(1);
+  const first = <T,>(rows: T[], key:keyof T) => target
+    ? [...rows.filter(r=>r[key]===target), ...rows.filter(r=>r[key]!==target)] : rows;
   const [archiving, setArchiving] = useState(false);
 
   if (!drawerEpisode) return null;
 
   const ep = drawerEpisode;
-  const canArchive = !ep.archiveNo && ep.crossModalQcStatus === "PASS";
+  const labs = first(ep.lisDetails ?? [], "measurementId").filter(r=>!term ||
+    [r.localCode,r.localItemName,r.loincStdName,r.loincCode,r.unitStd].join(" ").toLowerCase().includes(term.toLowerCase()));
+  const current = Math.min(page,Math.max(1,Math.ceil(labs.length/20)));
+  const canPreview=session.user.role!=="VIEWER" && (!!ep.sourceImages?.length ||
+    ep.pacsSeriesList.some(s=>s.hasPixels) || ep.emrNotes?.some(n=>!!n.pdfPages));
+  const currentTab=activeTab==="sources"&&!canPreview?"overview":activeTab;
+  const pendingPixels = ep.pacsSeriesList.some(series => !series.pixelDeidVerified);
+  const canArchive = canEdit && !ep.archiveNo && ep.crossModalQcStatus === "PASS" && !pendingPixels;
 
   const handleUnlinkModality = async (modality: "LIS" | "PACS", recordId: string) => {
     try {
@@ -78,17 +94,6 @@ export const Episode360Drawer: React.FC = () => {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                const targetId = ep.episodeId;
-                closeEpisodeDrawer();
-                navigate(`/annotation?episodeId=${encodeURIComponent(targetId)}`);
-              }}
-            >
-              前往临床标注
-            </button>
             {canArchive && (
               <button
                 type="button"
@@ -115,6 +120,7 @@ export const Episode360Drawer: React.FC = () => {
           style={{
             display: "flex",
             gap: 4,
+            flexWrap: "wrap",
             padding: "0 16px",
             borderBottom: "1px solid var(--border-default)",
             background: "#ffffff",
@@ -124,8 +130,9 @@ export const Episode360Drawer: React.FC = () => {
           {(
             [
               ["overview", "事件概览"],
+              ...(canPreview?[["sources", "原件核对"]]:[]),
               ["lis", `LIS检验 (${ep.lisDetails?.length ?? ep.lisMetricCount})`],
-              ["emr", `EMR结构化 (${ep.emrNotes?.length ?? 0})`],
+              ["emr", `文书 (${ep.emrNotes?.length ?? 0})`],
               ["pacs", `PACS影像 (${ep.pacsSeriesList.length})`],
               ["lineage", `血缘与存证 (${ep.lineageTrace?.length ?? 0})`],
             ] as Array<[DrawerTab, string]>
@@ -133,7 +140,7 @@ export const Episode360Drawer: React.FC = () => {
             <button
               key={key}
               type="button"
-              className={`tab-btn${activeTab === key ? " active" : ""}`}
+              className={`tab-btn${currentTab === key ? " active" : ""}`}
               onClick={() => setActiveTab(key)}
             >
               {label}
@@ -148,11 +155,11 @@ export const Episode360Drawer: React.FC = () => {
             </div>
           )}
 
-          {activeTab === "overview" && (
+          {currentTab === "overview" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div className="panel" style={{ marginBottom: 0 }}>
                 <div className="panel-header">
-                  <h4 className="panel-title">L1/L2 核心标准化人口学与融合指标</h4>
+                  <h4 className="panel-title">核心人口学与融合指标</h4>
                 </div>
                 <div className="panel-body">
                   <div className="kv-grid">
@@ -177,26 +184,36 @@ export const Episode360Drawer: React.FC = () => {
                     <div className="kv-item">
                       <div className="kv-key">多模态对齐算法与置信度</div>
                       <div className="kv-val">
-                        {ep.alignmentMethod === "EXACT_APPLY_NO"
-                          ? "申请单精确关联 (EXACT_APPLY_NO)"
-                          : "临床时间窗对齐 (TEMPORAL_WINDOW)"}{" "}
-                        · <span className="mono">{ep.alignmentConfidence.toFixed(1)}%</span>
+                        <Alignment episode={ep} />
                       </div>
                     </div>
+                    {ep.batchId && <div className="kv-item">
+                      <div className="kv-key">来源批次</div><div className="kv-val mono">{ep.batchId}</div>
+                    </div>}
+                    {(ep.localDiagName || ep.localDiagCode) && <div className="kv-item">
+                      <div className="kv-key">原诊断</div><div className="kv-val">{ep.localDiagCode} {ep.localDiagName}</div>
+                    </div>}
                     <div className="kv-item">
-                      <div className="kv-key">主手术 / 操作 (ICD-9-CM-3)</div>
+                      <div className="kv-key">诊断 {ep.diagnosisRevision ? "· 映射 #"+ep.diagnosisRevision+" · "+ep.diagnosisVersion : ""}</div>
+                      <div className="kv-val">{ep.primaryIcd10Code || "无标准码"} {ep.primaryIcd10Name}</div>
+                    </div>
+                    {(ep.localProcCode || ep.localProcName) && <div className="kv-item">
+                      <div className="kv-key">原手术 / 操作</div><div className="kv-val">{ep.localProcCode} {ep.localProcName}</div>
+                    </div>}
+                    <div className="kv-item">
+                      <div className="kv-key">主手术 / 操作 {ep.procedureRevision && "· 映射 #"+ep.procedureRevision+" · "+ep.procedureVersion}</div>
                       <div className="kv-val">
                         {ep.primaryProcIcd9 ? (
                           <>
                             <span className="mono">{ep.primaryProcIcd9}</span> {ep.primaryProcName}
                           </>
                         ) : (
-                          "无手术操作记录"
+                          ep.primaryProcName || "无手术操作记录"
                         )}
                       </div>
                     </div>
                     <div className="kv-item">
-                      <div className="kv-key">四域模态完整度</div>
+                      <div className="kv-key">关联数据类型</div>
                       <div className="kv-val">
                         <div className="neutral-chip-list">
                           {ep.modalitiesBitmap.map((m) => (
@@ -214,6 +231,8 @@ export const Episode360Drawer: React.FC = () => {
                           <StatusDot tone="success" label={`已归档 (${ep.archiveNo})`} />
                         ) : ep.crossModalQcStatus === "CONFLICT_BLOCKED" ? (
                           <StatusDot tone="danger" label="冲突阻断，禁止归档" />
+                        ) : pendingPixels ? (
+                          <StatusDot tone="warning" label="影像像素待核验，暂不能归档" />
                         ) : (
                           <StatusDot tone="info" label="已融合，待提交归档" />
                         )}
@@ -223,51 +242,18 @@ export const Episode360Drawer: React.FC = () => {
                 </div>
               </div>
 
-              {ep.imageFeatures && ep.imageFeatures.length > 0 && (
-                <div className="panel" style={{ marginBottom: 0 }}>
-                  <div className="panel-header">
-                    <h4 className="panel-title">MI-CDM 关键影像定量征象摘要</h4>
-                  </div>
-                  <div className="panel-body-flush">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>标准征象类型</th>
-                          <th>解剖定位</th>
-                          <th>侧别</th>
-                          <th>定量参数</th>
-                          <th>分级</th>
-                          <th>抽取来源</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {ep.imageFeatures.map((feat) => (
-                          <tr key={feat.imageFeatureId}>
-                            <td>{feat.findingTypeStd}</td>
-                            <td>{feat.anatomicSiteStd}</td>
-                            <td className="mono">{feat.lateralityStd}</td>
-                            <td className="mono">
-                              {feat.maxDiameterMm != null ? `长径 ${feat.maxDiameterMm}mm` : ""}
-                              {feat.solidRatioPct != null ? ` / 实性 ${feat.solidRatioPct}%` : ""}
-                              {feat.stenosisPct != null ? `狭窄率 ${feat.stenosisPct}%` : ""}
-                              {feat.maxDiameterMm == null && feat.stenosisPct == null ? "--" : ""}
-                            </td>
-                            <td className="mono">{feat.radsGrade ?? "--"}</td>
-                            <td className="mono text-secondary">{feat.extractorProvenance}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
-          {activeTab === "lis" && (
+          {currentTab === "sources" && canPreview && <Suspense fallback={<p role="status">读取原件…</p>}>
+            <SourceViewer key={ep.episodeId} episode={ep}/>
+          </Suspense>}
+          {currentTab === "lis" && (
             <div className="panel" style={{ marginBottom: 0 }}>
               <div className="panel-header">
-                <h4 className="panel-title">LIS 标准化检验明细 (CDM_MEASUREMENT_LIS)</h4>
+                <h4 className="panel-title">检验明细 · {labs.length} 条</h4>
+                <input type="search" aria-label="筛选本次检验" placeholder="项目、编码或单位" value={term} onChange={e=>{setTerm(e.target.value);setPage(1);}}/>
+                <Pager page={current} go={setPage} size={20} total={labs.length}/>
               </div>
               <div className="panel-body-flush">
                 <div className="table-wrap">
@@ -276,8 +262,8 @@ export const Episode360Drawer: React.FC = () => {
                       <tr>
                         <th>LOINC 编码</th>
                         <th>项目名称</th>
-                        <th>标准数值</th>
-                        <th>国标单位</th>
+                        <th>结果</th>
+                        <th>记录单位</th>
                         <th>参考区间</th>
                         <th>状态标记</th>
                         <th>偏移检验时间</th>
@@ -285,24 +271,26 @@ export const Episode360Drawer: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {(ep.lisDetails ?? []).length === 0 ? (
+                      {labs.length === 0 ? (
                         <tr>
                           <td colSpan={8} className="empty-state">
-                            当前事件包暂无已展开的 LIS 明细记录
+                            没有符合条件的检验记录
                           </td>
                         </tr>
                       ) : (
-                        (ep.lisDetails ?? []).map((row) => (
-                          <tr key={row.measurementId}>
-                            <td className="mono">{row.loincCode}</td>
+                        labs.slice((current-1)*20,current*20).map((row) => (
+                          <tr key={row.measurementId} className={row.measurementId===target?"rb-hit":""}>
+                            <td className="mono">{row.loincCode==="LOINC-UNMAPPED"?"未映射":row.loincCode}
+                              {row.mappingRevision && <small> · #{row.mappingRevision} / {row.standardVersion}</small>}</td>
                             <td>
-                              <div>{row.localItemName}</div>
+                              <div>{row.localCode} {row.localItemName}</div>
+                              {row.measurementId===target && <small>当前记录 · {row.measurementId} · {row.batchId}</small>}
                               <div className="text-muted" style={{ fontSize: 11 }}>
-                                {row.loincStdName}{row.alignmentSource ? ` · ${row.alignmentSource}` : ""}
+                                {row.loincStdName!==row.localItemName && row.loincStdName}{row.alignmentSource ? ` · ${row.alignmentSource}` : ""}
                               </div>
                             </td>
                             <td className="mono" style={{ fontWeight: 600 }}>
-                              {row.valueAsNumber ?? row.valueAsConcept ?? "--"}
+                              {row.resultTextWithheld ? "文本已隐藏" : ((row.valueAsConcept || row.valueAsNumber) ?? "未提供")}
                             </td>
                             <td className="mono">{row.unitStd}</td>
                             <td className="mono text-secondary">
@@ -317,15 +305,19 @@ export const Episode360Drawer: React.FC = () => {
                                 <StatusDot tone="warning" label="偏高" />
                               ) : row.abnormalFlag === "LOW" ? (
                                 <StatusDot tone="info" label="偏低" />
-                              ) : (
+                              ) : row.abnormalFlag === "NORMAL" ? (
                                 <StatusDot tone="success" label="正常" />
+                              ) : row.abnormalFlag === "ABNORMAL" ? (
+                                <StatusDot tone="warning" label="原表异常" />
+                              ) : (
+                                <span className="text-secondary">未提供</span>
                               )}
                             </td>
                             <td className="mono text-secondary">{row.measureTimeShifted}</td>
                             <td>
-                              <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("LIS", row.measurementId)}>
+                              {canEdit && <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("LIS", row.measurementId)}>
                                 解绑
-                              </button>
+                              </button>}
                             </td>
                           </tr>
                         ))
@@ -337,21 +329,21 @@ export const Episode360Drawer: React.FC = () => {
             </div>
           )}
 
-          {activeTab === "emr" && (
+          {currentTab === "emr" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {(ep.emrNotes ?? []).length === 0 ? (
                 <div className="panel">
-                  <div className="empty-state">暂无 EMR 后结构化文书记录</div>
+                  <div className="empty-state">暂无文书记录</div>
                 </div>
               ) : (
-                (ep.emrNotes ?? []).map((note) => (
+                first(ep.emrNotes ?? [],"noteChunkId").map((note) => (
                   <div key={note.noteChunkId} className="panel" style={{ marginBottom: 0 }}>
                     <div className="panel-header">
                       <div>
                         <span className="panel-title">{note.noteDomain}</span>
-                        <span className="panel-subtitle mono">{note.sectionStdCode}</span>
+                        <span className="panel-subtitle mono">{note.sectionStdCode}{note.docDateShifted && " · 平移日期 "+note.docDateShifted}</span>
                       </div>
-                      <span className="neutral-chip">Qwen3-32B Guided JSON</span>
+                      <span className="neutral-chip">已去标识正文</span>
                     </div>
                     <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                       <div>
@@ -369,56 +361,6 @@ export const Episode360Drawer: React.FC = () => {
                           {note.deidCleanText}
                         </div>
                       </div>
-                      <div className="kv-grid">
-                        <div className="kv-item">
-                          <div className="kv-key">患者本人阳性概念 (Affirmative)</div>
-                          <div className="neutral-chip-list" style={{ marginTop: 4 }}>
-                            {note.affirmativeConcepts.map((c) => (
-                              <span key={c} className="neutral-chip">
-                                {c}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="kv-item">
-                          <div className="kv-key">已隔离的否认 / 家族史词条</div>
-                          <div className="neutral-chip-list" style={{ marginTop: 4 }}>
-                            {note.negatedOrFamilyTerms.map((c) => (
-                              <span key={c} className="neutral-chip">
-                                {c}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>实体类型</th>
-                            <th>实体文本</th>
-                            <th>标准码</th>
-                            <th>极性隔离</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {note.extractedEntities.map((ent, i) => (
-                            <tr key={`${ent.stdCode}-${i}`}>
-                              <td className="mono">{ent.entityType}</td>
-                              <td>{ent.text}</td>
-                              <td className="mono">{ent.stdCode}</td>
-                              <td>
-                                {ent.polarity === "POSITIVE" ? (
-                                  <StatusDot tone="info" label="阳性确认" />
-                                ) : ent.polarity === "FAMILY_HISTORY" ? (
-                                  <StatusDot tone="neutral" label="家族史（检索默认排除）" />
-                                ) : (
-                                  <StatusDot tone="neutral" label="否认排除" />
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
                     </div>
                   </div>
                 ))
@@ -426,20 +368,20 @@ export const Episode360Drawer: React.FC = () => {
             </div>
           )}
 
-          {activeTab === "pacs" && (
+          {currentTab === "pacs" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {ep.pacsSeriesList.map((series) => (
+              {first(ep.pacsSeriesList,"imageOccurrenceId").map((series) => (
                 <div key={series.imageOccurrenceId} className="panel" style={{ marginBottom: 0 }}>
                   <div className="panel-header">
                     <div>
                       <span className="panel-title">{series.stdProtocolName}</span>
-                      <span className="panel-subtitle mono">{series.stdProtocolCode}</span>
+                      <span className="panel-subtitle mono">{series.stdProtocolCode} {series.mappingRevision && "· 复核 #"+series.mappingRevision+" · "+series.standardVersion}</span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span className="neutral-chip">{series.modalityCode}</span>
-                      <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("PACS", series.imageOccurrenceId)}>
+                      {canEdit && <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("PACS", series.imageOccurrenceId)}>
                         解绑序列
-                      </button>
+                      </button>}
                     </div>
                   </div>
                   <div className="panel-body">
@@ -489,7 +431,7 @@ export const Episode360Drawer: React.FC = () => {
             </div>
           )}
 
-          {activeTab === "lineage" && (
+          {currentTab === "lineage" && (
             <div className="panel" style={{ marginBottom: 0 }}>
               <div className="panel-header">
                 <h4 className="panel-title">全生命周期字段级血缘与国密 SM3 节点存证</h4>

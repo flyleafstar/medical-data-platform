@@ -44,7 +44,7 @@ def normalize_date_str(val: str, fallback: str = "2026-11-10") -> str:
     raw = (val or "").strip()
     if not raw:
         return fallback
-    m = re.search(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", raw)
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", raw) or re.search(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", raw)
     if m:
         try:
             return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
@@ -64,12 +64,15 @@ def shift_date_str(date_str: str, offset_days: int) -> str:
         return date_str
 
 
+def patient_offset(digest: str) -> int:
+    return -(35 + (int(digest[:4], 16) % 120))
+
+
 def compute_patient_empi(identity_key: str, tenant_id: str) -> tuple[str, str, int]:
     """根据身份证或姓名+生日生成稳定伪匿名 PERSON_ID、SM3 摘要与统一保距日期偏移."""
     digest = sm3_hex(f"{tenant_id}|{identity_key.strip().upper()}")
     person_id = f"EMPI_{digest[:10]}"
-    date_shift_days = -(35 + (int(digest[:4], 16) % 120))
-    return person_id, digest[:32], date_shift_days
+    return person_id, digest[:32], patient_offset(digest)
 
 
 def extract_plain_text_from_xml(raw_text: str) -> str:
@@ -115,6 +118,43 @@ def deidentify_clinical_text(
 
         return re.sub(pattern, _inner, text_in)
 
+    # English lab reports, FHIR narratives and OCR with missing spaces. Use field
+    # boundaries so that lab names, values and units survive the replacements.
+    working = _sub(
+        r"(?i)(report[ \t]*for)[ \t]*[^\r\n(\[]{1,120}(?=\([ \t]*(?:MRN|medical[ \t]*record))",
+        lambda m: m.group(1) + " [NAME_REDACTED] ", "姓名", working,
+    )
+    working = _sub(
+        r"(?i)(\bsubject[ \t]*:)[^\r\n\[]{1,128}?(?=[ \t]+(?:effective|issued|performer|encounter|result)[ \t]*:)",
+        lambda m: m.group(1) + " [NAME_REDACTED]", "姓名", working,
+    )
+    working = _sub(
+        r"(?i)\b(?:MRN|medical[ \t]+record[ \t]+(?:number|no\.?))(?:[ \t]*[:#：][ \t]*|[ \t]+)"
+        r"[A-Z0-9][A-Z0-9./_-]{0,62}",
+        lambda _: "[MRN_REDACTED]", "病历号", working,
+    )
+    # FHIR references can occur outside the subject field. Remove the identifier,
+    # including a version suffix, without touching clinical terminology URLs.
+    working = _sub(r"(?i)\b(?:Patient|Practitioner(?:Role)?|Encounter|Organization|ServiceRequest|"
+                   r"Observation|DiagnosticReport|Specimen|Device|RelatedPerson|ImagingStudy|Media)"
+                   r"/[a-z0-9_.-]+(?:/_history/[a-z0-9_.-]+)?",
+                   lambda _: "[REFERENCE_REDACTED]", "病历引用", working)
+    # GS1 UDI on implant cards: the production identifier can contain the device serial/lot.
+    working = _sub(r"\(01\)[ \t]*\d{14}(?:[ \t]*\(\d{2,4}\)[ \t]*[A-Za-z0-9._/-]+)*",
+                   lambda _: "[DEVICE_REDACTED]", "器械标识", working)
+    working = _sub(r"(?i)signed[ \t]*:[ \t]*dr\.?[ \t]*[a-z][a-z.'’-]{0,79}(?:[ \t]+[a-z.'’-]+){0,3}",
+                   lambda _: "signed: [NAME_REDACTED]", "姓名", working)
+    working = _sub(r"\b(?:Dr|Ms|Mrs|Mr)\.?[ \t]+[A-Z][a-zA-Z'’-]+(?:[ \t]+[A-Z][a-z'’-]+){0,2}",
+                   lambda _: "[NAME_REDACTED]", "姓名", working)
+    working = _sub(r"(?i)\bfile://[^\r\n]+", lambda _: "[PATH_REDACTED]", "本地路径", working)
+
+    # Avoid interpreting ambiguous numeric day/month order. ISO dates below
+    # still receive the same per-patient offset as structured encounters.
+    month = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    working = _sub(
+        rf"(?i)(?<!\d)(?:\d{{1,2}}[-/ ]{month}[ ./-]*|\d{{1,2}}/\d{{1,2}}/|\b{month}[ \t]+\d{{1,2}},?[ \t]+)(?:19|20)\d{{2}}",
+        lambda _: "[DATE_REDACTED]", "报告日期", working,
+    )
     # 1. 18位身份证号
     working = _sub(
         r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)",

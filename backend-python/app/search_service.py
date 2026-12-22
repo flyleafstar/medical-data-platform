@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Any
@@ -57,23 +58,79 @@ def execute_multimodal_search(
     db: ResearchDatabase,
     tenant_id: str,
     req: dict[str, Any],
+    *,
+    published_only: bool = False,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     with db.session() as conn:
         state = compute_tenant_multimodal_state(conn, tenant_id)
 
     episodes = state["episodes"]
+    if published_only:
+        from app.dataset_service import published_episode
+        # 匹配前过滤，避免通过关键词判断未发布的原报告里是否存在姓名、就诊号等。
+        episodes = [published_episode(ep) for ep in episodes if ep["crossModalQcStatus"] == "PASS"]
+    return match_episodes(episodes, req, t0)
+
+
+def lab_text(lab):
+    return " ".join(str(lab.get(k) or "") for k in LAB_FIELDS)
+
+
+LAB_FIELDS = ("localCode", "localItemName", "loincCode", "loincStdName", "unitStd", "valueAsConcept")
+
+
+def series_text(series):
+    return " ".join(str(series.get(k) or "") for k in (
+        "modalityCode", "bodyPartStdName", "rawSeriesDesc", "stdProtocolCode", "stdProtocolName", "findings", "impression"
+    ))
+
+
+def numeric(req, key):
+    if req.get(key) in (None, ""):
+        return None
+    value = float(req[key])
+    if not math.isfinite(value):
+        raise ValueError("请输入有效数字")
+    return value
+
+
+def match_episodes(episodes, req, t0):
     query = str(req.get("naturalLanguageQuery") or req.get("query") or "").strip()
     mode = str(req.get("mode") or "HYBRID_QWEN3").upper()
     exclude_neg = bool(req.get("excludeNegatedAndFamilyHistory", True))
     req_mods = set(req.get("requireModalities") or [])
     pacs_mod = str(req.get("pacsModality") or "").upper().strip()
-    max_slice = req.get("maxSliceThicknessMm")
-    min_hba1c = req.get("minHba1c")
+    max_slice = numeric(req, "maxSliceThicknessMm")
+    min_hba1c = numeric(req, "minHba1c")
+    minimum, maximum = numeric(req, "minValue"), numeric(req, "maxValue")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError("检验下限不能高于上限")
+    unit = str(req.get("labUnit") or "").strip()
+    lab_item = str(req.get("labItem") or "").strip().casefold()
+    abnormal = req.get("abnormalOnly")
+    mapped = req.get("mappedOnly")
+    if (minimum is not None or maximum is not None) and not (lab_item and unit):
+        raise ValueError("按数值筛选请指定检验编码或名称及原始单位，避免混算")
+    start, end = req.get("fromDate"), req.get("toDate")
+    if start and end and start > end:
+        raise ValueError("开始日期不能晚于结束日期")
+
+    def lab_matches(row):
+        val = row["valueAsNumber"]
+        if unit and row["unitStd"] != unit or mapped and not row.get("mappingRevision"):
+            return False
+        if abnormal and row["abnormalFlag"] not in ("HIGH", "LOW", "ABNORMAL", "CRITICAL_PANIC", "H", "L"):
+            return False
+        if minimum is not None and (val is None or val < minimum) or maximum is not None and (val is None or val > maximum):
+            return False
+        return not lab_item or any(lab_item == str(row.get(k) or "").casefold() for k in LAB_FIELDS[:4])
+
     dept_name = str(req.get("deptName") or "").strip()
     icd10_prefix = str(req.get("icd10Prefix") or "").upper().strip()
     archived_only = bool(req.get("archivedOnly", False))
-    annotated_only = bool(req.get("annotatedOnly", False))
+    if req.get("annotatedOnly"):
+        raise ValueError("该筛选条件已停用，请重新选择检索范围")
     include_blocked = bool(req.get("includeBlocked", False))
 
     q_lower = query.lower()
@@ -92,48 +149,47 @@ def execute_multimodal_search(
             continue
         if archived_only and not ep.get("archiveNo"):
             continue
-        if annotated_only and ep.get("annotationStage") != "APPROVED":
-            continue
         if req_mods and not req_mods.issubset(set(ep["modalitiesBitmap"])):
             continue
         if dept_name and dept_name != "ALL" and dept_name not in (ep.get("deptName") or ""):
             continue
         if icd10_prefix and not (ep.get("primaryIcd10Code") or "").upper().startswith(icd10_prefix):
             continue
-        if pacs_mod and pacs_mod != "ALL":
-            if not any(s["modalityCode"].upper() == pacs_mod for s in ep["pacsSeriesList"]):
+        if (start or end) and (ep["anchorEventDate"] == "未提供" or start and ep["anchorEventDate"] < start
+                                or end and ep["anchorEventDate"] > end):
+            continue
+        if pacs_mod not in ("", "ALL") or max_slice is not None:
+            series = [s for s in ep["pacsSeriesList"]
+                      if (pacs_mod in ("", "ALL") or s["modalityCode"].upper() == pacs_mod)
+                      and (max_slice is None or s["sliceThicknessMm"] is not None and s["sliceThicknessMm"] <= max_slice)]
+            if not series:
                 continue
-        if max_slice not in (None, ""):
-            max_sl_f = float(max_slice)
-            if not any(
-                s["sliceThicknessMm"] is not None and float(s["sliceThicknessMm"]) <= max_sl_f
-                for s in ep["pacsSeriesList"]
-            ):
+            ep = {**ep, "pacsSeriesList": series}
+        if min_hba1c is not None and (ep.get("hba1cValue") is None or ep["hba1cValue"] < min_hba1c):
+            continue
+        if lab_item or unit or abnormal or mapped:
+            labs = [lab for lab in ep["lisDetails"] if lab_matches(lab)]
+            if not labs:
                 continue
-        if min_hba1c not in (None, ""):
-            if ep.get("hba1cValue") is None or float(ep["hba1cValue"]) < float(min_hba1c):
-                continue
-
-        # 拼接跨模态检索引擎语料（HIS诊断 + 手术 + LIS指标 + EMR脱敏文书 + PACS报告与ROI特征）
-        emr_text = " ".join(n["deidCleanText"] for n in ep.get("emrNotes", []))
-        pacs_text = " ".join(f"{s['stdProtocolName']} {s.get('findings','')} {s.get('impression','')}" for s in ep["pacsSeriesList"])
-        roi_text = " ".join(f"{f['findingTypeStd']} {f['anatomicSiteStd']} {f.get('radsGrade') or ''}" for f in ep.get("imageFeatures", []))
-        lis_text = " ".join(f"{l['localItemName']} {l.get('valueAsConcept') or ''}{l['unitStd']}" for l in ep.get("lisDetails", []))
-        corpus = f"{ep['primaryIcd10Code']} {ep['primaryIcd10Name']} {ep.get('primaryProcName') or ''} {ep.get('deptName') or ''} {lis_text} {emr_text} {pacs_text} {roi_text}"
+            ep = {**ep, "lisDetails": labs}
 
         if not query:
-            item = dict(ep)
-            item["matchScore"] = 1.0
-            item["matchedHighlights"] = []
-            results.append(item)
+            results.append({**ep, "matchScore": 1.0, "matchedHighlights": []})
             continue
 
-        # 否定语境过滤（若查询词仅出现在否定语境中，或被标注实体明确标为 NEGATED/FAMILY_HISTORY）
+        # 拼接跨模态检索引擎语料（HIS诊断 + 手术 + LIS指标 + EMR脱敏文书 + PACS报告）
+        emr_text = " ".join(n["deidCleanText"] for n in ep.get("emrNotes", []))
+        pacs_text = " ".join(map(series_text, ep["pacsSeriesList"]))
+        lis_text = " ".join(map(lab_text, ep["lisDetails"]))
+        info = " ".join(str(ep.get(k) or "") for k in (
+            "episodeId", "personId", "visitOccurrenceId", "primaryIcd10Code", "primaryIcd10Name", "localDiagName",
+            "localDiagCode", "primaryProcIcd9", "primaryProcName", "localProcName", "localProcCode", "deptName"
+        ))
+        corpus = f"{info} {lis_text} {emr_text} {pacs_text}"
+
+        # 仅根据来源文本判断否定语境。
         if exclude_neg:
-            neg_terms_annotated = set()
-            for n in ep.get("emrNotes", []):
-                neg_terms_annotated.update(n.get("negatedOrFamilyTerms", []))
-            if query in neg_terms_annotated or _is_negated_only(corpus, query):
+            if _is_negated_only(corpus, query):
                 negated_filtered += 1
                 continue
 
@@ -177,6 +233,6 @@ def execute_multimodal_search(
         "negatedFilteredCount": negated_filtered,
         "intentConcepts": [c["name"] for c in matched_clusters],
         "latencyMs": latency_ms,
-        "rerankModel": "Qwen3-Embedding-4B + Qwen3-Reranker-4B (Local Hybrid Engine)",
+        "rerankModel": "本地关键词与医学词典匹配",
         "items": results,
     }

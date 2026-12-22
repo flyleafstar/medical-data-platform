@@ -1,5 +1,7 @@
 package com.lingshu.medgov.privacy;
 
+import org.springframework.context.annotation.Profile;
+
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.lingshu.medgov.common.ApiEnvelope;
 import com.lingshu.medgov.security.RbacPermissionConfig;
@@ -24,6 +26,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/v1/vault")
+@Profile("legacy-demo")
 public class PrivacyVaultController {
 
     private final VaultApprovalService vaultApprovalService;

@@ -18,12 +18,13 @@ export default defineConfig({
     include: ["dicom-parser"],
   },
   server: {
-    host: "0.0.0.0",
+    host: "127.0.0.1",
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8080",
-        changeOrigin: true,
+        target: process.env.PILOT_API_TARGET || "http://127.0.0.1:8087",
+        // Keep the browser's same-origin Host for session and origin validation.
+        changeOrigin: false,
       },
     },
   },

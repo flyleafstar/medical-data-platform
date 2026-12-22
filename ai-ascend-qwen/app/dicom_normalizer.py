@@ -99,7 +99,8 @@ def normalize_dicom_series(meta: RawDicomSeriesMeta) -> dict[str, Any]:
     if len(sorted_inst) >= 2:
         expected = set(range(sorted_inst[0], sorted_inst[-1] + 1))
         missing_slices = sorted(expected - set(sorted_inst))
-    continuity_pass = len(missing_slices) == 0
+    # 零实例不可能证明连续；这里仍只是编号检查，不是几何完整性验证。
+    continuity_pass = bool(sorted_inst) and len(missing_slices) == 0
 
     needs_pixel_ocr_scrub = meta.burned_in_annotation.upper() == "YES" or mod in ("US", "ES", "DX")
 
@@ -116,6 +117,9 @@ def normalize_dicom_series(meta: RawDicomSeriesMeta) -> dict[str, Any]:
         "slice_thickness_mm": thickness,
         "instance_slice_count": len(sorted_inst),
         "slice_continuity_pass": continuity_pass,
+        "continuity_check_basis": "INSTANCE_NUMBERS_ONLY",
+        "geometry_verified": False,
+        "continuity_status": "NO_INSTANCES" if not sorted_inst else ("PASS" if continuity_pass else "MISSING_INSTANCES"),
         "missing_instance_numbers": missing_slices,
         "requires_pixel_burn_scrub": needs_pixel_ocr_scrub,
     }

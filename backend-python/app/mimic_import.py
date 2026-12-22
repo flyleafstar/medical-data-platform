@@ -1,0 +1,183 @@
+"""MIMIC-IV hospital CSV adapter. No inferred visit links, procedures, ages or LOINC codes."""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+import math
+from pathlib import Path
+
+COLUMNS = {
+    "admissions": {"subject_id", "hadm_id", "admittime", "dischtime"},
+    "patients": {"subject_id", "gender", "anchor_year"},
+    "services": {"subject_id", "hadm_id", "transfertime", "curr_service"},
+    "diagnoses_icd": {"subject_id", "hadm_id", "seq_num", "icd_code", "icd_version"},
+    "d_icd_diagnoses": {"icd_code", "icd_version", "long_title"},
+    "d_labitems": {"itemid", "label", "fluid"},
+    "labevents": {"labevent_id", "subject_id", "hadm_id", "itemid", "value", "valuenum", "charttime", "valueuom"},
+}
+
+
+def _date(value):
+    try:
+        return dt.datetime.fromisoformat(value.strip()).date().isoformat()
+    except ValueError as exc:
+        raise ValueError("MIMIC-IV 日期缺失或格式错误，未保存此批次") from exc
+
+
+def _numeric(value):
+    if not value.strip():
+        return None
+    try:
+        result = float(value)
+        if math.isfinite(result):
+            return result
+    except ValueError:
+        pass
+    raise ValueError("MIMIC-IV 数值或参考区间格式错误")
+
+
+def _reader(item):
+    return csv.DictReader(io.TextIOWrapper(io.BytesIO(item["bytes"]), encoding="utf-8-sig", newline=""), strict=True)
+
+
+def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, existing_mimic):
+    """Recognize a named set only with matching headers. Return the other files unchanged."""
+    by_name = {}
+    remaining = []
+    for item in staged:
+        filename = Path(item["relative_path"]).name.lower().removesuffix(".gz")
+        table = filename.removesuffix(".csv")
+        if not filename.endswith(".csv") or table not in COLUMNS:
+            remaining.append(item)
+            continue
+        try:
+            fields = _reader(item).fieldnames or []
+        except (UnicodeDecodeError, csv.Error):
+            remaining.append(item)
+            continue
+        if not COLUMNS[table].issubset(fields):
+            remaining.append(item)
+            continue
+        if table in by_name:
+            raise ValueError(f"MIMIC-IV 同批不能重复提供 {table}")
+        by_name[table] = item
+
+    if not ("admissions" in by_name or "labevents" in by_name):
+        return staged, {}
+    counts = {"admissions": 0, "labRows": 0, "linkedLabs": 0, "noAdmissionId": 0, "unmatchedVisit": 0}
+    table_counts = {}
+
+    def rows(table):
+        table_counts[table] = 0
+        if table not in by_name:
+            return
+        reader = _reader(by_name[table])
+        if len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise ValueError(f"{table} 列名重复")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"{table} 数据行和表头列数不同")
+            table_counts[table] += 1
+            for field in ("subject_id", "hadm_id", "labevent_id", "itemid"):
+                if field in row:
+                    row[field] = row[field].strip()
+                    if (field != "hadm_id" or row[field]) and not row[field].isdecimal():
+                        raise ValueError(f"{table} 编号字段 {field} 缺失或非数字")
+            yield row
+
+    patients = {r["subject_id"]: r["gender"] for r in rows("patients")}
+    label = {r["itemid"]: r["label"] for r in rows("d_labitems")}
+    services = {}
+    for row in rows("services"):
+        key = (row["subject_id"], row["hadm_id"])
+        if key not in services or row["transfertime"] < services[key][0]:
+            services[key] = (row["transfertime"], row["curr_service"])
+    primary = {(r["subject_id"], r["hadm_id"]): (r["icd_version"], r["icd_code"].strip())
+               for r in rows("diagnoses_icd") if r["seq_num"] == "1"}
+    needed = set(primary.values())
+    titles = {}
+    for row in rows("d_icd_diagnoses"):
+        key = (row["icd_version"], row["icd_code"].strip())
+        if key in needed:
+            titles[key] = row["long_title"]
+
+    for index, row in enumerate(rows("admissions")):
+        subject, admission = row["subject_id"], row["hadm_id"]
+        if not subject.isdecimal() or not admission.isdecimal():
+            raise ValueError("MIMIC-IV 住院记录缺少明确的患者或住院号")
+        visit, patient = "MIMIC_H_" + admission, "MIMIC_P_" + subject
+        if visit in visit_patients:
+            raise ValueError("MIMIC-IV 住院号重复，请勿重复导入")
+        visit_patients[visit] = patient
+        existing_mimic.add(visit)
+        icd = primary.get((subject, admission))
+        admit, discharge = _date(row["admittime"]), _date(row["dischtime"])
+        if discharge < admit:
+            raise ValueError("MIMIC-IV 出院日期早于入院日期")
+        visits.append({
+            "id": f"{batch}_M{index}", "syxh": visit, "channel": "MIMIC_IV",
+            "source_table": "admissions", "visit_type": "INPATIENT", "zyhm": "",
+            "pat_name": "", "id_card": patient,
+            "sex_name": {"F": "女", "M": "男"}.get(patients.get(subject), "未知"),
+            "birth_date": "", "age": -1, "phone": "", "address": "",
+            "dept_name": services.get((subject, admission), ("", "未提供"))[1],
+            "admit_date": admit, "discharge_date": discharge,
+            "local_diag_code": icd[1] if icd and icd[0] == "10" else "",
+            "local_diag_name": titles.get(icd, ""), "diag_laterality": "UNPAIRED",
+            "local_proc_code": "", "local_proc_name": "",
+        })
+        counts["admissions"] += 1
+    if counts["admissions"]:
+        modalities.add("HIS")
+
+    seen = set()
+    for index, row in enumerate(rows("labevents")):
+        counts["labRows"] += 1
+        if not row["labevent_id"] or row["labevent_id"] in seen:
+            raise ValueError("MIMIC-IV 检验记录编号缺失或重复")
+        seen.add(row["labevent_id"])
+        if not row["hadm_id"]:
+            counts["noAdmissionId"] += 1
+            continue
+        visit, patient = "MIMIC_H_" + row["hadm_id"], "MIMIC_P_" + row["subject_id"]
+        if visit not in existing_mimic:
+            counts["unmatchedVisit"] += 1
+            continue
+        if visit_patients[visit] != patient:
+            raise ValueError("MIMIC-IV 检验患者与住院记录冲突，已取消整批导入")
+        code = row["itemid"]
+        name = label.get(code) or "MIMIC 项目 " + code
+        labs.append({
+            "source_record_id": "MIMIC_IV:" + row["labevent_id"],
+            "lab_id": f"{batch}_ML{index}", "syxh": visit, "pat_id_card": patient,
+            "exam_date": _date(row["charttime"]), "local_code": code, "local_name": name,
+            "loinc_code": "", "loinc_std_name": "", "val": _numeric(row["valuenum"]),
+            "val_text": row["value"], "unit": row["valueuom"], "ref_range": "",
+            "range_low": _numeric(row.get("ref_range_lower", "")),
+            "range_high": _numeric(row.get("ref_range_upper", "")),
+            "abnormal_flag": row.get("flag", "").strip().upper() or "UNKNOWN",
+        })
+        counts["linkedLabs"] += 1
+    if counts["linkedLabs"]:
+        modalities.add("LIS")
+    if counts["labRows"] and not counts["linkedLabs"] and not counts["admissions"]:
+        raise ValueError("没有可匹配的 MIMIC-IV 住院，请同时提供 admissions.csv 和对应检验表")
+
+    for table, item in by_name.items():
+        rows_count = table_counts[table]
+        domain = "LIS" if table in ("labevents", "d_labitems") else "HIS"
+        note = f"MIMIC-IV {table} · 读取 {rows_count} 行"
+        partial = False
+        if table == "labevents":
+            partial = counts["linkedLabs"] < rows_count
+            note += (f"，已关联 {counts['linkedLabs']} 行，缺少住院号 {counts['noAdmissionId']} 行，"
+                     f"无对应住院 {counts['unmatchedVisit']} 行。未关联行仅保留在原件中")
+        elif table not in ("admissions",):
+            note += "，仅用于匹配本批次记录"
+        manifest.append({
+            "relativePath": item["relative_path"], "ext": ".csv.gz" if item.get("table_ext") else ".csv",
+            "size": item["size"], "modality": domain, "mappingStatus": "PARTIAL_MAPPED" if partial else "MAPPED",
+            "headers": _reader(item).fieldnames, "unmappedColumns": [], "rowCount": rows_count, "detail": note,
+        })
+    return remaining, counts

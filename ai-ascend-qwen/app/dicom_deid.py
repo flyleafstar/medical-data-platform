@@ -1,6 +1,6 @@
-"""DICOM PS3.15 Basic Application Level Confidentiality Profile 脱敏与合规校验引擎.
+"""DICOM 元数据规则处理与像素处理计划（不是完整文件脱敏验证器）.
 
-面向医院 PACS 多模态入湖场景，提供生产级 DICOM 隐私去标识化能力：
+面向医院 PACS 多模态入湖场景，提供可独立测试的元数据处理能力：
 1. PS3.15 标准敏感 Tag 脱敏规约（覆盖 30+ 常见直接/准标识符及私有奇数群组 Tag），支持
    REMOVE / EMPTY / HASH_UID / SHIFT_DATE 四类标准动作；
 2. 确定性 DICOM UID 重映射（HMAC-SHA256 -> 合规数字点分 UID，长度 <= 64 字符），
@@ -8,7 +8,10 @@
 3. 保距日期偏移（Retain Longitudinal Temporal Information Modified Dates Option），
    保持患者历次检查的时间间隔与诊疗时序完整性；
 4. 像素烧录隐私擦除计划生成（基于 Modality 与 BurnedInAnnotation 评估风险并给出四角 ROI 掩码坐标）；
-5. DICOM Part 10 文件 128 字节前导区与 `DICM` 魔数校验（含可执行文件聚形头安全检测）。
+5. DICOM Part 10 文件 128 字节前导区与 `DICM` 魔数检查。
+
+本模块不读取/重写 DICOM 文件、不检查或擦除像素，也不证明完整 PS3.15 合规。
+规则处理后必须经过实际文件与像素检查；不会自行宣布隐私已验证清除。
 """
 
 from __future__ import annotations
@@ -232,12 +235,23 @@ def _parse_positive_int(value: Any, default: int) -> int:
         return default
 
 
+def _get_tag_value(tags: Mapping[str, Any], keyword: str, code: str) -> Any:
+    """统一 Keyword 与数字 Tag 的读取；冲突输入拒绝继续，避免漏判。"""
+    found = [
+        value for key, value in tags.items()
+        if key == keyword or (isinstance(key, str) and _normalize_tag_code(key) == code)
+    ]
+    if found and any(value != found[0] for value in found[1:]):
+        raise ValueError(f"Conflicting DICOM representations for {keyword}")
+    return found[0] if found else None
+
+
 def _build_pixel_scrub_plan(tags: Mapping[str, Any]) -> dict[str, Any]:
-    """依据 Modality 与 BurnedInAnnotation 生成像素烧录隐私擦除计划与四角 ROI 掩码坐标."""
-    modality = str(tags.get("Modality") or "").upper().strip()
-    burned_in_raw = str(tags.get("BurnedInAnnotation") or "").upper().strip()
-    rows = _parse_positive_int(tags.get("Rows"), default=512)
-    cols = _parse_positive_int(tags.get("Columns"), default=512)
+    """生成待复核的像素处理建议；四角坐标不是已完成擦除的证明。"""
+    modality = str(_get_tag_value(tags, "Modality", "(0008,0060)") or "").upper().strip()
+    burned_in_raw = str(_get_tag_value(tags, "BurnedInAnnotation", "(0028,0301)") or "").upper().strip()
+    rows = _parse_positive_int(_get_tag_value(tags, "Rows", "(0028,0010)"), default=512)
+    cols = _parse_positive_int(_get_tag_value(tags, "Columns", "(0028,0011)"), default=512)
 
     trigger_reasons: list[str] = []
     if burned_in_raw in {"YES", "Y", "TRUE", "1"}:
@@ -298,6 +312,9 @@ def _build_pixel_scrub_plan(tags: Mapping[str, Any]) -> dict[str, Any]:
         "image_dimensions": {"rows": rows, "columns": cols},
         "recommended_method": "CORNER_MASK_AND_VL_OCR_VERIFY" if requires_scrub else "NONE",
         "mask_rois": mask_rois,
+        "requires_pixel_review": True,
+        "pixel_processing_completed": False,
+        "verification_status": "NOT_RUN",
     }
 
 
@@ -308,7 +325,10 @@ def deidentify_dicom_metadata(
     *,
     uid_root_prefix: str = DEFAULT_UID_ROOT_PREFIX,
 ) -> dict[str, Any]:
-    """执行 DICOM PS3.15 元数据脱敏、保距日期偏移、UID 重映射及像素擦除计划输出.
+    """递归处理元数据、日期与 UID，并输出尚未执行的像素处理计划。
+
+    支持 Mapping / list / tuple 组成的元数据树，保留输入的键名形式。
+    这份规则清单不是完整 DICOM 文件解析器；未知标签仍需进一步审核。
 
     Args:
         tags: 原始 DICOM 元数据键值对（键支持标准 Keyword 或 `(GGGG,EEEE)` 格式）。
@@ -333,50 +353,61 @@ def deidentify_dicom_metadata(
     fallback_empty_date_tags: list[str] = []
     preserved_tags: list[str] = []
 
-    for key, value in tags.items():
-        rule = PS315_TAG_RULES.get(key)
-        if rule is None:
+    def walk_value(value: Any, path: str, depth: int) -> Any:
+        if depth > 64:
+            raise ValueError("DICOM metadata nesting exceeds 64 levels")
+        if isinstance(value, Mapping):
+            return walk_tags(value, path, depth + 1)
+        if isinstance(value, (list, tuple)):
+            cleaned = [walk_value(item, f"{path}[{idx}]", depth + 1) for idx, item in enumerate(value)]
+            return tuple(cleaned) if isinstance(value, tuple) else cleaned
+        return value
+
+    def walk_tags(node: Mapping[str, Any], path: str, depth: int) -> dict[str, Any]:
+        cleaned: dict[str, Any] = {}
+        for key, value in node.items():
+            if not isinstance(key, str):
+                raise TypeError("DICOM metadata keys must be keywords or string tag codes")
+            tag_path = f"{path}.{key}" if path else key
             normalized_code = _normalize_tag_code(key)
-            if normalized_code is not None:
-                rule = _TAG_CODE_TO_RULE.get(normalized_code)
+            rule = PS315_TAG_RULES.get(key) or _TAG_CODE_TO_RULE.get(normalized_code)
+            if key == "PatientIdentityRemoved" or normalized_code == "(0012,0062)":
+                cleaned[key] = "NO"
+            elif key == "DeidentificationMethod" or normalized_code == "(0012,0063)":
+                cleaned[key] = "METADATA_RULES_ONLY_PENDING_FILE_AND_PIXEL_REVIEW"
+            elif rule is not None:
+                if rule.action == "REMOVE":
+                    removed_tags.append(tag_path)
+                elif rule.action == "EMPTY":
+                    cleaned[key] = ""
+                    emptied_tags.append(tag_path)
+                elif rule.action == "HASH_UID":
+                    raw_text = "" if value is None else str(value).strip()
+                    if raw_text:
+                        cleaned[key] = remap_dicom_uid(raw_text, tenant_salt, uid_root_prefix)
+                        remapped_uid_tags.append(tag_path)
+                    else:
+                        cleaned[key] = ""
+                        emptied_tags.append(tag_path)
+                elif rule.action == "SHIFT_DATE":
+                    cleaned[key], parsed_ok = _shift_dicom_date_value(value, date_shift_days)
+                    (shifted_date_tags if parsed_ok else fallback_empty_date_tags).append(tag_path)
+            elif _is_private_dicom_tag(key):
+                removed_private_tags.append(tag_path)
+            else:
+                cleaned[key] = walk_value(value, tag_path, depth)
+                preserved_tags.append(tag_path)
+        return cleaned
 
-        if rule is not None:
-            if rule.action == "REMOVE":
-                removed_tags.append(key)
-            elif rule.action == "EMPTY":
-                deid_tags[key] = ""
-                emptied_tags.append(key)
-            elif rule.action == "HASH_UID":
-                raw_text = "" if value is None else str(value).strip()
-                if raw_text:
-                    deid_tags[key] = remap_dicom_uid(
-                        raw_text, tenant_salt=tenant_salt, root_prefix=uid_root_prefix
-                    )
-                    remapped_uid_tags.append(key)
-                else:
-                    deid_tags[key] = ""
-                    emptied_tags.append(key)
-            elif rule.action == "SHIFT_DATE":
-                shifted_val, parsed_ok = _shift_dicom_date_value(value, date_shift_days)
-                deid_tags[key] = shifted_val
-                if parsed_ok:
-                    shifted_date_tags.append(key)
-                else:
-                    fallback_empty_date_tags.append(key)
-        elif _is_private_dicom_tag(key):
-            removed_private_tags.append(key)
-        else:
-            deid_tags[key] = value
-            preserved_tags.append(key)
-
-    # 写入 PS3.15 合规声明标签
-    deid_tags["PatientIdentityRemoved"] = "YES"
-    deid_tags["DeidentificationMethod"] = "PS3.15-Basic-Profile-ModDates-RetainUIDMap"
+    deid_tags = walk_tags(tags, "", 0)
+    # 元数据规则完成不等于完整文件/像素已通过，不能沿用输入的 YES 声明。
+    deid_tags["PatientIdentityRemoved"] = "NO"
+    deid_tags["DeidentificationMethod"] = "METADATA_RULES_ONLY_PENDING_FILE_AND_PIXEL_REVIEW"
 
     pixel_scrub_plan = _build_pixel_scrub_plan(tags)
 
     audit_summary = {
-        "profile": "DICOM_PS3.15_BASIC_CONFIDENTIALITY_MODIFIED_DATES",
+        "profile": "DICOM_METADATA_RULES_MODIFIED_DATES",
         "total_input_tags": len(tags),
         "total_output_tags": len(deid_tags),
         "date_shift_days": date_shift_days,
@@ -387,7 +418,9 @@ def deidentify_dicom_metadata(
         "shifted_date_tags": shifted_date_tags,
         "fallback_empty_date_tags": fallback_empty_date_tags,
         "preserved_tags_count": len(preserved_tags),
-        "phi_clean_verified": True,
+        "metadata_rules_applied": True,
+        "verification_status": "PENDING_FILE_AND_PIXEL_REVIEW",
+        "phi_clean_verified": False,
     }
 
     return {

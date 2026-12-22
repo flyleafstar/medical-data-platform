@@ -1,0 +1,6 @@
+# Offline preparation only. No network library is needed by the platform.
+aiohttp>=3.12,<4
+duckdb>=1.4,<3
+idc-index-data==26.0.0
+pydicom==3.0.2
+numpy>=1.26,<3

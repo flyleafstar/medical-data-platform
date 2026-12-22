@@ -131,11 +131,12 @@ class TestDicomDeid(unittest.TestCase):
         d_series = datetime.strptime(out1["SeriesDate"], "%Y%m%d")
         self.assertEqual((d_series - d_study).days, 3)
 
-        # 物理参数保留与合规声明注入
+        # 物理参数保留；仅处理元数据不能宣布完整文件脱敏已验证
         self.assertEqual(out1["Modality"], "CT")
         self.assertEqual(out1["SliceThickness"], 1.0)
-        self.assertEqual(out1["PatientIdentityRemoved"], "YES")
-        self.assertTrue(audit1["phi_clean_verified"])
+        self.assertEqual(out1["PatientIdentityRemoved"], "NO")
+        self.assertFalse(audit1["phi_clean_verified"])
+        self.assertEqual(audit1["verification_status"], "PENDING_FILE_AND_PIXEL_REVIEW")
 
         # 常规无烧录标注 CT 不触发像素擦除
         self.assertFalse(scrub1["requires_pixel_scrub"])

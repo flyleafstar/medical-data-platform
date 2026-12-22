@@ -1,12 +1,12 @@
 """华为昇腾 vLLM-Ascend 全栈 Qwen3 开源模型网关编排器.
 
-封装五大生产级医疗治理与多模态检索原语及轻量 HTTP 客户端：
+封装医疗治理与多模态检索请求及轻量 HTTP 客户端（实际模型部署需另行验证）：
 1. build_qwen3_emr_structuring_request: 基于 Qwen3-32B Guided JSON Schema 抽取结构化临床要素 + 四维语境。
 2. build_qwen3_embedding_payload: 基于 Qwen3-Embedding-4B 指令感知提示词 + Matryoshka 1024维截断输出。
 3. build_qwen3_rerank_payload: 基于 Qwen3-Reranker-4B 临床查询指令重排。
 4. build_qwen3_nl2multimodal_plan_prompt: 将临床自然语言转化为跨 HIS+LIS+EMR+PACS (OMOP MI-CDM) 联合检索计划。
 5. build_qwen3_vl_pdf_ocr_payload: 构造 Qwen3-VL 扫描病历/影像像素烧录文字识别多模态请求体。
-6. VllmAscendClient: 零外部依赖标准库 HTTP 客户端（支持超时、Bearer Token 与可注入 transport 离线测试）。
+6. VllmAscendClient: 标准库 HTTP 客户端与 jsonschema 返回校验（支持离线 transport 测试）。
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
+
+from jsonschema import Draft202012Validator
 
 SUPPORTED_MODALITIES: tuple[str, ...] = ("HIS", "LIS", "EMR", "PACS")
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -31,6 +33,7 @@ HttpTransport = Callable[
 # WS/T 445 电子病历后结构化强制约束 JSON Schema (供 vLLM-Ascend Guided Decoding 使用)
 EMR_EXTRACTION_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "additionalProperties": False,
     "required": ["entities", "laterality_summary", "clinical_stage"],
     "properties": {
         "laterality_summary": {
@@ -46,6 +49,7 @@ EMR_EXTRACTION_JSON_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "required": ["text", "category", "assertion", "std_hint"],
                 "properties": {
                     "text": {"type": "string"},
@@ -146,6 +150,7 @@ def build_qwen3_rerank_payload(
 # 跨 HIS + LIS + EMR + PACS 多模态自然语言检索计划 Guided JSON Schema (NL2Plan)
 MULTIMODAL_SEARCH_PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "additionalProperties": False,
     "required": [
         "query_intent_summary",
         "target_modalities",
@@ -170,10 +175,12 @@ MULTIMODAL_SEARCH_PLAN_JSON_SCHEMA: dict[str, Any] = {
         },
         "structured_filters": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["his", "lis", "pacs"],
             "properties": {
                 "his": {
                     "type": "object",
+                    "additionalProperties": False,
                     "properties": {
                         "icd10_codes": {"type": "array", "items": {"type": "string"}},
                         "icd9_proc_codes": {"type": "array", "items": {"type": "string"}},
@@ -197,6 +204,7 @@ MULTIMODAL_SEARCH_PLAN_JSON_SCHEMA: dict[str, Any] = {
                     "type": "array",
                     "items": {
                         "type": "object",
+                        "additionalProperties": False,
                         "required": ["item_name", "operator"],
                         "properties": {
                             "loinc_hint": {"type": "string"},
@@ -217,6 +225,7 @@ MULTIMODAL_SEARCH_PLAN_JSON_SCHEMA: dict[str, Any] = {
                 },
                 "pacs": {
                     "type": "object",
+                    "additionalProperties": False,
                     "properties": {
                         "modalities": {
                             "type": "array",
@@ -255,6 +264,7 @@ MULTIMODAL_SEARCH_PLAN_JSON_SCHEMA: dict[str, Any] = {
         },
         "temporal_constraints": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {
                 "anchor_event": {"type": "string"},
                 "window_days_before": {"type": ["integer", "null"]},
@@ -270,6 +280,7 @@ MULTIMODAL_SEARCH_PLAN_JSON_SCHEMA: dict[str, Any] = {
 # Qwen3-VL 医疗扫描 PDF 病历及 PACS 像素烧录隐私文字识别 Guided JSON Schema
 VL_PDF_OCR_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "additionalProperties": False,
     "required": [
         "document_type",
         "full_text",
@@ -291,6 +302,7 @@ VL_PDF_OCR_JSON_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "required": ["heading", "content"],
                 "properties": {
                     "heading": {"type": "string"},
@@ -307,6 +319,7 @@ VL_PDF_OCR_JSON_SCHEMA: dict[str, Any] = {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "required": ["category", "text", "region_hint"],
                 "properties": {
                     "category": {
@@ -525,11 +538,35 @@ def _parse_chat_json_content(response_json: Mapping[str, Any]) -> dict[str, Any]
     return parsed
 
 
+def _validated_chat_json(
+    response_json: Mapping[str, Any], schema: Mapping[str, Any]
+) -> dict[str, Any]:
+    """验证模型返回，而不是依赖提示词或推理端的 JSON 约束承诺。
+
+    schema 来自本次请求，因此还会检查本次允许的数据模态。
+    错误只报告字段路径与校验项，不把病历值写入异常消息。
+    """
+    parsed = _parse_chat_json_content(response_json)
+    try:
+        # Python JSON 默认允许 NaN/Infinity；这些不是可接受的标准 JSON 数值。
+        json.dumps(parsed, allow_nan=False)
+    except (ValueError, TypeError) as exc:
+        raise VllmAscendError("Model result contains non-JSON or non-finite values") from exc
+    Draft202012Validator.check_schema(schema)
+    error = next(Draft202012Validator(schema).iter_errors(parsed), None)
+    if error is not None:
+        field_path = ".".join(str(part) for part in error.absolute_path)
+        raise VllmAscendError(
+            f"Model result failed schema validation at $.{field_path} ({error.validator})"
+        )
+    return parsed
+
+
 class VllmAscendClient:
     """面向华为昇腾 vLLM-Ascend OpenAI 兼容端点的轻量标准库 HTTP 客户端.
 
-    仅依赖 Python 标准库 `urllib.request`，支持超时控制、Bearer Token 鉴权，
-    以及通过构造参数 `transport` 注入离线 Mock 传输层便于单元测试。
+    HTTP 使用 Python 标准库 `urllib.request`，结构化返回使用 jsonschema 校验。
+    支持超时、Bearer Token，以及通过 `transport` 注入离线 Mock。
     """
 
     def __init__(
@@ -712,7 +749,7 @@ class VllmAscendClient:
             enable_thinking=enable_thinking,
         )
         raw_resp = self.chat_completions(payload, timeout_seconds=timeout_seconds)
-        return _parse_chat_json_content(raw_resp)
+        return _validated_chat_json(raw_resp, payload["response_format"]["json_schema"]["schema"])
 
     def plan_multimodal_search(
         self,
@@ -731,7 +768,7 @@ class VllmAscendClient:
             enable_thinking=enable_thinking,
         )
         raw_resp = self.chat_completions(payload, timeout_seconds=timeout_seconds)
-        return _parse_chat_json_content(raw_resp)
+        return _validated_chat_json(raw_resp, payload["response_format"]["json_schema"]["schema"])
 
     def ocr_medical_page(
         self,
@@ -752,4 +789,4 @@ class VllmAscendClient:
             enable_thinking=enable_thinking,
         )
         raw_resp = self.chat_completions(payload, timeout_seconds=timeout_seconds)
-        return _parse_chat_json_content(raw_resp)
+        return _validated_chat_json(raw_resp, payload["response_format"]["json_schema"]["schema"])

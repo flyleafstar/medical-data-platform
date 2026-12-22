@@ -3,6 +3,7 @@ package com.lingshu.medgov.dataset;
 import com.lingshu.medgov.common.ApiEnvelope;
 import com.lingshu.medgov.security.SmCryptoService;
 import com.lingshu.medgov.security.TenantContextHolder;
+import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -15,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 严格对齐前端 /api/v1/datasets/* 生产接口契约。
  */
 @RestController
+@Profile("legacy-demo")
 @RequestMapping("/api/v1/datasets")
 public class DatasetController {
 
@@ -31,7 +33,7 @@ public class DatasetController {
         String tenantId = TenantContextHolder.getTenantId();
         return ApiEnvelope.ok(
                 tenantDatasets.getOrDefault(tenantId, List.of()),
-                smCryptoService.generateTraceId()
+                smCryptoService.generateTraceId(tenantId, "DATASET_LIST")
         );
     }
 
@@ -60,7 +62,7 @@ public class DatasetController {
             list.add(0, record);
             return list;
         });
-        return ApiEnvelope.ok(record, smCryptoService.generateTraceId());
+        return ApiEnvelope.ok(record, smCryptoService.generateTraceId(tenantId, "DATASET_CREATE"));
     }
 
     @DeleteMapping("/{datasetId}")
@@ -71,6 +73,6 @@ public class DatasetController {
             list.removeIf(item -> datasetId.equals(item.get("datasetId")));
             return list;
         });
-        return ApiEnvelope.ok(Map.of("deleted", true, "datasetId", datasetId), smCryptoService.generateTraceId());
+        return ApiEnvelope.ok(Map.of("deleted", true, "datasetId", datasetId), smCryptoService.generateTraceId(tenantId, "DATASET_DELETE"));
     }
 }

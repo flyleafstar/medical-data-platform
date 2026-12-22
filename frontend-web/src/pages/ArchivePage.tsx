@@ -37,12 +37,11 @@ export const ArchivePage: React.FC = () => {
     try {
       const res = await governanceClient.commitArchive({
         episodeId: ep.episodeId,
-        operatorId: "张工 (信息科)",
       });
       reloadAll();
       bumpRefresh();
       notify(
-        `事件包 ${ep.episodeId} 已通过四道质量门禁并归档，签发归档号 ${res.data.archiveNo}`,
+        `事件包 ${ep.episodeId} 已归档，归档号 ${res.data.archiveNo}`,
         "success"
       );
     } catch (err) {
@@ -62,7 +61,6 @@ export const ArchivePage: React.FC = () => {
     try {
       await governanceClient.revokeArchive(revokeTarget.archiveNo, {
         reason: revokeReason.trim(),
-        operatorId: "张工 (信息科)",
       });
       reloadAll();
       bumpRefresh();
@@ -80,7 +78,7 @@ export const ArchivePage: React.FC = () => {
   const activeArchivedCnt = ledger.filter((l) => l.status === "ARCHIVED").length;
   const revokedCnt = ledger.filter((l) => l.status === "REVOKED").length;
   const blockedPendingCnt = pendingEpisodes.filter(
-    (e) => e.crossModalQcStatus === "CONFLICT_BLOCKED"
+    (e) => e.crossModalQcStatus !== "PASS" || e.pacsSeriesList.some(p => !p.pixelDeidVerified)
   ).length;
 
   return (
@@ -89,7 +87,7 @@ export const ArchivePage: React.FC = () => {
         <div>
           <h1 className="page-title">数据归档</h1>
           <p className="page-desc">
-            严格执行脱敏、质控、标准化、融合四道质量门禁校验，签发含字段级血缘与国密 SM3 存证的黄金归档凭证，并支持受控审计撤回。
+            核对融合事件的质控与影像像素处理状态，通过后可归档。归档及撤回操作会写入本库的审计记录。
           </p>
         </div>
       </div>
@@ -103,23 +101,23 @@ export const ArchivePage: React.FC = () => {
           </div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">有效黄金归档台账</div>
+          <div className="kpi-label">有效归档台账</div>
           <div className="kpi-value">{activeArchivedCnt}</div>
-          <div className="kpi-sub">写入 DM8 GOV_ARCHIVE_LEDGER</div>
+          <div className="kpi-sub">当前科研库内的有效凭证</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">已撤回归档凭证</div>
           <div className="kpi-value">{revokedCnt}</div>
-          <div className="kpi-sub">撤回记录永久保留在 SM3 审计链</div>
+          <div className="kpi-sub">撤回记录写入 SM3 审计链</div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">四道质量门禁合规率</div>
+          <div className="kpi-label">待归档事件可提交比例</div>
           <div className="kpi-value">
-            {episodes.length > 0
-              ? `${Math.round(((episodes.length - blockedPendingCnt) / episodes.length) * 100)}%`
-              : "100%"}
+            {pendingEpisodes.length > 0
+              ? `${Math.round(((pendingEpisodes.length - blockedPendingCnt) / pendingEpisodes.length) * 100)}%`
+              : "—"}
           </div>
-          <div className="kpi-sub">脱敏 · 质控 · 术语标准 · 时空融合</div>
+          <div className="kpi-sub">质控通过，且影像像素已核验或无影像</div>
         </div>
       </div>
 
@@ -137,7 +135,7 @@ export const ArchivePage: React.FC = () => {
           className={`tab-btn${activeTab === "ledger" ? " active" : ""}`}
           onClick={() => setActiveTab("ledger")}
         >
-          黄金归档台账与撤回管理
+          归档台账与撤回管理
           <span className="tab-count">{ledger.length}</span>
         </button>
       </div>
@@ -146,8 +144,8 @@ export const ArchivePage: React.FC = () => {
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2 className="panel-title">待提交黄金归档队列 (POST /api/v1/archive/commit)</h2>
-              <span className="panel-subtitle">仅四道质量门禁全部通过的事件包允许签发归档凭证</span>
+              <h2 className="panel-title">待提交归档队列</h2>
+              <span className="panel-subtitle">提交时服务端会再次核验当前事件状态</span>
             </div>
           </div>
           <div className="panel-body-flush">
@@ -158,23 +156,22 @@ export const ArchivePage: React.FC = () => {
                     <th>事件包 ID / EMPI</th>
                     <th>主诊断</th>
                     <th>模态覆盖</th>
-                    <th>脱敏门禁</th>
+                    <th>影像像素状态</th>
                     <th>质控门禁</th>
-                    <th>标准化门禁</th>
-                    <th>融合门禁</th>
                     <th>操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pendingEpisodes.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="empty-state">
-                        当前所有已融合事件包均已完成归档
+                      <td colSpan={6} className="empty-state">
+                        暂无待归档事件包
                       </td>
                     </tr>
                   ) : (
                     pendingEpisodes.map((ep) => {
                       const qcPass = ep.crossModalQcStatus === "PASS";
+                      const checked = ep.pacsSeriesList.every(p => p.pixelDeidVerified);
                       return (
                         <tr key={ep.episodeId}>
                           <td>
@@ -201,7 +198,8 @@ export const ArchivePage: React.FC = () => {
                             </div>
                           </td>
                           <td>
-                            <StatusDot tone="success" label="通过" />
+                            {ep.pacsSeriesList.length === 0 ? "无影像" : <StatusDot
+                              tone={checked ? "success" : "warning"} label={checked ? "已核验" : "待核验"} />}
                           </td>
                           <td>
                             {qcPass ? (
@@ -209,12 +207,6 @@ export const ArchivePage: React.FC = () => {
                             ) : (
                               <StatusDot tone="danger" label="冲突拦截" />
                             )}
-                          </td>
-                          <td>
-                            <StatusDot tone="success" label="通过" />
-                          </td>
-                          <td>
-                            <StatusDot tone="success" label="通过" />
                           </td>
                           <td>
                             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -228,10 +220,10 @@ export const ArchivePage: React.FC = () => {
                               <button
                                 type="button"
                                 className="btn btn-primary btn-sm"
-                                disabled={!qcPass || committingId === ep.episodeId}
+                                disabled={!qcPass || !checked || !!committingId}
                                 title={
-                                  qcPass
-                                    ? "提交四门禁黄金归档"
+                                  !checked ? "影像像素尚未核验" : qcPass
+                                    ? "提交归档"
                                     : "存在未解除的跨模态冲突，请先在质量校验队列修正"
                                 }
                                 onClick={() => handleCommitArchive(ep)}
@@ -256,9 +248,9 @@ export const ArchivePage: React.FC = () => {
           <div className="panel-header">
             <div>
               <h2 className="panel-title">
-                黄金临床归档台账 (GOV_ARCHIVE_LEDGER · POST /api/v1/archive/&#123;archiveNo&#125;/revoke)
+                临床归档台账
               </h2>
-              <span className="panel-subtitle">归档存证绑定 SM3 不可篡改哈希，支持审计撤回并释放至融合重跑</span>
+              <span className="panel-subtitle">归档凭证带有 SM3 摘要，撤回后事件重新进入待归档队列</span>
             </div>
           </div>
           <div className="panel-body-flush">
@@ -294,7 +286,7 @@ export const ArchivePage: React.FC = () => {
                         <td>{item.primaryIcd10Name}</td>
                         <td className="mono">{item.modalitiesMask}</td>
                         <td>
-                          <StatusDot tone="success" label="4/4 通过" />
+                          {[item.gateDeidPass, item.gateQcPass, item.gateStdPass, item.gateFusionPass].filter(Boolean).length}/4 通过
                         </td>
                         <td className="mono text-secondary" title={item.sm3CertHash}>
                           {item.sm3CertHash.slice(0, 16)}...
@@ -369,7 +361,7 @@ export const ArchivePage: React.FC = () => {
         >
           <div className="modal-box">
             <div className="modal-header">
-              <h3 className="modal-title">撤回黄金归档凭证 ({revokeTarget.archiveNo})</h3>
+              <h3 className="modal-title">撤回归档凭证 ({revokeTarget.archiveNo})</h3>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -381,7 +373,7 @@ export const ArchivePage: React.FC = () => {
             <div className="modal-body">
               <div className="inline-banner danger">
                 <span>
-                  撤回后该事件包 ({revokeTarget.episodeId}) 将退回待归档队列，撤回原因将永久记入国密 SM3 防篡改审计链。
+                  撤回后该事件包 ({revokeTarget.episodeId}) 将退回待归档队列，撤回原因将记入审计链。
                 </span>
               </div>
               <div className="field-group">

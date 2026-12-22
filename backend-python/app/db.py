@@ -1,17 +1,59 @@
-"""SQLite 持久化存储层：支撑医生本地多科研数据库、上传批次、多模态融合、临床标注与科研数据集."""
+"""SQLite 持久化存储层：支撑医生本地多科研数据库、上传批次、质控复核、多模态融合与科研数据集."""
 
 from __future__ import annotations
 
+import os
 import json
 import sqlite3
+import re
+import hmac
+import shutil
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from app.crypto_utils import now_str, sm3_hex
+from app.upload_store import UploadStore
+from app.oncology_schema import SCHEMA as ONCOLOGY_SCHEMA
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS workspace_releases (
+    tenant_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'DRAFT',
+    reviewer_name TEXT,
+    comment TEXT
+);
+CREATE TABLE IF NOT EXISTS workspace_editors (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS controlled_exports (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    dataset_id TEXT NOT NULL,
+    dataset_name TEXT NOT NULL,
+    version_tag TEXT NOT NULL,
+    format TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    requested_by_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    first_reviewer TEXT,
+    second_reviewer TEXT,
+    review_comments TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    max_downloads INTEGER NOT NULL,
+    download_count INTEGER NOT NULL DEFAULT 0,
+    file_hash TEXT NOT NULL,
+    artifact BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_exports_tenant ON controlled_exports(tenant_id, created_at);
+
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
@@ -73,6 +115,27 @@ CREATE TABLE IF NOT EXISTS import_batches (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feed_events (
+    position INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    feed TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    record_key TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    withdrawn INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    UNIQUE (tenant_id, feed, seq)
+);
+CREATE INDEX IF NOT EXISTS feed_source_key ON feed_events(tenant_id,feed,record_key,seq);
+CREATE INDEX IF NOT EXISTS feed_withdrawal ON feed_events(tenant_id,withdrawn);
+CREATE TABLE IF NOT EXISTS feed_runs (
+    tenant_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    PRIMARY KEY (tenant_id,run_id)
+);
+
 CREATE TABLE IF NOT EXISTS raw_visits (
     id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -118,7 +181,8 @@ CREATE TABLE IF NOT EXISTS raw_labs (
     ref_range TEXT NOT NULL DEFAULT '',
     range_low REAL,
     range_high REAL,
-    abnormal_flag TEXT NOT NULL DEFAULT 'NORMAL',
+    abnormal_flag TEXT NOT NULL DEFAULT 'UNKNOWN',
+    source_record_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_raw_labs_tenant ON raw_labs(tenant_id, pat_id_card);
@@ -136,6 +200,26 @@ CREATE TABLE IF NOT EXISTS raw_emr_docs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_raw_emr_tenant ON raw_emr_docs(tenant_id, syxh);
+
+-- Keep the recognized text and source PDF immutable. Corrections contain only reviewed text.
+CREATE TABLE IF NOT EXISTS qc_ocr_reviews (
+    tenant_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    reviewer TEXT NOT NULL,
+    reviewed_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id,doc_id,episode_id,revision)
+);
+CREATE TABLE IF NOT EXISTS emr_ocr_corrections (
+    tenant_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    corrected_text TEXT NOT NULL,
+    editor TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, doc_id, revision)
+);
 
 CREATE TABLE IF NOT EXISTS raw_pacs_series (
     pacs_id TEXT PRIMARY KEY,
@@ -235,6 +319,24 @@ CREATE TABLE IF NOT EXISTS concept_mappings (
     updated_at TEXT NOT NULL
 );
 
+-- An approval supersedes only the same source key. Prior revisions remain readable.
+CREATE TABLE IF NOT EXISTS standard_changes (
+    id INTEGER PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    term_key TEXT NOT NULL,
+    proposal TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+    author TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    submitted TEXT NOT NULL,
+    reviewer TEXT,
+    reviewer_name TEXT,
+    reviewed TEXT,
+    reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_term_history ON standard_changes(tenant_id,term_key,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_term ON standard_changes(tenant_id,term_key) WHERE status='PENDING';
+
 CREATE TABLE IF NOT EXISTS vault_approvals (
     approval_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -254,6 +356,22 @@ CREATE TABLE IF NOT EXISTS vault_approvals (
     expires_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS identity_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    plan TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    submitted TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+    reviewer_id TEXT,
+    reviewer TEXT,
+    reviewed TEXT,
+    comment TEXT
+);
+CREATE INDEX IF NOT EXISTS identity_by_workspace ON identity_changes(tenant_id,id);
+
 CREATE TABLE IF NOT EXISTS empi_reviews (
     person_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
@@ -262,53 +380,6 @@ CREATE TABLE IF NOT EXISTS empi_reviews (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, person_id)
 );
-
-CREATE TABLE IF NOT EXISTS annotation_tasks (
-    task_id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
-    episode_id TEXT NOT NULL,
-    person_id TEXT NOT NULL,
-    doc_id TEXT NOT NULL,
-    stage TEXT NOT NULL DEFAULT 'PRE_LABELED',
-    ai_spans_json TEXT NOT NULL DEFAULT '[]',
-    annotator_a_spans_json TEXT NOT NULL DEFAULT '[]',
-    annotator_b_spans_json TEXT NOT NULL DEFAULT '[]',
-    final_spans_json TEXT NOT NULL DEFAULT '[]',
-    relations_json TEXT NOT NULL DEFAULT '[]',
-    phenotype_json TEXT NOT NULL DEFAULT '{}',
-    iaa_f1 REAL NOT NULL DEFAULT 100.0,
-    annotator_a TEXT NOT NULL DEFAULT '王医师(标注A)',
-    annotator_b TEXT NOT NULL DEFAULT '赵医师(标注B)',
-    arbitrator TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL,
-    UNIQUE(tenant_id, episode_id)
-);
-
-CREATE TABLE IF NOT EXISTS image_roi_annotations (
-    roi_id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
-    episode_id TEXT NOT NULL,
-    pacs_id TEXT NOT NULL,
-    slice_index INTEGER NOT NULL DEFAULT 1,
-    geometry_type TEXT NOT NULL DEFAULT 'BBOX',
-    bbox_json TEXT NOT NULL DEFAULT '{}',
-    polygon_json TEXT NOT NULL DEFAULT '[]',
-    ruler_mm REAL,
-    hu_mean REAL,
-    finding_type TEXT NOT NULL,
-    anatomic_site TEXT NOT NULL,
-    laterality TEXT NOT NULL DEFAULT 'UNPAIRED',
-    max_diameter_mm REAL,
-    solid_ratio_pct REAL,
-    stenosis_pct REAL,
-    rads_grade TEXT NOT NULL DEFAULT '',
-    provenance TEXT NOT NULL DEFAULT 'RADIOLOGIST_QC',
-    annotator TEXT NOT NULL DEFAULT '临床医师',
-    note TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_roi_tenant_ep ON image_roi_annotations(tenant_id, episode_id);
 
 CREATE TABLE IF NOT EXISTS pathology_slides (
     slide_id TEXT PRIMARY KEY,
@@ -327,44 +398,6 @@ CREATE TABLE IF NOT EXISTS pathology_slides (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_path_slides_ep ON pathology_slides(tenant_id, episode_id);
-
-CREATE TABLE IF NOT EXISTS pathology_annotations (
-    path_anno_id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
-    episode_id TEXT NOT NULL,
-    slide_id TEXT NOT NULL,
-    geometry_type TEXT NOT NULL DEFAULT 'POLYGON',
-    coordinates_json TEXT NOT NULL DEFAULT '[]',
-    cell_class TEXT NOT NULL,
-    qupath_color TEXT NOT NULL DEFAULT '#cb2634',
-    positive_pct REAL,
-    area_um2 REAL,
-    provenance TEXT NOT NULL DEFAULT 'PATHOLOGIST_QC',
-    annotator TEXT NOT NULL DEFAULT '病理科医师',
-    note TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_path_anno_ep ON pathology_annotations(tenant_id, episode_id);
-
-CREATE TABLE IF NOT EXISTS preannotation_engines (
-    engine_id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL,
-    engine_code TEXT NOT NULL,
-    engine_name TEXT NOT NULL,
-    protocol_type TEXT NOT NULL,
-    modality_scope TEXT NOT NULL,
-    license_spdx TEXT NOT NULL,
-    endpoint_url TEXT NOT NULL DEFAULT '',
-    model_name TEXT NOT NULL DEFAULT '',
-    auth_token TEXT NOT NULL DEFAULT '',
-    enabled INTEGER NOT NULL DEFAULT 1,
-    fallback_mode TEXT NOT NULL DEFAULT 'LOCAL_ALGO',
-    last_status TEXT NOT NULL DEFAULT 'LOCAL_READY',
-    last_latency_ms INTEGER NOT NULL DEFAULT 12,
-    updated_at TEXT NOT NULL,
-    UNIQUE(tenant_id, engine_code)
-);
-CREATE INDEX IF NOT EXISTS idx_preanno_tenant ON preannotation_engines(tenant_id);
 
 CREATE TABLE IF NOT EXISTS archive_ledger (
     archive_no TEXT PRIMARY KEY,
@@ -403,6 +436,86 @@ CREATE TABLE IF NOT EXISTS research_datasets (
 );
 CREATE INDEX IF NOT EXISTS idx_datasets_tenant ON research_datasets(tenant_id, created_at);
 
+-- Display metadata is independent of frozen dataset versions and source manifests.
+-- Imported batches get a live view until the first explicit management action.
+CREATE TABLE IF NOT EXISTS dataset_snapshots (
+    tenant_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    meta BLOB NOT NULL,
+    manifest BLOB NOT NULL,
+    content BLOB NOT NULL,
+    PRIMARY KEY(tenant_id, dataset_id)
+);
+
+CREATE TABLE IF NOT EXISTS work_batches (
+    tenant_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    step TEXT NOT NULL CHECK(step IN ('ingest','govern','dataset')),
+    name TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    note TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL,
+    definition TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(tenant_id, item_id)
+);
+
+-- Project management is additive. No backfill of work assignments, clinical approvals
+-- or deliveries. Existing releases and upload manifests retain their identifiers.
+CREATE TABLE IF NOT EXISTS research_projects (
+    tenant_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    owner_name TEXT NOT NULL,
+    due TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode = 'quality'),
+    kinds_json TEXT NOT NULL,
+    governance_id TEXT NOT NULL DEFAULT '',
+    reference_id TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK(state IN ('ACTIVE','PAUSED','ARCHIVED')),
+    revision INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, project_id),
+    UNIQUE (tenant_id, title COLLATE NOCASE)
+);
+CREATE TABLE IF NOT EXISTS project_tasks (
+    tenant_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind = 'govern'),
+    batch_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    assignee_id TEXT NOT NULL,
+    assignee_name TEXT NOT NULL,
+    due TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('OPEN','ASSIGNED','WORKING','SUBMITTED','RETURNED','APPROVED','CANCELLED')),
+    evidence TEXT NOT NULL DEFAULT '',
+    submitted_by TEXT NOT NULL DEFAULT '',
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    feedback TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, task_id),
+    FOREIGN KEY (tenant_id, project_id) REFERENCES research_projects(tenant_id, project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_queue ON project_tasks(tenant_id,project_id,state);
+CREATE TABLE IF NOT EXISTS project_versions (
+    tenant_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, dataset_id),
+    FOREIGN KEY (tenant_id, project_id) REFERENCES research_projects(tenant_id, project_id)
+);
 CREATE TABLE IF NOT EXISTS audit_chain (
     audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id TEXT NOT NULL,
@@ -419,15 +532,49 @@ CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_chain(tenant_id, audit_id D
 """
 
 
+def has_legacy_tasks(conn: sqlite3.Connection) -> bool:
+    # Historical tables are neither provisioned nor migrated. Only prior OCR approvals and
+    # the empty-workspace check still need to know about them.
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='annotation_tasks'").fetchone() is not None
+
+
+def verify_pilot_binding(db_path: Path, fingerprint: str):
+    """在任何迁移或写入前确认科研库与当前单院标识及密钥属于同一套数据。"""
+    if not re.fullmatch(r"[a-f0-9A-F]{64}", fingerprint):
+        raise RuntimeError("缺少有效的单院安全标识")
+    present = db_path.exists()
+    if not present and any(p.is_file() for p in (db_path.parent / "uploads").rglob("*")):
+        raise RuntimeError("发现科研原件但数据库缺失，请恢复完整的备份")
+    db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        if not present:
+            with conn:
+                conn.execute("CREATE TABLE pilot_binding (id INTEGER PRIMARY KEY CHECK(id = 1), fingerprint TEXT NOT NULL)")
+                conn.execute("INSERT INTO pilot_binding VALUES (1,?)", (fingerprint.lower(),))
+        else:
+            try:
+                row = conn.execute("SELECT fingerprint FROM pilot_binding WHERE id=1").fetchone()
+            except sqlite3.Error as exc:
+                raise RuntimeError("旧科研库未绑定，无法自动接入，请核对并恢复配套备份") from exc
+            if not row or not hmac.compare_digest(row[0], fingerprint.lower()):
+                raise RuntimeError("科研库与本院密钥或医院标识不符，请恢复配套备份")
+    finally:
+        conn.close()
+
+
 class ResearchDatabase:
     """线程安全的本地 SQLite 科研数据库管理器."""
 
-    def __init__(self, db_path: Path, uploads_root: Path) -> None:
+    def __init__(self, db_path: Path, uploads_root: Path, master_key: bytes | None = None) -> None:
         self.db_path = Path(db_path)
         self.uploads_root = Path(uploads_root)
+        # Standalone test instances have an ephemeral key. The gateway supplies the persistent key.
+        self.upload_store = UploadStore(self.uploads_root, os.urandom(32) if master_key is None else master_key)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.uploads_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._request = threading.local()
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -439,7 +586,8 @@ class ResearchDatabase:
         with self._lock:
             conn = self._connect()
             try:
-                conn.executescript(SCHEMA_SQL)
+                conn.executescript(SCHEMA_SQL + ONCOLOGY_SCHEMA)
+                conn.execute("BEGIN IMMEDIATE")
                 self._ensure_column_migrations(conn)
                 conn.commit()
             finally:
@@ -449,19 +597,75 @@ class ResearchDatabase:
     def _ensure_column_migrations(conn: sqlite3.Connection) -> None:
         """对既有 SQLite 库平滑补齐新增列（不破坏已有持久化数据）."""
         migrations = [
-            ("annotation_tasks", "relations_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ("image_roi_annotations", "geometry_type", "TEXT NOT NULL DEFAULT 'BBOX'"),
-            ("image_roi_annotations", "polygon_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ("image_roi_annotations", "ruler_mm", "REAL"),
-            ("image_roi_annotations", "hu_mean", "REAL"),
+            ("oncology_series", "layout", "TEXT NOT NULL DEFAULT '{}'"),
+            ("raw_labs", "source_record_id", "TEXT NOT NULL DEFAULT ''"),
+            ("raw_emr_docs", "storage_rel_path", "TEXT NOT NULL DEFAULT ''"),
+            ("raw_emr_docs", "pdf_pages", "INTEGER NOT NULL DEFAULT 0"),
+            ("raw_pacs_series", "frame_index_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("raw_pacs_series", "viewer_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("pathology_slides", "mpp_y_um", "REAL"),
+            ("pathology_slides", "tiled", "INTEGER NOT NULL DEFAULT 0"),
+            ("pathology_slides", "page_number", "INTEGER NOT NULL DEFAULT 1"),
+            ("pathology_slides", "page_count", "INTEGER NOT NULL DEFAULT 1"),
+            ("workspaces", "is_sample", "INTEGER NOT NULL DEFAULT 0"),
         ]
         for table, col, ddl in migrations:
             existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             if col not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lab_source_record "
+                     "ON raw_labs(tenant_id, source_record_id) WHERE source_record_id <> ''")
+
+        # 上游表使用全库唯一主键。UPSERT/REPLACE 也必须禁止跨科研库覆盖已有记录。
+        for table, key in (
+            ("mapping_templates", "template_id"), ("fusion_policies", "policy_id"),
+            ("pathology_slides", "slide_id"),
+        ):
+            conn.execute(f"""CREATE TRIGGER IF NOT EXISTS isolate_{table}
+                BEFORE INSERT ON {table}
+                WHEN EXISTS (SELECT 1 FROM {table} WHERE {key}=NEW.{key} AND tenant_id != NEW.tenant_id)
+                BEGIN SELECT RAISE(ABORT, 'workspace record mismatch'); END""")
+
+        conn.execute("UPDATE workspaces SET is_sample=1 WHERE tenant_id IN "
+                     "(SELECT tenant_id FROM import_batches WHERE storage_path='builtin://seed')")
+
+    @contextmanager
+    def request_transaction(self, actor):
+        """所有下层 session 共用请求事务，提交状态、版本、审计与下载计数后才可发送响应。"""
+        with self._lock:
+            conn = self._connect()
+            self._request.connection = conn
+            self._request.actor = actor
+            self._request.staged = []
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                for path in self._request.staged:
+                    shutil.rmtree(path, ignore_errors=True)
+                raise
+            finally:
+                self._request.__dict__.clear()
+                conn.close()
+
+    def track_upload(self, path: Path) -> None:
+        if hasattr(self._request, "staged"):
+            self._request.staged.append(path)
+
+    @property
+    def actor_name(self) -> str:
+        actor = getattr(self._request, "actor", None)
+        return actor.name if actor else "本地操作员"
+
     @contextmanager
     def session(self) -> Iterator[sqlite3.Connection]:
+        current = getattr(self._request, "connection", None)
+        if current is not None:
+            yield current
+            return
         with self._lock:
             conn = self._connect()
             try:
@@ -487,6 +691,10 @@ class ResearchDatabase:
             "SELECT curr_sm3_hash FROM audit_chain WHERE tenant_id = ? ORDER BY audit_id DESC LIMIT 1",
             (tenant_id,),
         ).fetchone()
+        actor = getattr(self._request, "actor", None)
+        if actor:
+            operator_name = actor.name
+            diff_summary = {**diff_summary, "actorId": actor.id, "actorName": actor.name}
         prev_hash = row["curr_sm3_hash"] if row else "0" * 64
         ts = now_str()
         diff_json = json.dumps(diff_summary, ensure_ascii=False)

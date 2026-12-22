@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
+import threading
+import uuid
 import datetime as dt
 import json
 import mimetypes
@@ -20,24 +24,17 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.annotation_service import (  # noqa: E402
-    delete_image_roi_annotation,
-    delete_pathology_annotation,
-    get_annotation_workspace,
-    rerun_task_ai_prelabel,
-    save_image_roi_annotation,
-    save_pathology_annotation,
-    update_annotation_task,
-)
+from app.research_routes import ResearchRoutes, RequestError
+from app.quality_checks import CHECKS, BUILTIN
 from app.crypto_utils import deidentify_clinical_text, now_str, sm3_hex  # noqa: E402
 from app.dataset_service import (  # noqa: E402
     create_research_dataset,
     delete_research_dataset,
-    export_dataset_artifact,
     get_research_dataset_detail,
     list_research_datasets,
 )
-from app.db import ResearchDatabase  # noqa: E402
+from app.db import ResearchDatabase, verify_pilot_binding  # noqa: E402
+from app.slide_service import render_slide  # noqa: E402
 from app.dicom_pathology_utils import build_pathology_slide_svg, resolve_uploaded_series_file  # noqa: E402
 from app.fusion_service import (  # noqa: E402
     compute_tenant_multimodal_state,
@@ -45,21 +42,12 @@ from app.fusion_service import (  # noqa: E402
     save_manual_fusion_link,
 )
 from app.ingestion_service import (  # noqa: E402
-    MAX_UPLOAD_BYTES,
+    FIELD_MAPS, validated_mapping,
     build_sample_research_zip,
     ingest_uploaded_files,
     preview_csv_headers_with_ai,
 )
-from app.preannotation_hub import (  # noqa: E402
-    export_open_annotation_format,
-    get_or_build_series_dicom_bytes,
-    get_pacs_series_viewer_metadata,
-    import_open_annotation_format,
-    list_preannotation_engines,
-    probe_preannotation_engine,
-    run_image_presegmentation_hub,
-    update_preannotation_engine,
-)
+from app.dicom_viewer import get_or_build_series_dicom_bytes, get_pacs_series_viewer_metadata
 
 mimetypes.add_type("application/wasm", ".wasm")
 mimetypes.add_type("application/dicom", ".dcm")
@@ -100,8 +88,8 @@ def parse_multipart_form_data(content_type: str, body: bytes) -> tuple[dict[str,
 class ResearchPlatformService:
     """封装全平台核心业务逻辑，便于 HTTP Handler 与单元测试直接调用."""
 
-    def __init__(self, db_path: Path, uploads_root: Path) -> None:
-        self.db = ResearchDatabase(db_path=db_path, uploads_root=uploads_root)
+    def __init__(self, db_path: Path, uploads_root: Path, master_key: bytes | None = None) -> None:
+        self.db = ResearchDatabase(db_path=db_path, uploads_root=uploads_root, master_key=master_key)
         ensure_default_workspaces_and_seed(self.db)
 
     def _ensure_tenant_exists(self, tenant_id: str) -> str:
@@ -109,21 +97,27 @@ class ResearchPlatformService:
         with self.db.session() as conn:
             row = conn.execute("SELECT tenant_id FROM workspaces WHERE tenant_id = ?", (tid,)).fetchone()
             if not row:
-                return DEFAULT_TENANT_ID
+                raise RequestError(404, '科研库不存在，请重新选择')
         return tid
 
     def list_workspaces(self) -> list[dict[str, Any]]:
         with self.db.session() as conn:
-            rows = conn.execute("SELECT * FROM workspaces ORDER BY created_at ASC").fetchall()
+            rows = conn.execute("""SELECT w.*,o.study FROM workspaces w LEFT JOIN oncology_sources o
+                USING(tenant_id) ORDER BY created_at ASC""").fetchall()
             out = []
             for r in rows:
                 tid = r["tenant_id"]
-                v_cnt = conn.execute("SELECT COUNT(*) FROM raw_visits WHERE tenant_id = ?", (tid,)).fetchone()[0]
+                if r["study"]:
+                    v_cnt = conn.execute("SELECT COUNT(*) FROM oncology_patients WHERE tenant_id=?", (tid,)).fetchone()[0]
+                else:
+                    v_cnt = conn.execute("SELECT COUNT(*) FROM raw_visits WHERE tenant_id=?", (tid,)).fetchone()[0]
                 ds_cnt = conn.execute("SELECT COUNT(*) FROM research_datasets WHERE tenant_id = ?", (tid,)).fetchone()[0]
                 out.append(
                     {
                         "tenantId": tid,
                         "tenantCode": r["tenant_code"],
+                        "oncologyStudy": r["study"],
+                        "isSample": bool(r["is_sample"]),
                         "hospitalName": r["hospital_name"],
                         "deployMode": r["deploy_mode"],
                         "ownerName": r["owner_name"],
@@ -141,12 +135,14 @@ class ResearchPlatformService:
         name = str(payload.get("hospitalName") or payload.get("name") or "").strip()
         if not name:
             raise ValueError("科研数据库名称不能为空")
-        owner = str(payload.get("ownerName") or "林主治医师").strip()
+        owner = str(payload.get("ownerName") or self.db.actor_name).strip()
         desc = str(payload.get("description") or "医生个人多模态科研数据库").strip()
         deploy_mode = str(payload.get("deployMode") or "LOCAL_RESEARCH_DB").strip()
         with_sample = bool(payload.get("withSampleCases", False))
+        if with_sample:
+            raise RequestError(400, "新建科研库默认为空，如需样例请切换到内置示例库")
         ts = now_str()
-        tid = f"DOC_DB_{sm3_hex(f'{name}|{ts}')[:8]}"
+        tid = f"DOC_DB_{uuid.uuid4().hex[:16]}"
         code = str(payload.get("tenantCode") or f"DR-{tid[-4:]}").strip().upper()
 
         with self.db.session() as conn:
@@ -179,7 +175,7 @@ class ResearchPlatformService:
             self.db.append_audit(conn, tenant_id, "SYSTEM", "UPDATE_WORKSPACE", tenant_id, "林主治医师", {"hospitalName": name, "deployMode": deploy_mode})
         return next(w for w in self.list_workspaces() if w["tenantId"] == tenant_id)
 
-    def get_bootstrap_state(self, tenant_id: str) -> dict[str, Any]:
+    def get_bootstrap_state(self, tenant_id: str, *, quality_only=False) -> dict[str, Any]:
         tid = self._ensure_tenant_exists(tenant_id)
         with self.db.session() as conn:
             fused = compute_tenant_multimodal_state(conn, tid)
@@ -200,11 +196,14 @@ class ResearchPlatformService:
                 }
                 for r in conn.execute("SELECT * FROM datasources WHERE tenant_id = ? ORDER BY conn_id", (tid,)).fetchall()
             ]
+            increments = {r[0]:json.loads(r[1]) for r in conn.execute(
+                "SELECT run_id,summary FROM feed_runs WHERE tenant_id=? AND json_extract(summary,'$.status')='APPLIED'",(tid,))}
             batches = [
                 {
                     "batchId": r["batch_id"],
                     "packageName": r["package_name"],
                     "sourceType": r["source_type"],
+                    **({"increment":increments[r["batch_id"]]} if r["batch_id"] in increments else {}),
                     "sourceDept": r["source_dept"],
                     "storagePath": r["storage_path"],
                     "modalitiesIncluded": json.loads(r["modalities_json"] or "[]"),
@@ -218,7 +217,7 @@ class ResearchPlatformService:
                     "createdBy": r["created_by"],
                     "createdAt": r["created_at"],
                 }
-                for r in conn.execute("SELECT * FROM import_batches WHERE tenant_id = ? ORDER BY created_at DESC, batch_id DESC", (tid,)).fetchall()
+                for r in conn.execute("SELECT * FROM import_batches WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC", (tid,)).fetchall()
             ]
             templates = [
                 {
@@ -226,7 +225,7 @@ class ResearchPlatformService:
                     "templateName": r["template_name"],
                     "sourceDomain": r["source_domain"],
                     "vendorTag": r["vendor_tag"],
-                    "mappings": json.loads(r["mappings_json"] or "[]"),
+                    "mappings": [{**m, "sampleValue":""} for m in json.loads(r["mappings_json"] or "[]")],
                     "createdBy": r["created_by"],
                     "updatedAt": r["updated_at"],
                 }
@@ -240,6 +239,8 @@ class ResearchPlatformService:
                 qc_rules.append(
                     {
                         "ruleCode": r["rule_code"],
+                        "executable": r["rule_code"] in BUILTIN or
+                                      (r["rule_code"] in CHECKS and r["engine_expr_type"] == "LOCAL"),
                         "targetDomain": r["target_domain"],
                         "dimension": r["dimension"],
                         "ruleName": r["rule_name"],
@@ -252,6 +253,8 @@ class ResearchPlatformService:
                         "updatedAt": r["updated_at"],
                     }
                 )
+            if quality_only:
+                return {"tenantId": tid, "importBatches": batches, "qcRules": qc_rules, "qcIssues": fused["qcIssues"]}
             concepts = [
                 {
                     "mapId": r["map_id"],
@@ -305,16 +308,17 @@ class ResearchPlatformService:
                 for r in conn.execute("SELECT * FROM audit_chain WHERE tenant_id = ? ORDER BY audit_id DESC LIMIT 60", (tid,)).fetchall()
             ]
 
-        anno_ws = get_annotation_workspace(self.db, tid)
         datasets = list_research_datasets(self.db, tid)
         workspaces = self.list_workspaces()
 
         return {
             "tenantId": tid,
             "workspaces": workspaces,
-            "connections": conns,
+            "connections": conns if tid == DEFAULT_TENANT_ID else [],
             "importBatches": batches,
             "mappingTemplates": templates,
+            "targetFields": {domain: {name:aliases[-1] for name,aliases in fields.items()}
+                             for domain, fields in FIELD_MAPS.items()},
             "episodes": fused["episodes"],
             "orphanRecords": fused["orphanRecords"],
             "fusionPolicies": fused["fusionPolicies"],
@@ -325,7 +329,6 @@ class ResearchPlatformService:
             "dicomDeidRecords": fused["dicomDeidRecords"],
             "vaultApprovals": vaults,
             "archiveRecords": fused["archiveRecords"],
-            "annotationSummary": anno_ws["summary"],
             "datasets": datasets,
             "auditLogs": audits,
         }
@@ -358,71 +361,68 @@ class ResearchPlatformService:
     def save_mapping_template(self, tenant_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         tid = self._ensure_tenant_exists(tenant_id)
         ts = now_str()
-        tpl_name_key = payload.get("templateName") or ""
-        tpl_id = str(payload.get("templateId") or "").strip() or f"TPL_{sm3_hex(f'{tid}|{tpl_name_key}|{ts}')[:8]}"
-        name = str(payload.get("templateName") or "自定义字段映射模板").strip()
-        domain = str(payload.get("sourceDomain") or "HIS").strip().upper()
-        vendor = str(payload.get("vendorTag") or "医生自定义表").strip()
-        mappings = payload.get("mappings") or []
-
+        tpl_id = "TPL_" + uuid.uuid4().hex
+        name = str(payload.get("templateName") or "").strip()
+        domain = str(payload.get("sourceDomain") or "").strip().upper()
+        vendor = str(payload.get("vendorTag") or "本地").strip()
+        if not name or len(name)>100 or payload.get("templateId"):
+            raise ValueError("请填写模板名称并另存新版本，已使用的模板不可覆盖")
+        fields = validated_mapping(domain, payload.get("mappings"))
+        mappings = [{"sourceColumn":src,"targetField":target,"sampleValue":"","autoMatched":False}
+                    for src, target in fields.items()]
         with self.db.session() as conn:
-            conn.execute(
-                """
-                INSERT INTO mapping_templates (template_id, tenant_id, template_name, source_domain, vendor_tag, mappings_json, created_by, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, '林主治医师', ?)
-                ON CONFLICT(template_id) DO UPDATE SET
-                    template_name = excluded.template_name,
-                    source_domain = excluded.source_domain,
-                    vendor_tag = excluded.vendor_tag,
-                    mappings_json = excluded.mappings_json,
-                    updated_at = excluded.updated_at
-                """,
-                (tpl_id, tid, name, domain, vendor, json.dumps(mappings, ensure_ascii=False), ts),
-            )
-            self.db.append_audit(conn, tid, "INGESTION", "SAVE_MAPPING_TEMPLATE", tpl_id, "林主治医师", {"name": name, "columns": len(mappings)})
+            conn.execute("""INSERT INTO mapping_templates (template_id,tenant_id,template_name,source_domain,
+                vendor_tag,mappings_json,created_by,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
+                (tpl_id,tid,name,domain,vendor,json.dumps(mappings,ensure_ascii=False),self.db.actor_name,ts))
+            self.db.append_audit(conn, tid, "INGESTION", "SAVE_MAPPING_TEMPLATE", tpl_id, self.db.actor_name,
+                                 {"domain":domain,"columns":sum(bool(v) for v in fields.values())})
         return {
             "templateId": tpl_id,
             "templateName": name,
             "sourceDomain": domain,
             "vendorTag": vendor,
             "mappings": mappings,
-            "createdBy": "林主治医师",
+            "createdBy": self.db.actor_name,
             "updatedAt": ts,
         }
 
     def save_qc_rule(self, tenant_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         tid = self._ensure_tenant_exists(tenant_id)
         ts = now_str()
-        code = str(payload.get("ruleCode") or "").strip()
-        if not code:
-            raise ValueError("规则编码不能为空")
+        code, enabled = payload.get("ruleCode"), payload.get("enabled")
+        if not isinstance(enabled, bool) or not isinstance(code, str):
+            raise ValueError("请指定规则与启用状态")
         with self.db.session() as conn:
-            conn.execute(
-                """
-                INSERT INTO qc_rules (
-                    rule_code, tenant_id, target_domain, dimension, rule_name,
-                    engine_expr_type, rule_expression, clean_operator_code, severity, enabled, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(tenant_id, rule_code) DO UPDATE SET
-                    target_domain = excluded.target_domain,
-                    dimension = excluded.dimension,
-                    rule_name = excluded.rule_name,
-                    engine_expr_type = excluded.engine_expr_type,
-                    rule_expression = excluded.rule_expression,
-                    clean_operator_code = excluded.clean_operator_code,
-                    severity = excluded.severity,
-                    enabled = excluded.enabled,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    code, tid, payload.get("targetDomain", "HIS"), payload.get("dimension", "一致性"),
-                    payload.get("ruleName", code), payload.get("engineExprType", "DORIS_SQL"),
-                    payload.get("ruleExpression", ""), payload.get("cleanOperatorCode", "MANUAL_FIX"),
-                    payload.get("severity", "WARNING"), 1 if payload.get("enabled", True) else 0, ts,
-                ),
-            )
-            self.db.append_audit(conn, tid, "QUALITY", "SAVE_QC_RULE", code, "林主治医师", {"enabled": bool(payload.get("enabled", True))})
-        return self.get_bootstrap_state(tid)["qcRules"]
+            row = conn.execute("SELECT * FROM qc_rules WHERE tenant_id=? AND rule_code=?", (tid,code)).fetchone()
+            if row:
+                if code not in BUILTIN and (code not in CHECKS or row["engine_expr_type"] != "LOCAL"):
+                    raise ValueError("该历史规则仅保存了配置，暂不支持执行")
+                if "expectedVersion" in payload:
+                    raise RequestError(409, "此检查已配置，请在列表操作")
+                if bool(row["enabled"]) == enabled:
+                    raise RequestError(409, "启用状态已经变化，请刷新规则列表")
+                if not enabled and any(i["ruleCode"]==code and i["status"]=="QUARANTINED"
+                                       for i in compute_tenant_multimodal_state(conn, tid)["qcIssues"]):
+                    raise RequestError(409, "请先核对并重新打开本规则下的隔离工单")
+                conn.execute("UPDATE qc_rules SET enabled=?,updated_at=? WHERE tenant_id=? AND rule_code=?",
+                             (enabled,ts,tid,code))
+                severity = row["severity"]
+            else:
+                severity = payload.get("severity")
+                if code not in CHECKS or severity not in ("WARNING","BLOCKER"):
+                    raise ValueError("请选择支持的本地质控检查和级别")
+                version = conn.execute("SELECT version FROM workspace_releases WHERE tenant_id=?", (tid,)).fetchone()
+                if not version or version[0] != payload.get("expectedVersion"):
+                    raise RequestError(409, "科研库已更新，请重新预检后确认")
+                domain, name, _ = CHECKS[code]
+                dimension = "规范性" if code.startswith("STD-") else "合理性" if code=="LAB-RANGE" else "完整性"
+                conn.execute("""INSERT INTO qc_rules (rule_code,tenant_id,target_domain,dimension,rule_name,
+                    engine_expr_type,rule_expression,clean_operator_code,severity,enabled,updated_at)
+                    VALUES (?,?,?,?,?,'LOCAL',?,'CHECK_SOURCE',?,?,?)""",
+                    (code,tid,domain,dimension,name,code,severity,enabled,ts))
+            self.db.append_audit(conn, tid, "QUALITY", "SAVE_QC_RULE", code, self.db.actor_name,
+                                 {"enabled":enabled, "severity":severity})
+        return {"ruleCode":code, "enabled":enabled}
 
     def save_fusion_policy(self, tenant_id: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
         tid = self._ensure_tenant_exists(tenant_id)
@@ -465,16 +465,15 @@ class ResearchPlatformService:
             self.db.append_audit(conn, tid, "FUSION", "SAVE_FUSION_POLICY", pid, "林主治医师", payload)
             return compute_tenant_multimodal_state(conn, tid)["fusionPolicies"]
 
-    def execute_fusion(self, tenant_id: str, pre_days: int, post_days: int) -> dict[str, Any]:
+    def execute_fusion(self, tenant_id: str) -> dict[str, Any]:
+        """按已保存的各病种策略重算。只有 save_fusion_policy 可修改时间窗。"""
         tid = self._ensure_tenant_exists(tenant_id)
-        ts = now_str()
         with self.db.session() as conn:
-            conn.execute(
-                "UPDATE fusion_policies SET lis_pre_days = ?, lis_post_days = ?, pacs_pre_days = ?, pacs_post_days = ?, updated_at = ? WHERE tenant_id = ?",
-                (max(0, pre_days), max(0, post_days), max(0, pre_days), max(0, post_days), ts, tid),
-            )
-            self.db.append_audit(conn, tid, "FUSION", "EXECUTE_TEMPORAL_FUSION", tid, "林主治医师", {"windowPreDays": pre_days, "windowPostDays": post_days})
-            return compute_tenant_multimodal_state(conn, tid)
+            state = compute_tenant_multimodal_state(conn, tid)
+            self.db.append_audit(conn, tid, "FUSION", "EXECUTE_TEMPORAL_FUSION", tid, "本地操作员",
+                                 {"policyIds": [p["policyId"] for p in state["fusionPolicies"]],
+                                  "episodes": len(state["episodes"])})
+            return state
 
     def handle_vault_action(self, tenant_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         tid = self._ensure_tenant_exists(tenant_id)
@@ -544,57 +543,13 @@ class ResearchPlatformService:
             conn.execute(
                 """
                 INSERT INTO empi_reviews (person_id, tenant_id, review_status, reviewed_by, updated_at)
-                VALUES (?, ?, ?, '林主治医师', ?)
-                ON CONFLICT(tenant_id, person_id) DO UPDATE SET review_status = excluded.review_status, updated_at = excluded.updated_at
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, person_id) DO UPDATE SET review_status = excluded.review_status, reviewed_by=excluded.reviewed_by, updated_at = excluded.updated_at
                 """,
-                (person_id, tid, review_status, ts),
+                (person_id, tid, review_status, self.db.actor_name, ts),
             )
             self.db.append_audit(conn, tid, "PRIVACY", "EMPI_REVIEW", person_id, "林主治医师", {"reviewStatus": review_status})
             return compute_tenant_multimodal_state(conn, tid)["empiRecords"]
-
-    def upsert_concept(self, tenant_id: str, payload: dict[str, Any], map_id: str | None = None) -> list[dict[str, Any]]:
-        tid = self._ensure_tenant_exists(tenant_id)
-        ts = now_str()
-        local_code_key = payload.get("localCode") or ""
-        mid = map_id or str(payload.get("mapId") or "").strip() or f"MAP_{sm3_hex(f'{tid}|{local_code_key}|{ts}')[:8]}"
-        with self.db.session() as conn:
-            row = conn.execute("SELECT * FROM concept_mappings WHERE tenant_id = ? AND map_id = ?", (tid, mid)).fetchone()
-            if row:
-                conn.execute(
-                    """
-                    UPDATE concept_mappings
-                    SET std_vocabulary = ?, std_code = ?, std_name = ?, map_status = ?, reviewed_by = ?, updated_at = ?
-                    WHERE tenant_id = ? AND map_id = ?
-                    """,
-                    (
-                        payload.get("stdVocabulary", row["std_vocabulary"]),
-                        payload.get("stdCode", row["std_code"]),
-                        payload.get("stdName", row["std_name"]),
-                        payload.get("mapStatus", row["map_status"]),
-                        payload.get("reviewedBy", "林主治医师"),
-                        ts,
-                        tid,
-                        mid,
-                    ),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO concept_mappings (
-                        map_id, tenant_id, domain_id, vendor_tag, local_code, local_term_raw,
-                        std_vocabulary, std_code, std_name, qwen_embed_sim, map_status, reviewed_by, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '林主治医师', ?)
-                    """,
-                    (
-                        mid, tid, payload.get("domainId", "CONDITION"), payload.get("vendorTag", "CUSTOM"),
-                        payload.get("localCode", mid), payload.get("localTermRaw", ""),
-                        payload.get("stdVocabulary", "ICD-10-CN-2.0"), payload.get("stdCode", ""),
-                        payload.get("stdName", ""), float(payload.get("qwenEmbedSim", 1.0)),
-                        payload.get("mapStatus", "APPROVED"), ts,
-                    ),
-                )
-            self.db.append_audit(conn, tid, "GOVERNANCE", "UPSERT_CONCEPT_MAPPING", mid, "林主治医师", {"stdCode": payload.get("stdCode"), "status": payload.get("mapStatus")})
-        return self.get_bootstrap_state(tid)["conceptMappings"]
 
     def commit_archive(self, tenant_id: str, episode_ids: list[str], operator: str = "林主治医师") -> list[dict[str, Any]]:
         tid = self._ensure_tenant_exists(tenant_id)
@@ -603,18 +558,18 @@ class ResearchPlatformService:
         with self.db.session() as conn:
             state = compute_tenant_multimodal_state(conn, tid)
             ep_map = {e["episodeId"]: e for e in state["episodes"]}
-            existing_cnt = conn.execute("SELECT COUNT(*) FROM archive_ledger WHERE tenant_id = ?", (tid,)).fetchone()[0]
 
             for eid in episode_ids:
                 ep = ep_map.get(eid)
                 if not ep or ep["crossModalQcStatus"] != "PASS" or ep.get("archiveNo"):
-                    continue
-                existing_cnt += 1
+                    raise ValueError("请选择当前科研库中已通过质控且尚未归档的事件")
+                if any(not p["pixelDeidVerified"] for p in ep["pacsSeriesList"]):
+                    raise ValueError("影像像素尚未核验，当前事件不能标记为已脱敏归档")
                 prev_ver = conn.execute(
                     "SELECT COALESCE(MAX(version_no), 0) FROM archive_ledger WHERE tenant_id = ? AND episode_id = ?",
                     (tid, eid),
                 ).fetchone()[0]
-                arc_no = f"ARC-{ts[:7].replace('-', '')}-{existing_cnt:04d}"
+                arc_no = f"ARC-{uuid.uuid4().hex}"
                 cert = sm3_hex(f"{arc_no}|{eid}|{ep['personId']}|{ts}")[:24]
                 mask = "+".join(ep["modalitiesBitmap"])
                 conn.execute(
@@ -697,507 +652,337 @@ class ResearchPlatformService:
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    # 等在途写入事务提交或回滚后才退出。
+    daemon_threads = False
+    block_on_close = True
 
 
-def make_request_handler(service: ResearchPlatformService, frontend_dist: Path | None = None):
-    class PlatformHTTPHandler(BaseHTTPRequestHandler):
-        def log_message(self, fmt: str, *args: Any) -> None:
-            sys.stdout.write(f"[MedResearchAPI] {self.address_string()} - {fmt % args}\n")
-            sys.stdout.flush()
+def make_request_handler(service: ResearchPlatformService, gateway_token: str):
+    if not gateway_token or len(gateway_token) < 32:
+        raise RuntimeError("科研服务只能由工作台网关启动")
 
-        def _tenant_id(self) -> str:
-            return self.headers.get("X-LingShu-Tenant") or DEFAULT_TENANT_ID
+    class PlatformHTTPHandler(ResearchRoutes, BaseHTTPRequestHandler):
+        gateway_secret = gateway_token.encode("utf-8")
+        timeout = 60
 
-        def _send_cors_headers(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-LingShu-Tenant, X-Filename, Authorization")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        def log_message(self, fmt, *args):
+            # URL 可能带有病历标识，不写入访问日志。
+            pass
 
-        def _send_envelope(self, data: Any, status: int = HTTPStatus.OK, message: str = "OK") -> None:
-            payload = {
-                "code": int(status),
-                "message": message,
-                "data": data,
-                "sm3TraceId": sm3_hex(f"{now_str()}|{self.path}|{status}")[:24],
-            }
-            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
+        def log_error(self, fmt, *args):
+            print("Research API:", fmt % args, file=sys.stderr, flush=True)
 
-        def _send_download(self, raw: bytes, filename: str, content_type: str) -> None:
-            self.send_response(HTTPStatus.OK)
-            self._send_cors_headers()
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def _send_binary_inline(self, raw: bytes, content_type: str) -> None:
-            self.send_response(HTTPStatus.OK)
-            self._send_cors_headers()
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def _read_body(self) -> bytes:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0:
-                return b""
-            if length > MAX_UPLOAD_BYTES + 8 * 1024 * 1024:
-                raise ValueError("请求体体积超过上限")
-            return self.rfile.read(length)
-
-        def _read_json(self) -> dict[str, Any]:
-            raw = self._read_body()
-            return json.loads(raw.decode("utf-8")) if raw else {}
-
-        def do_OPTIONS(self) -> None:
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self._send_cors_headers()
-            self.end_headers()
-
-        def do_GET(self) -> None:
+        def _route_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
             tid = self._tenant_id()
-            try:
-                if path == "/api/v1/health":
-                    self._send_envelope({"status": "UP", "engine": "SQLite3 + Python3 + SM3", "dbPath": str(service.db.db_path)})
+            if path == "/api/v1/ingestion/sample-zip":
+                self._send_download(build_sample_research_zip(), "doctor_multimodal_sample.zip", "application/zip")
+                return
+            if path == "/api/v1/ingestion/mapping-templates":
+                self._send_envelope(service.get_bootstrap_state(tid)["mappingTemplates"])
+                return
+            if path == "/api/v1/ingestion/batches":
+                self._send_envelope(service.get_bootstrap_state(tid)["importBatches"])
+                return
+            m = re.fullmatch(r"/api/v1/ingestion/batches/([^/]+)", path)
+            if m:
+                bid = unquote(m.group(1))
+                found = next((b for b in service.get_bootstrap_state(tid)["importBatches"] if b["batchId"] == bid), None)
+                if not found:
+                    self._send_envelope(None, HTTPStatus.NOT_FOUND, f"批次不存在: {bid}")
                     return
-                if path == "/api/v1/workspaces":
-                    self._send_envelope(service.list_workspaces())
-                    return
-                if path == "/api/v1/bootstrap":
-                    self._send_envelope(service.get_bootstrap_state(tid))
-                    return
-                if path == "/api/v1/ingestion/sample-zip":
-                    self._send_download(build_sample_research_zip(), "doctor_multimodal_sample.zip", "application/zip")
-                    return
-                if path == "/api/v1/ingestion/mapping-templates":
-                    self._send_envelope(service.get_bootstrap_state(tid)["mappingTemplates"])
-                    return
-                if path == "/api/v1/ingestion/batches":
-                    self._send_envelope(service.get_bootstrap_state(tid)["importBatches"])
-                    return
-                m = re.fullmatch(r"/api/v1/ingestion/batches/([^/]+)", path)
-                if m:
-                    bid = unquote(m.group(1))
-                    found = next((b for b in service.get_bootstrap_state(tid)["importBatches"] if b["batchId"] == bid), None)
-                    if not found:
-                        self._send_envelope(None, HTTPStatus.NOT_FOUND, f"批次不存在: {bid}")
-                        return
-                    self._send_envelope(found)
-                    return
-                if path == "/api/v1/vault/approvals":
-                    self._send_envelope(service.get_bootstrap_state(tid)["vaultApprovals"])
-                    return
-                if path == "/api/v1/qc/rules":
-                    self._send_envelope(service.get_bootstrap_state(tid)["qcRules"])
-                    return
-                if path == "/api/v1/fusion/state":
-                    st = service.get_bootstrap_state(tid)
-                    self._send_envelope({"episodes": st["episodes"], "orphanRecords": st["orphanRecords"], "fusionPolicies": st["fusionPolicies"]})
-                    return
-                if path == "/api/v1/annotations/workspace":
-                    self._send_envelope(get_annotation_workspace(service.db, service._ensure_tenant_exists(tid)))
-                    return
-                if path == "/api/v1/preannotation/engines":
-                    self._send_envelope(list_preannotation_engines(service.db, service._ensure_tenant_exists(tid)))
-                    return
-                if path == "/api/v1/annotations/interop/export":
-                    q_tid = service._ensure_tenant_exists(qs.get("tenantId", [tid])[0])
-                    task_id = qs.get("taskId", [""])[0]
-                    fmt = qs.get("format", ["label_studio_json"])[0]
-                    slide_id = qs.get("slideId", [""])[0]
-                    pacs_id = qs.get("pacsId", [""])[0]
-                    raw_bytes, fname, ctype = export_open_annotation_format(
-                        service.db, q_tid, task_id=task_id, fmt=fmt, slide_id=slide_id, pacs_id=pacs_id
+                self._send_envelope(found)
+                return
+            if path == "/api/v1/vault/approvals":
+                self._send_envelope(service.get_bootstrap_state(tid)["vaultApprovals"])
+                return
+            if path == "/api/v1/qc/rules":
+                self._send_envelope(service.get_bootstrap_state(tid)["qcRules"])
+                return
+            if path == "/api/v1/fusion/state":
+                st = service.get_bootstrap_state(tid)
+                self._send_envelope({"episodes": st["episodes"], "orphanRecords": st["orphanRecords"], "fusionPolicies": st["fusionPolicies"]})
+                return
+            m = re.fullmatch(r"/api/v1/qc/documents/([^/]+)/pages/(\d+)", path)
+            if m:
+                from app.pdf_documents import render_page
+                with service.db.session() as conn:
+                    doc = conn.execute("""
+                        SELECT batch_id, storage_rel_path, pdf_pages FROM raw_emr_docs
+                        WHERE tenant_id=? AND doc_id=? AND pdf_pages>0
+                    """, (tid, unquote(m.group(1)))).fetchone()
+                number = int(m.group(2))
+                if not doc or not 1 <= number <= doc["pdf_pages"]:
+                    raise RequestError(404, "未找到文书页面")
+                uploaded = resolve_uploaded_series_file(service.db.upload_store, tid, doc["batch_id"], doc["storage_rel_path"], 1)
+                if not uploaded or not uploaded.is_file():
+                    raise RequestError(404, "文书原件缺失")
+                self._send_binary_inline(render_page(service.db.upload_store.read(uploaded), number), "image/png")
+                return
+            m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/metadata", path)
+            if m:
+                pacs_id = unquote(m.group(1))
+                q_tid = tid
+                self._send_envelope(get_pacs_series_viewer_metadata(service.db, q_tid, pacs_id))
+                return
+            m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/(?:dicom|preview)", path)
+            if m:
+                pacs_id = unquote(m.group(1))
+                q_tid = tid
+                slice_idx = int(qs.get("slice", ["1"])[0])
+                with service.db.session() as conn:
+                    p_row = conn.execute(
+                        "SELECT * FROM raw_pacs_series WHERE tenant_id = ? AND pacs_id = ?",
+                        (q_tid, pacs_id),
+                    ).fetchone()
+                if p_row is None:
+                    raise RequestError(404, "未找到该影像序列")
+                dcm_bytes = get_or_build_series_dicom_bytes(service.db, q_tid, p_row, slice_idx)
+                self._send_binary_inline(dcm_bytes, "application/dicom")
+                return
+            m = re.fullmatch(r"/api/v1/pathology/slides/([^/]+)/(?:image|tiles/(\d+)/(\d+)/(\d+))", path)
+            if m:
+                slide_id = unquote(m.group(1))
+                q_tid = tid
+                with service.db.session() as conn:
+                    s_row = conn.execute(
+                        "SELECT * FROM pathology_slides WHERE tenant_id = ? AND slide_id = ?",
+                        (q_tid, slide_id),
+                    ).fetchone()
+                if s_row and s_row["batch_id"] and s_row["storage_rel_path"]:
+                    uploaded = resolve_uploaded_series_file(
+                        service.db.upload_store, q_tid, s_row["batch_id"], s_row["storage_rel_path"], 1
                     )
-                    self._send_download(raw_bytes, fname, ctype)
-                    return
-                m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/metadata", path)
-                if m:
-                    pacs_id = unquote(m.group(1))
-                    q_tid = service._ensure_tenant_exists(qs.get("tenantId", [tid])[0])
-                    self._send_envelope(get_pacs_series_viewer_metadata(service.db, q_tid, pacs_id))
-                    return
-                m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/(?:dicom|preview)", path)
-                if m:
-                    pacs_id = unquote(m.group(1))
-                    q_tid = service._ensure_tenant_exists(qs.get("tenantId", [tid])[0])
-                    slice_idx = int(qs.get("slice", ["112"])[0])
-                    with service.db.session() as conn:
-                        p_row = conn.execute(
-                            "SELECT * FROM raw_pacs_series WHERE tenant_id = ? AND pacs_id = ?",
-                            (q_tid, pacs_id),
-                        ).fetchone()
-                    dcm_bytes = get_or_build_series_dicom_bytes(service.db, q_tid, p_row, slice_idx)
-                    self._send_binary_inline(dcm_bytes, "application/dicom")
-                    return
-                m = re.fullmatch(r"/api/v1/pathology/slides/([^/]+)/image", path)
-                if m:
-                    slide_id = unquote(m.group(1))
-                    q_tid = service._ensure_tenant_exists(qs.get("tenantId", [tid])[0])
-                    with service.db.session() as conn:
-                        s_row = conn.execute(
-                            "SELECT * FROM pathology_slides WHERE tenant_id = ? AND slide_id = ?",
-                            (q_tid, slide_id),
-                        ).fetchone()
-                    if s_row and s_row["batch_id"] and s_row["storage_rel_path"]:
-                        uploaded = resolve_uploaded_series_file(
-                            service.db.uploads_root, q_tid, s_row["batch_id"], s_row["storage_rel_path"], 1
-                        )
-                        if uploaded and uploaded.is_file():
-                            ctype, _ = mimetypes.guess_type(str(uploaded))
-                            self._send_binary_inline(uploaded.read_bytes(), ctype or "image/svg+xml")
-                            return
-                    stain = s_row["stain_type"] if s_row else "H&E"
-                    title = f"{s_row['organ_site']} · {stain}" if s_row else "病理组织切片"
-                    self._send_binary_inline(build_pathology_slide_svg(stain, title), "image/svg+xml; charset=utf-8")
-                    return
-                if path == "/api/v1/datasets":
-                    self._send_envelope(list_research_datasets(service.db, service._ensure_tenant_exists(tid)))
-                    return
-                m = re.fullmatch(r"/api/v1/datasets/([^/]+)/export", path)
-                if m:
-                    ds_id = unquote(m.group(1))
-                    fmt = qs.get("format", ["jsonl"])[0]
-                    q_tid = qs.get("tenantId", [tid])[0]
-                    raw_bytes, fname, ctype = export_dataset_artifact(service.db, service._ensure_tenant_exists(q_tid), ds_id, fmt)
-                    self._send_download(raw_bytes, fname, ctype)
-                    return
-                m = re.fullmatch(r"/api/v1/datasets/([^/]+)", path)
-                if m:
-                    ds_id = unquote(m.group(1))
-                    self._send_envelope(get_research_dataset_detail(service.db, service._ensure_tenant_exists(tid), ds_id))
-                    return
-                if path == "/api/v1/audit/verify":
-                    self._send_envelope(service.verify_audit_chain(tid))
-                    return
-                if path == "/api/v1/audit/logs":
-                    self._send_envelope(service.get_bootstrap_state(tid)["auditLogs"])
-                    return
-
-                # 托管前端生产构建包（单端口开箱即用）
-                if frontend_dist and frontend_dist.is_dir() and not path.startswith("/api/"):
-                    rel = "index.html" if path in ("/", "") else path.lstrip("/")
-                    target = (frontend_dist / rel).resolve()
-                    if not str(target).startswith(str(frontend_dist.resolve())) or not target.is_file():
-                        target = (frontend_dist / "index.html").resolve()
-                    if target.is_file():
-                        ctype, _ = mimetypes.guess_type(str(target))
-                        raw_bytes = target.read_bytes()
-                        self.send_response(HTTPStatus.OK)
-                        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}")
-                        self.send_header("Content-Length", str(len(raw_bytes)))
-                        self.send_header("Cache-Control", "no-store")
-                        self.end_headers()
-                        self.wfile.write(raw_bytes)
+                    if uploaded and uploaded.is_file():
+                        tile = tuple(map(int, m.groups()[1:])) if m.group(2) else None
+                        self._send_binary_inline(*render_slide(service.db.upload_store.read(uploaded),
+                                                               s_row["storage_rel_path"], s_row["tiled"], tile,
+                                                               s_row["page_number"]))
                         return
+                if s_row is None or m.group(2) or not self.control.sample or s_row["storage_rel_path"]:
+                    raise RequestError(404, "未找到已上传的切片原文件")
+                stain = s_row["stain_type"]
+                title = f"{s_row['organ_site']} · {stain}" if s_row else "病理组织切片"
+                self._send_binary_inline(build_pathology_slide_svg(stain, title), "image/svg+xml; charset=utf-8")
+                return
+            if path == "/api/v1/datasets":
+                self._send_envelope(list_research_datasets(service.db, service._ensure_tenant_exists(tid)))
+                return
+            m = re.fullmatch(r"/api/v1/datasets/([^/]+)", path)
+            if m:
+                ds_id = unquote(m.group(1))
+                self._send_envelope(get_research_dataset_detail(service.db, service._ensure_tenant_exists(tid), ds_id))
+                return
+            if path == "/api/v1/audit/verify":
+                self._send_envelope(service.verify_audit_chain(tid))
+                return
+            if path == "/api/v1/audit/logs":
+                self._send_envelope(service.get_bootstrap_state(tid)["auditLogs"])
+                return
 
-                self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未找到资源: {path}")
-            except Exception as exc:
-                self._send_envelope(None, HTTPStatus.BAD_REQUEST, str(exc))
+            raise RequestError(404, "未找到科研资源")
 
-        def do_POST(self) -> None:
+        def _route_POST(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             tid = self._tenant_id()
-            try:
-                if path == "/api/v1/ingestion/upload":
-                    ctype = self.headers.get("Content-Type") or ""
-                    body = self._read_body()
-                    if "multipart/form-data" in ctype.lower():
-                        fields, files = parse_multipart_form_data(ctype, body)
-                        meta = json.loads(fields.get("metadata") or "{}")
-                        pkg_name = meta.get("packageName") or (files[0]["name"] if files else "本地数据包.zip")
-                        src_type = "UPLOAD_ZIP" if (len(files) == 1 and files[0]["name"].lower().endswith(".zip")) else "UPLOAD_FOLDER"
-                        res = ingest_uploaded_files(
-                            db=service.db,
-                            tenant_id=service._ensure_tenant_exists(tid),
-                            file_items=files,
-                            package_name=pkg_name,
-                            source_dept=meta.get("sourceDept", "医生个人科研队列"),
-                            source_type=src_type,
-                            has_foreign_apply_no=bool(meta.get("hasForeignApplyNo", False)),
-                            template_id=meta.get("templateId"),
-                            template_name=meta.get("templateName", ""),
-                            custom_mapping_override=meta.get("customMapping"),
-                        )
-                        self._send_envelope(res)
-                        return
-                    if "application/json" in ctype.lower():
-                        body_json = json.loads(body.decode("utf-8")) if body else {}
-                        res = ingest_uploaded_files(
-                            db=service.db,
-                            tenant_id=service._ensure_tenant_exists(tid),
-                            file_items=body_json.get("files") or [],
-                            package_name=body_json.get("packageName", "本地文件夹上传"),
-                            source_dept=body_json.get("sourceDept", "医生个人科研队列"),
-                            source_type=body_json.get("sourceType", "UPLOAD_FOLDER"),
-                            has_foreign_apply_no=bool(body_json.get("hasForeignApplyNo", False)),
-                            template_id=body_json.get("templateId"),
-                            template_name=body_json.get("templateName", ""),
-                            custom_mapping_override=body_json.get("customMapping"),
-                        )
-                        self._send_envelope(res)
-                        return
-                    # 原始 ZIP 二进制流直传
-                    fname = unquote(self.headers.get("X-Filename") or "uploaded.zip")
+            if path == "/api/v1/ingestion/upload":
+                ctype = self.headers.get("Content-Type") or ""
+                body = self._read_body()
+                if "multipart/form-data" in ctype.lower():
+                    fields, files = parse_multipart_form_data(ctype, body)
+                    meta = json.loads(fields.get("metadata") or "{}")
+                    pkg_name = meta.get("packageName") or (files[0]["name"] if files else "本地数据包.zip")
+                    src_type = "UPLOAD_ZIP" if (len(files) == 1 and files[0]["name"].lower().endswith(".zip")) else "UPLOAD_FOLDER"
                     res = ingest_uploaded_files(
+                        operator=self.actor.name,
                         db=service.db,
                         tenant_id=service._ensure_tenant_exists(tid),
-                        file_items=[{"name": fname, "relative_path": fname, "bytes": body, "size": len(body)}],
-                        package_name=fname,
-                        source_type="UPLOAD_ZIP",
+                        file_items=files,
+                        package_name=pkg_name,
+                        source_dept=meta.get("sourceDept", "医生个人科研队列"),
+                        source_type=src_type,
+                        has_foreign_apply_no=bool(meta.get("hasForeignApplyNo", False)),
+                        template_id=meta.get("templateId"),
+                        template_name=meta.get("templateName", ""),
+                        custom_mapping_override=meta.get("customMapping"),
                     )
                     self._send_envelope(res)
                     return
-
-                body_json = self._read_json()
-
-                if path == "/api/v1/workspaces":
-                    self._send_envelope(service.create_workspace(body_json))
-                    return
-                if path == "/api/v1/ingestion/sync":
-                    self._send_envelope(service.trigger_channel_sync(tid, body_json.get("connId", ""), body_json.get("channel", "MIDDLE_PLATFORM")))
-                    return
-                if path == "/api/v1/ingestion/preview-headers":
-                    self._send_envelope(
-                        preview_csv_headers_with_ai(
-                            headers=body_json.get("headers") or [],
-                            sample_rows=body_json.get("sampleRows") or [],
-                            domain_hint=body_json.get("domainHint"),
-                        )
-                    )
-                    return
-                if path == "/api/v1/ingestion/mapping-templates":
-                    self._send_envelope(service.save_mapping_template(tid, body_json))
-                    return
-                if path == "/api/v1/vault/approvals":
-                    self._send_envelope(service.handle_vault_action(tid, body_json))
-                    return
-                if path == "/api/v1/deid/preview":
-                    self._send_envelope(
-                        deidentify_clinical_text(
-                            raw_text=str(body_json.get("rawText") or ""),
-                            date_offset_days=int(body_json.get("offsetDays", -97)),
-                        )
-                    )
-                    return
-                m = re.fullmatch(r"/api/v1/empi/([^/]+)/review", path)
-                if m:
-                    self._send_envelope(service.review_empi(tid, unquote(m.group(1)), body_json.get("reviewStatus", "CONFIRMED")))
-                    return
-                if path == "/api/v1/qc/rules":
-                    self._send_envelope(service.save_qc_rule(tid, body_json))
-                    return
-                m = re.fullmatch(r"/api/v1/qc/issues/([^/]+)/resolve", path)
-                if m:
-                    self._send_envelope(
-                        resolve_qc_issue_in_db(
-                            service.db,
-                            service._ensure_tenant_exists(tid),
-                            unquote(m.group(1)),
-                            body_json.get("status", "AUTO_CLEANED"),
-                            body_json.get("operator", "林主治医师"),
-                        )
-                    )
-                    return
-                if path == "/api/v1/governance/concepts":
-                    self._send_envelope(service.upsert_concept(tid, body_json))
-                    return
-                if path == "/api/v1/fusion/execute":
-                    res = service.execute_fusion(tid, int(body_json.get("windowPreDays", 14)), int(body_json.get("windowPostDays", 7)))
-                    self._send_envelope(res["episodes"])
-                    return
-                if path == "/api/v1/fusion/policies":
-                    self._send_envelope(service.save_fusion_policy(tid, body_json))
-                    return
-                if path == "/api/v1/fusion/links":
-                    res = save_manual_fusion_link(
+                if "application/json" in ctype.lower():
+                    body_json = json.loads(body.decode("utf-8")) if body else {}
+                    res = ingest_uploaded_files(
+                        operator=self.actor.name,
                         db=service.db,
                         tenant_id=service._ensure_tenant_exists(tid),
-                        episode_id=str(body_json.get("episodeId") or ""),
-                        modality=str(body_json.get("modality") or ""),
-                        record_id=str(body_json.get("recordId") or ""),
-                        action=str(body_json.get("action") or "LINK"),
-                        operator=str(body_json.get("operator") or "林主治医师"),
-                        note=str(body_json.get("note") or ""),
+                        file_items=body_json.get("files") or [],
+                        package_name=body_json.get("packageName", "本地文件夹上传"),
+                        source_dept=body_json.get("sourceDept", "医生个人科研队列"),
+                        source_type=body_json.get("sourceType", "UPLOAD_FOLDER"),
+                        has_foreign_apply_no=bool(body_json.get("hasForeignApplyNo", False)),
+                        template_id=body_json.get("templateId"),
+                        template_name=body_json.get("templateName", ""),
+                        custom_mapping_override=body_json.get("customMapping"),
                     )
-                    self._send_envelope({"episodes": res["episodes"], "orphanRecords": res["orphanRecords"]})
+                    self._send_envelope(res)
                     return
-                m = re.fullmatch(r"/api/v1/preannotation/engines/([^/]+)/probe", path)
-                if m:
-                    self._send_envelope(
-                        probe_preannotation_engine(
-                            service.db,
-                            service._ensure_tenant_exists(tid),
-                            unquote(m.group(1)),
-                        )
+                # 原始 ZIP 二进制流直传
+                fname = unquote(self.headers.get("X-Filename") or "uploaded.zip")
+                res = ingest_uploaded_files(
+                    operator=self.actor.name,
+                    db=service.db,
+                    tenant_id=service._ensure_tenant_exists(tid),
+                    file_items=[{"name": fname, "relative_path": fname, "bytes": body, "size": len(body)}],
+                    package_name=fname,
+                    source_type="UPLOAD_ZIP",
+                )
+                self._send_envelope(res)
+                return
+
+            body_json = self._read_json()
+
+            if path == "/api/v1/ingestion/preview-headers":
+                self._send_envelope(
+                    preview_csv_headers_with_ai(
+                        headers=body_json.get("headers") or [],
+                        sample_rows=body_json.get("sampleRows") or [],
+                        domain_hint=body_json.get("domainHint"),
                     )
-                    return
-                if path == "/api/v1/preannotation/segment-image":
-                    self._send_envelope(
-                        run_image_presegmentation_hub(
-                            service.db,
-                            service._ensure_tenant_exists(tid),
-                            body_json,
-                        )
+                )
+                return
+            if path == "/api/v1/ingestion/mapping-templates":
+                self._send_envelope(service.save_mapping_template(tid, body_json))
+                return
+            if path == "/api/v1/deid/preview":
+                self._send_envelope(
+                    deidentify_clinical_text(
+                        raw_text=str(body_json.get("rawText") or ""),
+                        date_offset_days=int(body_json.get("offsetDays", -97)),
                     )
-                    return
-                if path == "/api/v1/annotations/interop/import":
-                    res = import_open_annotation_format(
+                )
+                return
+            m = re.fullmatch(r"/api/v1/empi/([^/]+)/review", path)
+            if m:
+                self._send_envelope(service.review_empi(tid, unquote(m.group(1)), body_json.get("reviewStatus", "CONFIRMED")))
+                return
+            if path == "/api/v1/qc/rules":
+                self._send_envelope(service.save_qc_rule(tid, body_json))
+                return
+            m = re.fullmatch(r"/api/v1/qc/issues/([^/]+)/resolve", path)
+            if m:
+                self._send_envelope(
+                    resolve_qc_issue_in_db(
                         service.db,
                         service._ensure_tenant_exists(tid),
-                        body_json,
+                        unquote(m.group(1)),
+                        body_json.get("status", "AUTO_CLEANED"),
+                        self.actor.name,
                     )
-                    res["workspace"] = get_annotation_workspace(service.db, service._ensure_tenant_exists(tid))
-                    self._send_envelope(res)
-                    return
-                m = re.fullmatch(r"/api/v1/annotations/tasks/([^/]+)/ai-prelabel", path)
-                if m:
-                    self._send_envelope(
-                        rerun_task_ai_prelabel(
-                            service.db,
-                            service._ensure_tenant_exists(tid),
-                            unquote(m.group(1)),
-                            engine_code=str(body_json.get("engineCode") or "QWEN3_VLLM"),
-                        )
-                    )
-                    return
-                m = re.fullmatch(r"/api/v1/annotations/tasks/([^/]+)", path)
-                if m:
-                    self._send_envelope(
-                        update_annotation_task(
-                            db=service.db,
-                            tenant_id=service._ensure_tenant_exists(tid),
-                            task_id=unquote(m.group(1)),
-                            role=str(body_json.get("role") or "A"),
-                            spans=body_json.get("spans"),
-                            relations=body_json.get("relations"),
-                            phenotype=body_json.get("phenotype"),
-                            stage=body_json.get("stage"),
-                            arbitrate_strategy=body_json.get("arbitrateStrategy"),
-                            note=body_json.get("note"),
-                            operator=str(body_json.get("operator") or "林主治医师"),
-                        )
-                    )
-                    return
-                if path == "/api/v1/annotations/rois":
-                    self._send_envelope(save_image_roi_annotation(service.db, service._ensure_tenant_exists(tid), body_json))
-                    return
-                if path == "/api/v1/annotations/pathology":
-                    self._send_envelope(save_pathology_annotation(service.db, service._ensure_tenant_exists(tid), body_json))
-                    return
-                if path == "/api/v1/archive/commit":
-                    self._send_envelope(service.commit_archive(tid, body_json.get("episodeIds") or [], body_json.get("operator", "林主治医师")))
-                    return
-                m = re.fullmatch(r"/api/v1/archive/([^/]+)/revoke", path)
-                if m:
-                    self._send_envelope(service.revoke_archive(tid, unquote(m.group(1)), body_json.get("reason", ""), body_json.get("operator", "林主治医师")))
-                    return
-                if path == "/api/v1/datasets":
-                    self._send_envelope(create_research_dataset(service.db, service._ensure_tenant_exists(tid), body_json))
-                    return
-                if path == "/api/v1/cdr/multimodal-search":
-                    self._send_envelope(execute_multimodal_search(service.db, service._ensure_tenant_exists(tid), body_json))
-                    return
+                )
+                return
+            if path == "/api/v1/fusion/execute":
+                res = service.execute_fusion(tid)
+                self._send_envelope(res["episodes"])
+                return
+            if path == "/api/v1/fusion/policies":
+                self._send_envelope(service.save_fusion_policy(tid, body_json))
+                return
+            if path == "/api/v1/fusion/links":
+                res = save_manual_fusion_link(
+                    db=service.db,
+                    tenant_id=service._ensure_tenant_exists(tid),
+                    episode_id=str(body_json.get("episodeId") or ""),
+                    modality=str(body_json.get("modality") or ""),
+                    record_id=str(body_json.get("recordId") or ""),
+                    action=str(body_json.get("action") or "LINK"),
+                    operator=self.actor.name,
+                    note=str(body_json.get("note") or ""),
+                )
+                self._send_envelope({"episodes": res["episodes"], "orphanRecords": res["orphanRecords"]})
+                return
+            if path == "/api/v1/qc/verify-ocr":
+                from app.quality_review import verify_ocr
+                self._send_envelope(verify_ocr(self.control, body_json))
+                return
+            if path == "/api/v1/archive/commit":
+                self._send_envelope(service.commit_archive(tid, body_json.get("episodeIds") or [], self.actor.name))
+                return
+            m = re.fullmatch(r"/api/v1/archive/([^/]+)/revoke", path)
+            if m:
+                self._send_envelope(service.revoke_archive(tid, unquote(m.group(1)), body_json.get("reason", ""), self.actor.name))
+                return
+            if path == "/api/v1/datasets":
+                self._send_envelope(create_research_dataset(service.db, tid, body_json, self.actor.name))
+                return
+            if path == "/api/v1/cdr/multimodal-search":
+                self._send_envelope(execute_multimodal_search(service.db, service._ensure_tenant_exists(tid), body_json))
+                return
 
-                self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 API: {path}")
-            except Exception as exc:
-                self._send_envelope(None, HTTPStatus.BAD_REQUEST, str(exc))
+            self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 API: {path}")
 
-        def do_PUT(self) -> None:
+        def _route_PUT(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             tid = self._tenant_id()
-            try:
-                body_json = self._read_json()
-                m = re.fullmatch(r"/api/v1/workspaces/([^/]+)", path)
-                if m:
-                    self._send_envelope(service.update_workspace(unquote(m.group(1)), body_json))
-                    return
-                m = re.fullmatch(r"/api/v1/governance/concepts/([^/]+)", path)
-                if m:
-                    self._send_envelope(service.upsert_concept(tid, body_json, map_id=unquote(m.group(1))))
-                    return
-                m = re.fullmatch(r"/api/v1/preannotation/engines/([^/]+)", path)
-                if m:
-                    self._send_envelope(
-                        update_preannotation_engine(
-                            service.db,
-                            service._ensure_tenant_exists(tid),
-                            unquote(m.group(1)),
-                            body_json,
-                        )
-                    )
-                    return
-                self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 PUT API: {path}")
-            except Exception as exc:
-                self._send_envelope(None, HTTPStatus.BAD_REQUEST, str(exc))
+            body_json = self._read_json()
+            m = re.fullmatch(r"/api/v1/workspaces/([^/]+)", path)
+            if m:
+                self._send_envelope(service.update_workspace(unquote(m.group(1)), body_json))
+                return
+            self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 PUT API: {path}")
 
-        def do_DELETE(self) -> None:
+        def _route_DELETE(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
             tid = self._tenant_id()
-            try:
-                m = re.fullmatch(r"/api/v1/annotations/rois/([^/]+)", path)
-                if m:
-                    self._send_envelope(delete_image_roi_annotation(service.db, service._ensure_tenant_exists(tid), unquote(m.group(1))))
-                    return
-                m = re.fullmatch(r"/api/v1/annotations/pathology/([^/]+)", path)
-                if m:
-                    self._send_envelope(delete_pathology_annotation(service.db, service._ensure_tenant_exists(tid), unquote(m.group(1))))
-                    return
-                m = re.fullmatch(r"/api/v1/datasets/([^/]+)", path)
-                if m:
-                    self._send_envelope(delete_research_dataset(service.db, service._ensure_tenant_exists(tid), unquote(m.group(1))))
-                    return
-                self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 DELETE API: {path}")
-            except Exception as exc:
-                self._send_envelope(None, HTTPStatus.BAD_REQUEST, str(exc))
+            m = re.fullmatch(r"/api/v1/datasets/([^/]+)", path)
+            if m:
+                self._send_envelope(delete_research_dataset(service.db, tid, unquote(m.group(1)), self.actor.name))
+                return
+            self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 DELETE API: {path}")
 
+
+    PlatformHTTPHandler.service = service
     return PlatformHTTPHandler
 
 
-def run_server(host: str = "127.0.0.1", port: int = 8080, db_path: Path | None = None, uploads_root: Path | None = None, frontend_dist: Path | None = None) -> None:
-    resolved_db = db_path or (BACKEND_DIR / "data" / "research_platform.db")
-    resolved_uploads = uploads_root or (BACKEND_DIR / "data" / "uploads")
-    resolved_dist = frontend_dist if frontend_dist is not None else DEFAULT_FRONTEND_DIST
-    service = ResearchPlatformService(db_path=resolved_db, uploads_root=resolved_uploads)
-    handler_cls = make_request_handler(service, resolved_dist if resolved_dist.is_dir() else None)
-    httpd = ReusableThreadingHTTPServer((host, port), handler_cls)
-    print(f"MedResearch Platform Server running at http://{host}:{port}")
-    print(f"SQLite Research DB: {resolved_db}")
-    if resolved_dist and resolved_dist.is_dir():
-        print(f"Serving frontend dist: {resolved_dist}")
-    sys.stdout.flush()
-    httpd.serve_forever()
+def run_server(host, port, db_path, uploads_root, gateway_token, parent_pid=None):
+    if host != "127.0.0.1" or not gateway_token or len(gateway_token) < 32:
+        raise RuntimeError("请通过本机 Java 网关启动科研服务")
+    verify_pilot_binding(db_path, os.environ.pop("RESEARCH_PILOT_BINDING", ""))
+    key = (Path(os.environ["PILOT_DATA_DIR"]) / "keys" / "pilot.key").read_bytes()
+    service = ResearchPlatformService(db_path=db_path, uploads_root=uploads_root, master_key=key)
+    handler = make_request_handler(service, gateway_token)
+    with ReusableThreadingHTTPServer((host, port), handler) as httpd:
+        stop = threading.Event()
+
+        def shutdown_when_requested():
+            while not stop.wait(0.5):
+                if parent_pid and os.getppid() != parent_pid:
+                    break
+            httpd.shutdown()
+
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        signal.signal(signal.SIGINT, lambda *_: stop.set())
+        threading.Thread(target=shutdown_when_requested, daemon=True).start()
+        print(f"RESEARCH_READY {httpd.server_port}", flush=True)
+        httpd.serve_forever(poll_interval=0.1)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="灵枢医生个人多模态科研数据库全栈服务")
+    parser = argparse.ArgumentParser(description="灵枢科研库内部服务，仅由 Java 网关启动")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--db-path", default="")
-    parser.add_argument("--uploads-dir", default="")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("RESEARCH_PORT", "0")))
     args = parser.parse_args()
-    run_server(
-        host=args.host,
-        port=args.port,
-        db_path=Path(args.db_path) if args.db_path else None,
-        uploads_root=Path(args.uploads_dir) if args.uploads_dir else None,
-    )
+    token = os.environ.pop("RESEARCH_GATEWAY_TOKEN", "")
+    if not token or "PILOT_DATA_DIR" not in os.environ:
+        parser.error("请从项目根目录运行 make start，通过统一工作台登录")
+    os.umask(0o077)
+    root = Path(os.environ["PILOT_DATA_DIR"]).resolve() / "research"
+    run_server(args.host, args.port, root / "research.sqlite3", root / "uploads", token,
+               int(os.environ.get("RESEARCH_PARENT_PID", "0")))
 
 
 if __name__ == "__main__":

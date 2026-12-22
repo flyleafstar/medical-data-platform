@@ -1,0 +1,3 @@
+patient,visit,department,visit_date,test_name,result,unit,test_date
+SYN-P001,SYN-V001,示例科室A,2026-01-05,示例检验A,12.5,unit,2026-01-05
+SYN-P002,SYN-V002,示例科室B,2026-01-06,示例检验A,18.2,unit,2026-01-06

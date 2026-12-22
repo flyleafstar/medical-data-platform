@@ -1,0 +1,143 @@
+// Run via make browser-check. Accounts and data live only in the temporary test server.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chromium } from 'playwright';
+
+const { port, password } = JSON.parse(readFileSync(0, 'utf8'));
+const baseURL = 'http://127.0.0.1:' + port;
+const output = 'output/verification/browser/';
+mkdirSync(output, { recursive: true });
+const browser = await chromium.launch({
+  channel: process.env.PILOT_BROWSER || 'chrome',
+  args: ['--enable-unsafe-swiftshader'],
+});
+const failures = [], results = [];
+const target = name => '/research/' + name + '?tenantId=DOC_LUNG_COHORT';
+const btn = (page, name) => page.getByRole('button', { name, exact: true });
+const ok = label => { results.push(label); console.log('通过', label); };
+let current;
+async function capture(page, filename) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: output + filename + '.png' });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  assert.ok(overflow <= 1, filename + ' 横向溢出 ' + overflow);
+}
+async function login(username) {
+  const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 900 } });
+  const p = current = await context.newPage();
+  p.setDefaultTimeout(10000);
+  p.on('pageerror', e => failures.push(e.message));
+  let checkingAnonymousSession = true;
+  p.on('response', r => {
+    if (checkingAnonymousSession && r.status() === 401 && r.url() === baseURL + '/api/pilot/v1/auth/me') return;
+    if (r.status() >= 400) failures.push(r.status() + ' ' + r.url());
+  });
+  await p.goto('/');
+  await p.getByLabel('账号', {exact:true}).fill(username);
+  await p.getByLabel('密码', {exact:true}).fill(password);
+  checkingAnonymousSession = false;
+  await btn(p, '登录').click();
+  await btn(p, '退出登录').waitFor();
+  return p;
+}
+async function review(p, buttonText, confirmText, endpoint) {
+  current = p;
+  await p.goto(target('release'));
+  await btn(p, buttonText).click();
+  await p.locator('textarea:visible').fill('已独立核对合成验收范围和用途');
+  await submit(p, confirmText, endpoint);
+}
+async function submit(p, label, path) {
+  const pending = p.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith(path));
+  await btn(p, label).click();
+  const response = await pending;
+  assert.equal(response.status(), 200);
+  return (await response.json()).data;
+}
+try {
+  const op = await login('operator');
+  await btn(op, '合成验收 visits.csv').click();
+  await btn(op, '选择科研库').click();
+  await op.getByLabel('目标科研库').selectOption('DOC_LUNG_COHORT');
+  const result = await submit(op, '确认转入科研库', '/bridge/import-published');
+  assert.equal(result.importedRows, 3);
+  await op.getByText('查看融合结果 →').click();
+  await op.getByText(/多模态临床事件融合包列表.*3/).waitFor();
+  await capture(op, 'fusion');
+  ok('院内已发布批次转入科研库并显示 3 条事件');
+  await op.goto(target('datasets'));
+  await btn(op, '新建并保存数据集').click();
+  await op.locator('.modal-body input[type=text]').first().fill('合成科研验收');
+  const dataset = await submit(op, '确认保存数据集', '/datasets');
+  await op.getByText('合成科研验收', {exact:true}).first().waitFor();
+  const first = await login('reviewer_a');
+  await review(first, '审核并发布', '确认审核并发布科研库', '/release/publish');
+  ok('操作员保存数据集，审核员独立发布');
+  const viewer = await login('analyst');
+  await viewer.goto(target('release'));
+  await btn(viewer, '新建导出申请').click();
+  await viewer.getByLabel('科研数据集').selectOption(dataset.datasetId);
+  await viewer.getByLabel('文件格式').selectOption('zip');
+  await viewer.getByLabel('使用目的').fill('仅验证合成数据和授权流程');
+  await viewer.getByLabel('最多下载次数').fill('1');
+  const request = await submit(viewer, '提交导出申请', '/exports');
+  const path = '/exports/' + request.id + '/review';
+  await review(first, '第一人审核', '确认批准导出', path);
+  const second = await login('reviewer_b');
+  await review(second, '第二人审核', '确认批准导出', path);
+  current = viewer;
+  await viewer.reload();
+  const download = viewer.waitForEvent('download');
+  await btn(viewer, '下载 ZIP').click();
+  const bytes = readFileSync(await (await download).path());
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), request.fileHash);
+  await viewer.getByText('下载次数已用完').waitFor();
+  assert.equal(await btn(viewer, '下载 ZIP').count(), 0);
+  await capture(viewer, 'release');
+  ok('申请人下载双人审核后的 ZIP，摘要一致且限次生效');
+  for (const [page, route] of [[viewer,'release'], [viewer,'search'], [op,'fusion'], [op,'ingestion'], [op,'datasets']]) {
+    current = page;
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(target(route), {waitUntil:'networkidle'});
+    await page.locator('.app-main').waitFor();
+    assert.equal(new URL(page.url()).pathname, '/research/' + route);
+    await capture(page, route + '-mobile');
+  }
+  ok('390 像素宽度检查发布、检索、融合、上传、数据集');
+  await op.goto(target('ingestion'));
+  for (const [name, sample] of [['one.csv','合成,科室'], ['two.csv','样本"乙"']]) {
+    const preview = op.waitForResponse(r => r.url().includes('/ingestion/preview-headers'));
+    const csv = 'syxh,dept_name,admit_date\r\nV1,"' + sample.replaceAll('"','""') + '",2026-01-01\r\n';
+    await op.locator('input[type=file][accept*=".csv"]').setInputFiles({
+      name, mimeType:'text/csv', buffer:Buffer.from(csv),
+    });
+    assert.equal((await preview).status(), 200);
+    await btn(op,'打开字段映射向导').click();
+    const modal = op.locator('[aria-label="CSV 字段映射向导"]');
+    await modal.getByText(sample, {exact:true}).waitFor();
+    await modal.getByText('2026-01-01', {exact:true}).waitFor();
+    assert.equal(await modal.locator('tbody tr').count(), 3);
+    await btn(modal, '关闭').click();
+    await btn(op, '清空清单').click();
+    await btn(op, '打开字段映射向导').click();
+    await op.getByText('请先选择待映射的 CSV 文件。', {exact:true}).first().waitFor();
+    assert.equal(await modal.count(), 0);
+  }
+  ok('手机端带逗号和引号的 CSV 预览对齐，清空后无残留');
+  await op.route('**/api/research/v1/bootstrap*', r => r.abort());
+  await op.goto(target('fusion'));
+  await btn(op,'重新连接').waitFor();
+  assert.equal(await op.locator('.app-main').count(), 0);
+  ok('服务中断时清除工作区并提示重连');
+  assert.deepEqual(failures, []);
+  writeFileSync(output + 'report.json', JSON.stringify({results, failures}, null, 2));
+} catch (error) {
+  if (current) {
+    console.error(current.url(), (await current.locator('body').innerText()).slice(-700), failures);
+    await current.screenshot({path:output+'failed.png'});
+  }
+  throw error;
+} finally {
+  await browser.close();
+}

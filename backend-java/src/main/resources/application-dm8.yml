@@ -1,0 +1,13 @@
+# 配置模板，未在真实 DM8 验证。必须先迁移并验收 schema，不能宣称本地 H2 通过等于 DM8 通过。
+spring:
+  datasource:
+    url: ${DM8_JDBC_URL}
+    username: ${DM8_USER}
+    password: ${DM8_PASSWORD}
+    driver-class-name: dm.jdbc.driver.DmDriver
+  sql:
+    init:
+      mode: never
+pilot:
+  mode: DM8_UNVERIFIED
+  cookie-secure: true

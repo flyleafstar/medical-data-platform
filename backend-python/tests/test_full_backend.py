@@ -1,4 +1,4 @@
-"""医生多模态科研数据库全栈后端端到端单元测试（SQLite持久化 + 上传 + 融合 + 标注 + 数据集导出）."""
+"""医生多模态科研数据库全栈后端端到端单元测试（SQLite持久化 + 上传 + 融合 + 质控 + 数据集导出）."""
 
 from __future__ import annotations
 
@@ -14,24 +14,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.annotation_service import (  # noqa: E402
-    delete_image_roi_annotation,
-    delete_pathology_annotation,
-    get_annotation_workspace,
-    rerun_task_ai_prelabel,
-    save_image_roi_annotation,
-    save_pathology_annotation,
-    update_annotation_task,
-)
 from app.dicom_pathology_utils import build_dicom_part10_bytes, parse_dicom_part10_pixels  # noqa: E402
-from app.preannotation_hub import (  # noqa: E402
-    export_open_annotation_format,
-    import_open_annotation_format,
-    list_preannotation_engines,
-    probe_preannotation_engine,
-    run_image_presegmentation_hub,
-    update_preannotation_engine,
-)
 from app.dataset_service import (  # noqa: E402
     create_research_dataset,
     export_dataset_artifact,
@@ -94,7 +77,7 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         state2 = svc2.get_bootstrap_state(self.tid)
         self.assertEqual(len(state2["episodes"]), 7)
         uploaded_ep = next(e for e in state2["episodes"] if e["rawSyxh"] == "DR_ZY20261201")
-        self.assertEqual(set(uploaded_ep["modalitiesBitmap"]), {"HIS", "LIS", "EMR", "PACS"})
+        self.assertEqual(set(uploaded_ep["modalitiesBitmap"]), {"HIS", "LIS", "EMR", "PACS", "PATHOLOGY"})
         self.assertEqual(uploaded_ep["alignmentMethod"], "TEMPORAL_WINDOW")
 
     def test_manual_orphan_fusion_and_qc_fix(self) -> None:
@@ -124,48 +107,11 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         self.assertEqual(ep_lin["crossModalQcStatus"], "PASS")
         self.assertEqual(ep_lin["primaryIcd10Code"], "C34.101")
 
-    def test_emr_double_blind_annotation_and_pacs_roi_crud(self) -> None:
-        ws = get_annotation_workspace(self.svc.db, self.tid)
-        self.assertGreaterEqual(len(ws["tasks"]), 5)
-        arb_task = next(t for t in ws["tasks"] if t["stage"] == "ARBITRATING")
-        self.assertLess(arb_task["iaaF1"], 100.0)
-
-        # 执行双盲仲裁 MERGE_UNION 定稿
-        ws_after = update_annotation_task(
-            self.svc.db, self.tid, arb_task["taskId"], arbitrate_strategy="MERGE_UNION", phenotype={"riskStratification": "高危根治术后随访"}
-        )
-        t_after = next(t for t in ws_after["tasks"] if t["taskId"] == arb_task["taskId"])
-        self.assertEqual(t_after["stage"], "APPROVED")
-        self.assertGreater(len(t_after["finalSpans"]), 0)
-
-        # 测试 AI 预标注重跑
-        rerun_ws = rerun_task_ai_prelabel(self.svc.db, self.tid, ws["tasks"][0]["taskId"])
-        self.assertGreater(len(rerun_ws["tasks"][0]["aiSpans"]), 0)
-
-        # 测试 PACS ROI 框新增与删除
-        ep_with_pacs = next(t for t in ws["tasks"] if t["pacsSeriesList"])
-        roi_res = save_image_roi_annotation(
-            self.svc.db,
-            self.tid,
-            {
-                "episodeId": ep_with_pacs["episodeId"],
-                "pacsId": ep_with_pacs["pacsSeriesList"][0]["imageOccurrenceId"],
-                "sliceIndex": 140,
-                "bbox": {"x": 0.32, "y": 0.28, "w": 0.12, "h": 0.14},
-                "findingTypeStd": "纯磨玻璃结节(pGGN)",
-                "anatomicSiteStd": "右肺下叶",
-                "lateralityStd": "RIGHT",
-                "maxDiameterMm": 11.5,
-                "radsGrade": "Lung-RADS 3",
-            },
-        )
-        roi_id = roi_res["roiId"]
-        ep_check = next(t for t in roi_res["workspace"]["tasks"] if t["episodeId"] == ep_with_pacs["episodeId"])
-        self.assertTrue(any(f["imageFeatureId"] == roi_id for f in ep_check["imageFeatures"]))
-
-        ws_del = delete_image_roi_annotation(self.svc.db, self.tid, roi_id)
-        ep_check2 = next(t for t in ws_del["tasks"] if t["episodeId"] == ep_with_pacs["episodeId"])
-        self.assertFalse(any(f["imageFeatureId"] == roi_id for f in ep_check2["imageFeatures"]))
+    def test_source_inventory_counts_records_instead_of_platform_marks(self):
+        for ep in self.svc.get_bootstrap_state(self.tid)["episodes"]:
+            self.assertEqual(len(ep["emrNotes"]), ep["emrDocumentCount"])
+            self.assertEqual(len(ep["sourceImages"]), ep["pathologySlideCount"])
+            self.assertNotIn("imageFeatures",ep)
 
     def test_search_negation_and_dataset_save_and_exports(self) -> None:
         # 1. 验证否定排除（“脑出血”在病历中均为“否认脑出血”，必须返回 0 命中且统计过滤数）
@@ -210,8 +156,8 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
             self.assertIn("manifest.json", names)
             self.assertIn("episodes.jsonl", names)
             self.assertIn("cohort_wide_table.csv", names)
-            self.assertIn("emr_annotations.jsonl", names)
-            self.assertIn("pacs_roi_annotations.json", names)
+            self.assertEqual(set(json.loads(zf.read("manifest.json"))["files"]),names)
+            self.assertFalse(any("annotation" in n or "qupath" in n for n in names))
             self.assertIn("README_DATA_DICTIONARY.md", names)
 
         # 4. 核验国密 SM3 全链审计完整性
@@ -224,13 +170,25 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         import urllib.request
         from app.server import ReusableThreadingHTTPServer, make_request_handler
 
-        httpd = ReusableThreadingHTTPServer(("127.0.0.1", 0), make_request_handler(self.svc, None))
+        import secrets
+        token = secrets.token_urlsafe(32)
+        headers = {"X-Research-Token": token, "X-Research-User": "operator",
+                   "X-Research-Role": "OPERATOR", "X-Research-Name": "Operator"}
+
+        def open_api(req):
+            if isinstance(req, str):
+                req = urllib.request.Request(req)
+            for key, val in headers.items():
+                req.add_header(key, val)
+            return urllib.request.urlopen(req, timeout=10)
+
+        httpd = ReusableThreadingHTTPServer(("127.0.0.1", 0), make_request_handler(self.svc, token))
         port = httpd.server_address[1]
         t = threading.Thread(target=httpd.serve_forever, daemon=True)
         t.start()
         try:
             # 1. Health check
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/health") as resp:
+            with open_api(f"http://127.0.0.1:{port}/api/v1/health") as resp:
                 h = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(h["code"], 200)
                 self.assertEqual(h["data"]["status"], "UP")
@@ -257,14 +215,14 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req) as resp:
+            with open_api(req) as resp:
                 up = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(up["code"], 200)
                 self.assertEqual(up["data"]["ingestedCounts"]["visits"], 1)
                 self.assertEqual(up["data"]["fileCount"], 11)
 
             # 3. Sample ZIP 下载与真实 DICOM/病理切片流接口验证
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/ingestion/sample-zip") as resp:
+            with open_api(f"http://127.0.0.1:{port}/api/v1/ingestion/sample-zip") as resp:
                 sample_raw = resp.read()
                 with zipfile.ZipFile(io.BytesIO(sample_raw), "r") as zf:
                     self.assertIn("his/his_visits.csv", zf.namelist())
@@ -275,7 +233,7 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
                     assert parsed_dcm is not None
                     self.assertEqual(parsed_dcm["rows"], 128)
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/pacs/series/PACS_001/dicom?slice=112") as resp:
+            with open_api(f"http://127.0.0.1:{port}/api/v1/pacs/series/PACS_001/dicom?slice=112") as resp:
                 self.assertEqual(resp.headers.get("Content-Type"), "application/dicom")
                 live_dcm = parse_dicom_part10_pixels(resp.read())
                 self.assertIsNotNone(live_dcm)
@@ -283,7 +241,7 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
                 self.assertEqual(live_dcm["rows"], 400)
                 self.assertEqual(live_dcm["cols"], 512)
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/pacs/series/PACS_001/metadata") as resp:
+            with open_api(f"http://127.0.0.1:{port}/api/v1/pacs/series/PACS_001/metadata") as resp:
                 meta_res = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(meta_res["code"], 200)
                 self.assertEqual(meta_res["data"]["cols"], 512)
@@ -291,7 +249,7 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
-    def test_dicom_part10_pixels_and_monai_medsam_presegmentation(self) -> None:
+    def test_dicom_part10_pixels_for_source_preview(self) -> None:
         dcm = build_dicom_part10_bytes(modality="CT", laterality="RIGHT", slice_index=112, total_slices=298)
         parsed = parse_dicom_part10_pixels(dcm)
         self.assertIsNotNone(parsed)
@@ -299,118 +257,15 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         self.assertEqual(parsed["rows"], 160)
         self.assertLess(min(parsed["huPixels"]), -800)
         self.assertGreater(max(parsed["huPixels"]), 300)
+        self.assertTrue(any(s["hasPixels"] for ep in self.svc.get_bootstrap_state(self.tid)["episodes"]
+                            for s in ep["pacsSeriesList"]))
 
-        # MONAI Label 全片肺结节自动轮廓预分割
-        monai_seg = run_image_presegmentation_hub(
-            self.svc.db,
-            self.tid,
-            {"engineCode": "MONAI_LABEL", "modality": "PACS", "pacsId": "PACS_001", "sliceIndex": 112},
-        )
-        self.assertEqual(monai_seg["geometryType"], "POLYGON")
-        self.assertGreaterEqual(len(monai_seg["polygon"]), 12)
-        self.assertGreater(monai_seg["maxDiameterMm"], 5.0)
-        self.assertEqual(monai_seg["laterality"], "RIGHT")
-
-        # MedSAM 数字病理点提示分割 + 病理多边形 CRUD
-        ws0 = get_annotation_workspace(self.svc.db, self.tid)
-        task_with_slide = next(t for t in ws0["tasks"] if t["pathologySlides"])
-        slide = task_with_slide["pathologySlides"][0]
-        path_seg = run_image_presegmentation_hub(
-            self.svc.db,
-            self.tid,
-            {
-                "engineCode": "MEDSAM_PROMPT",
-                "modality": "PATHOLOGY",
-                "slideId": slide["slideId"],
-                "promptPoint": {"x": 0.36, "y": 0.45},
-            },
-        )
-        self.assertEqual(path_seg["geometryType"], "POLYGON")
-        self.assertGreaterEqual(len(path_seg["coordinates"]), 12)
-
-        saved_path = save_pathology_annotation(
-            self.svc.db,
-            self.tid,
-            {
-                "episodeId": task_with_slide["episodeId"],
-                "slideId": slide["slideId"],
-                "geometryType": "POLYGON",
-                "coordinates": path_seg["coordinates"],
-                "cellClass": path_seg["cellClass"],
-                "qupathColor": path_seg["qupathColor"],
-                "areaUm2": path_seg["areaUm2"],
-            },
-        )
-        pa_id = saved_path["pathAnnoId"]
-        t_chk = next(t for t in saved_path["workspace"]["tasks"] if t["taskId"] == task_with_slide["taskId"])
-        self.assertTrue(any(a["pathAnnoId"] == pa_id for a in t_chk["pathologyAnnotations"]))
-        ws_after_del = delete_pathology_annotation(self.svc.db, self.tid, pa_id)
-        t_chk2 = next(t for t in ws_after_del["tasks"] if t["taskId"] == task_with_slide["taskId"])
-        self.assertFalse(any(a["pathAnnoId"] == pa_id for a in t_chk2["pathologyAnnotations"]))
-
-    def test_preannotation_engine_hub_and_open_format_interop(self) -> None:
-        engines = list_preannotation_engines(self.svc.db, self.tid)
-        codes = {e["engineCode"] for e in engines}
-        self.assertEqual(codes, {"MONAI_LABEL", "MEDSAM_PROMPT", "LS_ML_BACKEND", "QWEN3_VLLM", "PADDLE_OCR", "PRESIDIO_PII"})
-
-        probed = probe_preannotation_engine(self.svc.db, self.tid, "MONAI_LABEL")
-        self.assertEqual(probed["lastStatus"], "LOCAL_READY")
-        updated = update_preannotation_engine(
-            self.svc.db,
-            self.tid,
-            "LS_ML_BACKEND",
-            {"modelName": "ls-medcat-ner-v2", "enabled": True},
-        )
-        self.assertEqual(updated["modelName"], "ls-medcat-ner-v2")
-
-        ws = get_annotation_workspace(self.svc.db, self.tid)
-        task0 = next(t for t in ws["tasks"] if t["pathologySlides"] and t["pacsSeriesList"])
-        tid0 = task0["taskId"]
-
-        # Presidio PII 预打标与实体关系抽取
-        ws_pii = rerun_task_ai_prelabel(self.svc.db, self.tid, tid0, engine_code="PRESIDIO_PII")
-        t_pii = next(t for t in ws_pii["tasks"] if t["taskId"] == tid0)
-        self.assertTrue(any(s["label"] == "隐私PHI" for s in t_pii["aiSpans"]))
-        self.assertGreater(len(t_pii["relations"]), 0)
-
-        # 导出并回导 Label Studio JSON、Doccano JSONL、COCO JSON、DICOM-SR、QuPath GeoJSON
-        ls_xml, xml_name, _ = export_open_annotation_format(self.svc.db, self.tid, tid0, "label_studio_xml")
-        self.assertTrue(xml_name.endswith(".xml"))
-        self.assertIn("<Relations>", ls_xml.decode("utf-8"))
-
-        ls_json, _, _ = export_open_annotation_format(self.svc.db, self.tid, tid0, "label_studio_json")
-        imp_ls = import_open_annotation_format(
-            self.svc.db, self.tid, {"taskId": tid0, "format": "label_studio_json", "content": ls_json.decode("utf-8")}
-        )
-        self.assertGreater(imp_ls["importedCount"], 0)
-
-        doccano_raw, _, _ = export_open_annotation_format(self.svc.db, self.tid, tid0, "doccano_jsonl")
-        imp_doc = import_open_annotation_format(
-            self.svc.db, self.tid, {"taskId": tid0, "format": "doccano_jsonl", "content": doccano_raw.decode("utf-8")}
-        )
-        self.assertGreater(imp_doc["importedCount"], 0)
-
-        coco_raw, _, _ = export_open_annotation_format(self.svc.db, self.tid, tid0, "coco_json")
-        coco_obj = json.loads(coco_raw.decode("utf-8"))
-        self.assertIn("annotations", coco_obj)
-        imp_coco = import_open_annotation_format(
-            self.svc.db, self.tid, {"taskId": tid0, "format": "coco_json", "content": coco_raw.decode("utf-8")}
-        )
-        self.assertGreaterEqual(imp_coco["importedCount"], 1)
-
-        sr_raw, _, _ = export_open_annotation_format(self.svc.db, self.tid, tid0, "dicom_sr_json")
-        self.assertEqual(json.loads(sr_raw.decode("utf-8"))["TemplateIdentifier"], "TID_1500_MEASUREMENT_REPORT")
-
-        qp_raw, qp_name, _ = export_open_annotation_format(self.svc.db, self.tid, tid0, "qupath_geojson")
-        self.assertTrue(qp_name.endswith(".geojson"))
-        qp_obj = json.loads(qp_raw.decode("utf-8"))
-        self.assertEqual(qp_obj["type"], "FeatureCollection")
-        imp_qp = import_open_annotation_format(
-            self.svc.db, self.tid, {"taskId": tid0, "format": "qupath_geojson", "content": qp_raw.decode("utf-8")}
-        )
-        self.assertGreaterEqual(imp_qp["importedCount"], 1)
-        self.assertTrue(self.svc.verify_audit_chain(self.tid)["valid"])
-
+    def test_reading_sources_does_not_create_new_work(self):
+        initial = self.svc.get_bootstrap_state(self.tid)
+        with self.svc.db.session() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='annotation_tasks'").fetchone())
+        self.assertNotIn("annotationSummary", initial)
+        self.assertTrue(any(ep["sourceImages"] for ep in initial["episodes"]))
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,7 @@
 package com.lingshu.medgov.fusion;
 
+import org.springframework.context.annotation.Profile;
+
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.lingshu.medgov.common.ApiEnvelope;
 import com.lingshu.medgov.security.RbacPermissionConfig;
@@ -36,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @RestController
 @RequestMapping("/api/v1")
+@Profile("legacy-demo")
 public class GovernanceFusionController {
 
     private static final String GLOBAL_TENANT = "GLOBAL";
@@ -277,10 +280,11 @@ public class GovernanceFusionController {
     @SaCheckPermission(RbacPermissionConfig.PERM_ARCHIVE_COMMIT)
     public ApiEnvelope<ArchiveLedgerRecord> commitArchive(@Valid @RequestBody ArchiveCommitRequest request) {
         String tenantId = TenantContextHolder.getTenantId();
-        boolean deidPass = request.gateDeidPass() == null || request.gateDeidPass();
-        boolean qcPass = request.gateQcPass() == null || request.gateQcPass();
-        boolean stdPass = request.gateStdPass() == null || request.gateStdPass();
-        boolean fusionPass = request.gateFusionPass() == null || request.gateFusionPass();
+        // legacy-demo 仅保留演示接口；真实发布门禁由 pilot 服务端持久化结果决定。
+        boolean deidPass = Boolean.TRUE.equals(request.gateDeidPass());
+        boolean qcPass = Boolean.TRUE.equals(request.gateQcPass());
+        boolean stdPass = Boolean.TRUE.equals(request.gateStdPass());
+        boolean fusionPass = Boolean.TRUE.equals(request.gateFusionPass());
 
         if (!(deidPass && qcPass && stdPass && fusionPass)) {
             throw new IllegalStateException("归档门禁校验未通过：必须同时满足脱敏、质控、术语标准化与多模态融合四重门禁");
@@ -288,7 +292,8 @@ public class GovernanceFusionController {
 
         Map<String, MultimodalEpisodeDto> tenantEpisodes = episodeStore.getOrDefault(tenantId, Map.of());
         MultimodalEpisodeDto episode = tenantEpisodes.get(request.episodeId().trim());
-        if (episode != null && "CONFLICT_BLOCKED".equals(episode.crossModalQcStatus())) {
+        if (episode == null) { throw new IllegalArgumentException("病程不存在，禁止归档"); }
+        if ("CONFLICT_BLOCKED".equals(episode.crossModalQcStatus())) {
             throw new IllegalStateException("病程包 [" + episode.episodeId() + "] 存在未解决的跨模态质控冲突，禁止归档");
         }
 

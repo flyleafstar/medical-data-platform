@@ -1,6 +1,7 @@
 package com.lingshu.medgov.common;
 
 import cn.dev33.satoken.exception.NotLoginException;
+import org.springframework.context.annotation.Profile;
 import cn.dev33.satoken.exception.NotPermissionException;
 import cn.dev33.satoken.exception.NotRoleException;
 import com.lingshu.medgov.security.SmCryptoService;
@@ -17,6 +18,7 @@ import java.util.stream.Collectors;
 /**
  * 全局异常统一包装处理器，确保所有异常响应均遵循 {@link ApiEnvelope} 结构并附带 SM3 追踪摘要.
  */
+@Profile("legacy-demo")
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 

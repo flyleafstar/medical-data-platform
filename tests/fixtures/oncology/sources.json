@@ -1,0 +1,368 @@
+[
+  {
+    "file": "msk/LICENSE",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/LICENSE",
+    "sha256": "f7f28b8c7a1af76b9874ca6d040e8b1eb6768fd1043106c9d315090ea96754e7",
+    "size": 19126
+  },
+  {
+    "file": "msk/Readme.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/Readme.txt",
+    "sha256": "0f414b40c6da118c75900177552010582d81a4d6b00c5639396983c40716ce91",
+    "size": 122
+  },
+  {
+    "file": "msk/data_clinical_patient.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_clinical_patient.txt",
+    "sha256": "dcf83b7eef711def937f968189493ad0ce8ee8b9512a901733d7d27f11228b0c",
+    "size": 4076821
+  },
+  {
+    "file": "msk/data_clinical_sample.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_clinical_sample.txt",
+    "sha256": "a0ef977eee6fabde26521b74f7a7d23c8b388678a1618a6a98555aad50bb2c7c",
+    "size": 6775596
+  },
+  {
+    "file": "msk/data_cna.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_cna.txt",
+    "sha256": "3579da5b59e6291a28efc749734368cac4a48cdd77a1e0fa0658191d7342eda1",
+    "size": 39653939
+  },
+  {
+    "file": "msk/data_cna_hg19.seg",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_cna_hg19.seg",
+    "sha256": "78f0229caa7828a68a9c67f12aef118220382feec35f2a6c022cd1d7741ae957",
+    "size": 65862086
+  },
+  {
+    "file": "msk/data_gene_panel_matrix.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_gene_panel_matrix.txt",
+    "sha256": "e0a08683961e49cf35572256f2f9e424ed0a4f6dadbd32a21c9aa8b620a59c12",
+    "size": 1202000
+  },
+  {
+    "file": "msk/data_mutations.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_mutations.txt",
+    "sha256": "ce7c608bee00746af7990ba82352db3b1055f8b625f6b0d03e939cc2fdc4d541",
+    "size": 71324509
+  },
+  {
+    "file": "msk/data_sv.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_sv.txt",
+    "sha256": "8cdc189ec6c206576064959d4c4fc61da5994f563576408c649cb6dacd3f7911",
+    "size": 2061840
+  },
+  {
+    "file": "msk/data_timeline_ca_15-3_labs.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_ca_15-3_labs.txt",
+    "sha256": "a0164069164b50194c0302c1b012e65434818537f998887f1047200f64c779b1",
+    "size": 5727183
+  },
+  {
+    "file": "msk/data_timeline_ca_19-9_labs.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_ca_19-9_labs.txt",
+    "sha256": "4d639a36ae97568a2cd6b523ff5281460a096e64767631904671d4cf7f0ddb6f",
+    "size": 2220733
+  },
+  {
+    "file": "msk/data_timeline_cancer_presence.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_cancer_presence.txt",
+    "sha256": "320e56bf013fafd1804c86e4387b253d116c898bf7581556e060ef0d542400d3",
+    "size": 34866269
+  },
+  {
+    "file": "msk/data_timeline_cea_labs.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_cea_labs.txt",
+    "sha256": "ed488d72ebbae7d5b40e68f2fffcd289c258e94b03cc2a050e94d11480e5be54",
+    "size": 11960427
+  },
+  {
+    "file": "msk/data_timeline_diagnosis.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_diagnosis.txt",
+    "sha256": "8f04ec6bf6d066bee2ad438bd083a59705c0b08ac4de1c7d89c090c1d598c780",
+    "size": 4405250
+  },
+  {
+    "file": "msk/data_timeline_gleason.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_gleason.txt",
+    "sha256": "f4a0423dca674ce22b251b2f144dae253b96b62c97985ae1a62bd407a81a92cc",
+    "size": 324959
+  },
+  {
+    "file": "msk/data_timeline_mmr.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_mmr.txt",
+    "sha256": "e788fa36b474f3d8dffa7e587d7f9a9abe5fabdda165bf88f10932dbe4d69414",
+    "size": 222987
+  },
+  {
+    "file": "msk/data_timeline_pdl1.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_pdl1.txt",
+    "sha256": "354242b43e7a22a18a5ad5d9aaa4dd4ef6644fcaab8e6633879790b02042b97a",
+    "size": 301593
+  },
+  {
+    "file": "msk/data_timeline_performance_status.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_performance_status.txt",
+    "sha256": "7395e32c7c9c84ec2cdcaefb77edea8ee54e54a2dba18a034e244f8ddf9e9dab",
+    "size": 8534028
+  },
+  {
+    "file": "msk/data_timeline_prior_meds.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_prior_meds.txt",
+    "sha256": "48d16e93d49579e47b2ed40cd18e9219585e759200a90ddc9204f8e4dc8624b5",
+    "size": 1974828
+  },
+  {
+    "file": "msk/data_timeline_progression.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_progression.txt",
+    "sha256": "fc13e24bd2dbed0d09e4b2b4620be7e129a1ec65dd7b455172ea2b0d1b5d2c95",
+    "size": 25417957
+  },
+  {
+    "file": "msk/data_timeline_psa_labs.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_psa_labs.txt",
+    "sha256": "3c7ea28c37134993712bc8919481a54857d4ca5dd1d182b58c5646de54367d04",
+    "size": 4455613
+  },
+  {
+    "file": "msk/data_timeline_radiation.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_radiation.txt",
+    "sha256": "a429e52848b7f6be43afb5d6030b83c5543babf7a45724e5da00a7bcd717856c",
+    "size": 1259843
+  },
+  {
+    "file": "msk/data_timeline_specimen.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_specimen.txt",
+    "sha256": "4e38461a969314428fee1c7dd9b6885a6b3df69c73ab1f59a805a68640d8e273",
+    "size": 1076944
+  },
+  {
+    "file": "msk/data_timeline_specimen_surgery.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_specimen_surgery.txt",
+    "sha256": "ca3ce271cfda3d90dff96b5f79767eda7a895db79cf6505c500d93f4c97df4d0",
+    "size": 1373695
+  },
+  {
+    "file": "msk/data_timeline_surgery.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_surgery.txt",
+    "sha256": "bc8add4aee83a1e75460506f28cb0dec8f2a3a1e9f7cfdc169ca545846de8e34",
+    "size": 2446986
+  },
+  {
+    "file": "msk/data_timeline_treatment.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_treatment.txt",
+    "sha256": "d9e8198ead2d788cd74be80ffc3f8677d02d76d3e8101dd90bc53f69e4fc2329",
+    "size": 7137450
+  },
+  {
+    "file": "msk/data_timeline_tumor_sites.txt",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/data_timeline_tumor_sites.txt",
+    "sha256": "31b34276f5529f9138b6e32eaa4753b1aa5a15d1cc32d47c5ecffcba26f9345b",
+    "size": 41610419
+  },
+  {
+    "file": "msk/meta_clinical_patient.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_clinical_patient.txt",
+    "sha256": "407587aa09d70d3e9bbbb956abf1349e1b242257016a9b3f284b99e9317da47e",
+    "size": 143
+  },
+  {
+    "file": "msk/meta_clinical_sample.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_clinical_sample.txt",
+    "sha256": "c8004c741136e03604b09afd3534258f9d788a25ca84f52c6d6d4c987fb97b48",
+    "size": 141
+  },
+  {
+    "file": "msk/meta_cna.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_cna.txt",
+    "sha256": "f15e92cef092c417a95269721dca6723a04bc1521199ae66c6366fd6808e13f5",
+    "size": 427
+  },
+  {
+    "file": "msk/meta_cna_hg19_seg.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_cna_hg19_seg.txt",
+    "sha256": "9aa687c15e7be63817915f54ff28057dbecd1c330b32edbf97ac1048c4430559",
+    "size": 334
+  },
+  {
+    "file": "msk/meta_gene_panel_matrix.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_gene_panel_matrix.txt",
+    "sha256": "08fc989a31eaa6380ce00a5848b45dd4e4c809600703a8e6b354aeee363b36b7",
+    "size": 152
+  },
+  {
+    "file": "msk/meta_mutations.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_mutations.txt",
+    "sha256": "c79edb4a60f5ad7c4aa4ae74a4716b39591e53bf835fbaf76f56965fb15ba4ce",
+    "size": 246
+  },
+  {
+    "file": "msk/meta_study.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_study.txt",
+    "sha256": "19555b48306e955eb296296e80a5031b13e09a7f5fe56297d0e9a9c684e80620",
+    "size": 618
+  },
+  {
+    "file": "msk/meta_sv.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_sv.txt",
+    "sha256": "9835c1fc0f749cc01dca112fdb768f3fb4535baa168ef0b84019a329d5283a5b",
+    "size": 270
+  },
+  {
+    "file": "msk/meta_timeline_ca_15-3_labs.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_ca_15-3_labs.txt",
+    "sha256": "c9076262ce0c8fbef17dfe151ef4f230db8add7502815643285c003bfcf54552",
+    "size": 139
+  },
+  {
+    "file": "msk/meta_timeline_ca_19-9_labs.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_ca_19-9_labs.txt",
+    "sha256": "1d4cc4cb12f628a06e8b6061a563bcef541bf36e0abc3ff6e28c58691bd542f0",
+    "size": 140
+  },
+  {
+    "file": "msk/meta_timeline_cancer_presence.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_cancer_presence.txt",
+    "sha256": "1007f6b2e853cdcd16bc961e51e51d3f86d45cf7f161cedd65ac7f90f8c5ce5f",
+    "size": 142
+  },
+  {
+    "file": "msk/meta_timeline_cea_labs.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_cea_labs.txt",
+    "sha256": "f957ae9e63842332e44a1ea189595552e3609a78b77219942bf4f32d93311deb",
+    "size": 135
+  },
+  {
+    "file": "msk/meta_timeline_diagnosis.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_diagnosis.txt",
+    "sha256": "9ecf1cc51e35df8033d301880ba677b480dbd9cc37ffa81a8a4a149b74be278d",
+    "size": 136
+  },
+  {
+    "file": "msk/meta_timeline_gleason.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_gleason.txt",
+    "sha256": "c62b5e1a274eba0d0f499d2463cb9774168c302b556065d453b103a667939f16",
+    "size": 134
+  },
+  {
+    "file": "msk/meta_timeline_mmr.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_mmr.txt",
+    "sha256": "b39221ce039fa1e9a73aa3c1fd4b4486ccabb3da851289d1174901658095aa8b",
+    "size": 130
+  },
+  {
+    "file": "msk/meta_timeline_pdl1.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_pdl1.txt",
+    "sha256": "b3650e0937079e4cc13cfc1b3e9773112575e16bf76af45937e5a53cf289f95f",
+    "size": 131
+  },
+  {
+    "file": "msk/meta_timeline_performance_status.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_performance_status.txt",
+    "sha256": "9ca3833b2b186691c871b7144bbe7a10db0dbf6c2553ae6fd354748758586c66",
+    "size": 145
+  },
+  {
+    "file": "msk/meta_timeline_prior_meds.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_prior_meds.txt",
+    "sha256": "e9e3f41e7bde16036e3f194285edfa9b1e60b1b8aea13f634a3734548ac97d29",
+    "size": 137
+  },
+  {
+    "file": "msk/meta_timeline_progression.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_progression.txt",
+    "sha256": "6c4b0d7f7bb2cbfb049702eecd4e1b6c571110dac1a9755a7f3224a3656ef6d1",
+    "size": 138
+  },
+  {
+    "file": "msk/meta_timeline_psa_labs.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_psa_labs.txt",
+    "sha256": "b150c7b1c7a4f999749ca2d314f6cf3f5adab1055e54732768e5d220556e28a6",
+    "size": 135
+  },
+  {
+    "file": "msk/meta_timeline_radiation.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_radiation.txt",
+    "sha256": "9f30a7706a8a8ca82b757a3d8b91ec061950da66ca7b3efb2850009933ab8eea",
+    "size": 136
+  },
+  {
+    "file": "msk/meta_timeline_specimen.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_specimen.txt",
+    "sha256": "0cafb7bb6f7ae4c43967ac9c546d86092206ec6861cd929720fbab80227a1cf3",
+    "size": 135
+  },
+  {
+    "file": "msk/meta_timeline_specimen_surgery.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_specimen_surgery.txt",
+    "sha256": "19aeefeeb70782a8ec63790787aab7847e05f2e8be13b9bf1f0e2dcc08e8ef32",
+    "size": 143
+  },
+  {
+    "file": "msk/meta_timeline_surgery.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_surgery.txt",
+    "sha256": "8cc71daa811cb777e7a7865697bdaed0530c3da4fb2b509fdefad0dc693fc695",
+    "size": 134
+  },
+  {
+    "file": "msk/meta_timeline_treatment.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_treatment.txt",
+    "sha256": "0e49f3aec8e4ac171e48da03578b4333921cef74cce0fe85a4dde535af41ea1c",
+    "size": 136
+  },
+  {
+    "file": "msk/meta_timeline_tumor_sites.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/meta_timeline_tumor_sites.txt",
+    "sha256": "e5724e062f0a39a5f7bc04e751e7dedce8bc7698472e7e80b56cad967b56cc56",
+    "size": 138
+  },
+  {
+    "file": "msk/case_lists/cases_all.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/case_lists/cases_all.txt",
+    "sha256": "048a68b47f1e87dd6a4b204d9af5f4c8c5c4238484c76e811456d06cc1d4791c",
+    "size": 450923
+  },
+  {
+    "file": "msk/case_lists/cases_cna.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/case_lists/cases_cna.txt",
+    "sha256": "96472c01c93f476e93b2a41001e5a1e3803c8be9803d78a06dfdbc2870d192c0",
+    "size": 450840
+  },
+  {
+    "file": "msk/case_lists/cases_cnaseq.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/case_lists/cases_cnaseq.txt",
+    "sha256": "9dba556c973e1fba1e3cc51c3e613819f141c2604a5ddefc969009d1c19d56c5",
+    "size": 450989
+  },
+  {
+    "file": "msk/case_lists/cases_sequenced.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/case_lists/cases_sequenced.txt",
+    "sha256": "515759efb712ec954c4988594b452c71213c9c4eea4f031736ecb792df561918",
+    "size": 450968
+  },
+  {
+    "file": "msk/case_lists/cases_sv.txt",
+    "url": "https://raw.githubusercontent.com/cBioPortal/datahub/d5f07cdbc33a25089222f91c6ec07a972da783a4/public/msk_chord_2024/case_lists/cases_sv.txt",
+    "sha256": "f2d7174b133822f70e7d0f851fee4026ba864a1835c4a94040196bd4de423390",
+    "size": 450947
+  },
+  {
+    "file": "ispy/I-SPY-1-All-Patient-Clinical-and-Outcome-Data.xlsx",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/I-SPY-1-All-Patient-Clinical-and-Outcome-Data.xlsx",
+    "sha256": "ebf524908c8b945670f7a1551f5943baa69ed1fc87a0ebe6388981422bea8318",
+    "size": 49940
+  },
+  {
+    "file": "ispy/doiJNLP-ISPY1-full-09-26-2016-nbia-digest-1.xlsx",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/doiJNLP-ISPY1-full-09-26-2016-nbia-digest-1.xlsx",
+    "sha256": "e2c24402842776d4b2617efe184c678bc7be3dc38716e94d10346939208e1055",
+    "size": 1546953
+  },
+  {
+    "file": "ispy/doiJNLP-ISPY1-full-09-26-2016.tcia",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/doiJNLP-ISPY1-full-09-26-2016.tcia",
+    "sha256": "7f9a6570b4fbd4340d3e060fe7703a6e5f95c5f51bb23e76401382fd6b06fdee",
+    "size": 587310
+  }
+]

@@ -12,21 +12,18 @@ DEFAULT_TENANT_ID = "HOSP_FIRST_AFFILIATED"
 
 
 def ensure_default_workspaces_and_seed(db: ResearchDatabase) -> None:
-    """若数据库为空，写入默认工作空间与一套高质量多模态科研种子数据；若已存在则幂等补齐新增开源预标注引擎与数字病理种子."""
+    """仅为示例空间准备多模态来源资料。"""
     with db.session() as conn:
         ts = now_str()
         cnt = conn.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
         if cnt > 0:
-            ws_rows = conn.execute("SELECT tenant_id FROM workspaces").fetchall()
-            for wr in ws_rows:
-                _ensure_preannotation_engines(conn, wr["tenant_id"], ts)
             _ensure_seed_pathology(conn, DEFAULT_TENANT_ID, ts)
             return
         workspaces = [
             (
                 "HOSP_FIRST_AFFILIATED",
                 "DR-RESEARCH-01",
-                "医生个人多模态科研数据库（胸外科·心内·内分泌）",
+                "【示例库】医生个人多模态科研数据库",
                 "LOCAL_RESEARCH_DB",
                 "林主治医师",
                 "支持医生本地上传 HIS/LIS/EMR/PACS 数据并持久化为个人科研库",
@@ -68,6 +65,7 @@ def ensure_default_workspaces_and_seed(db: ResearchDatabase) -> None:
         )
 
         # 为默认科研库注入基础配置与多模态科研样本
+        conn.execute("UPDATE workspaces SET is_sample = 1 WHERE tenant_id = ?", (DEFAULT_TENANT_ID,))
         _seed_tenant_defaults(conn, db, DEFAULT_TENANT_ID, with_sample_cases=True)
         _seed_tenant_defaults(conn, db, "DOC_LUNG_COHORT", with_sample_cases=False)
         _seed_tenant_defaults(conn, db, "MULTICENTER_SAAS_01", with_sample_cases=False)
@@ -82,126 +80,8 @@ def seed_new_workspace_defaults(
     _seed_tenant_defaults(conn, db, tenant_id, with_sample_cases=with_sample_cases)
 
 
-def _ensure_preannotation_engines(conn: sqlite3.Connection, tenant_id: str, ts: str) -> None:
-    """为指定科研空间幂等注册 6 类商业友好许可证（Apache-2.0 / MIT）的开源预标注连接器."""
-    engines = [
-        (
-            f"ENG_{tenant_id}_MONAI",
-            tenant_id,
-            "MONAI_LABEL",
-            "MONAI Label 医学影像预分割服务",
-            "MONAI_REST",
-            "PACS",
-            "Apache-2.0",
-            "",
-            "deepedit_lung_nodule",
-            "",
-            1,
-            "LOCAL_DICOM_HU_OTSU",
-            "LOCAL_READY",
-            14,
-            ts,
-        ),
-        (
-            f"ENG_{tenant_id}_MEDSAM",
-            tenant_id,
-            "MEDSAM_PROMPT",
-            "MedSAM 框/点提示交互式分割引擎",
-            "MEDSAM_HTTP",
-            "PACS_PATHOLOGY",
-            "Apache-2.0",
-            "",
-            "medsam-vit-base",
-            "",
-            1,
-            "LOCAL_RADIAL_CONTOUR",
-            "LOCAL_READY",
-            11,
-            ts,
-        ),
-        (
-            f"ENG_{tenant_id}_LSML",
-            tenant_id,
-            "LS_ML_BACKEND",
-            "Label Studio ML Backend 通用预标注网关",
-            "LABEL_STUDIO_ML",
-            "EMR_MULTIMODAL",
-            "Apache-2.0",
-            "",
-            "ls-clinical-ner-relation",
-            "",
-            1,
-            "LOCAL_CLINICAL_NER_REL",
-            "LOCAL_READY",
-            9,
-            ts,
-        ),
-        (
-            f"ENG_{tenant_id}_QWEN3",
-            tenant_id,
-            "QWEN3_VLLM",
-            "vLLM-Ascend Qwen3-32B 临床实体关系抽取",
-            "OPENAI_COMPAT",
-            "EMR",
-            "Apache-2.0",
-            "",
-            "Qwen3-32B-Medical",
-            "",
-            1,
-            "LOCAL_CLINICAL_NER_REL",
-            "LOCAL_READY",
-            18,
-            ts,
-        ),
-        (
-            f"ENG_{tenant_id}_OCR",
-            tenant_id,
-            "PADDLE_OCR",
-            "PaddleOCR / Qwen3-VL 扫描报告识别适配器",
-            "OCR_HTTP",
-            "EMR_SCAN",
-            "Apache-2.0",
-            "",
-            "PP-OCRv4-Med",
-            "",
-            1,
-            "LOCAL_REPORT_PARSER",
-            "LOCAL_READY",
-            15,
-            ts,
-        ),
-        (
-            f"ENG_{tenant_id}_PRESIDIO",
-            tenant_id,
-            "PRESIDIO_PII",
-            "Microsoft Presidio 临床隐私 PHI 预打标",
-            "PRESIDIO_REST",
-            "PRIVACY_EMR",
-            "MIT",
-            "",
-            "presidio-analyzer-zh",
-            "",
-            1,
-            "LOCAL_GBT39725_REGEX",
-            "LOCAL_READY",
-            6,
-            ts,
-        ),
-    ]
-    conn.executemany(
-        """
-        INSERT OR IGNORE INTO preannotation_engines (
-            engine_id, tenant_id, engine_code, engine_name, protocol_type,
-            modality_scope, license_spdx, endpoint_url, model_name, auth_token,
-            enabled, fallback_mode, last_status, last_latency_ms, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        engines,
-    )
-
-
 def _ensure_seed_pathology(conn: sqlite3.Connection, tenant_id: str, ts: str) -> None:
-    """为含示例病例的科研库幂等注入数字病理切片与 QuPath 兼容 GeoJSON 多边形标注."""
+    """为含示例病例的科研库幂等注入数字病理切片。"""
     has_visit = conn.execute("SELECT COUNT(*) FROM raw_visits WHERE tenant_id = ?", (tenant_id,)).fetchone()[0]
     if has_visit == 0:
         return
@@ -267,89 +147,6 @@ def _ensure_seed_pathology(conn: sqlite3.Connection, tenant_id: str, ts: str) ->
         slides,
     )
 
-    s1_id = f"SLIDE_{tenant_id}_001"
-    s2_id = f"SLIDE_{tenant_id}_002"
-    s3_id = f"SLIDE_{tenant_id}_003"
-    tumor_poly = [[0.18, 0.20], [0.51, 0.18], [0.54, 0.69], [0.22, 0.71]]
-    til_poly = [[0.53, 0.38], [0.66, 0.38], [0.66, 0.68], [0.53, 0.68]]
-    pdl1_poly = [[0.20, 0.22], [0.50, 0.21], [0.52, 0.66], [0.21, 0.67]]
-    micropap_poly = [[0.22, 0.24], [0.52, 0.22], [0.53, 0.68], [0.24, 0.70]]
-    annos = [
-        (
-            f"PANNO_{tenant_id}_001",
-            tenant_id,
-            ep1,
-            s1_id,
-            "POLYGON",
-            json.dumps(tumor_poly),
-            "肿瘤浸润区 (Tumor)",
-            "#cb2634",
-            None,
-            186400.0,
-            "PATHOLOGIST_QC",
-            "周病理主任",
-            "腺泡型异型腺管浸润灶，核浆比增高",
-            ts,
-        ),
-        (
-            f"PANNO_{tenant_id}_002",
-            tenant_id,
-            ep1,
-            s1_id,
-            "POLYGON",
-            json.dumps(til_poly),
-            "间质淋巴细胞 (TILs)",
-            "#165dff",
-            28.5,
-            42800.0,
-            "MEDSAM_ASSIST",
-            "周病理主任",
-            "肿瘤边缘间质密集淋巴细胞浸润带",
-            ts,
-        ),
-        (
-            f"PANNO_{tenant_id}_003",
-            tenant_id,
-            ep1,
-            s2_id,
-            "POLYGON",
-            json.dumps(pdl1_poly),
-            "PD-L1 阳性肿瘤区",
-            "#d25f00",
-            35.0,
-            162000.0,
-            "PATHOLOGIST_QC",
-            "周病理主任",
-            "TPS 35% 细胞膜阳性区（兼容 QuPath 导出）",
-            ts,
-        ),
-        (
-            f"PANNO_{tenant_id}_004",
-            tenant_id,
-            ep2,
-            s3_id,
-            "POLYGON",
-            json.dumps(micropap_poly),
-            "肿瘤浸润区 (Tumor)",
-            "#cb2634",
-            40.0,
-            174200.0,
-            "PATHOLOGIST_QC",
-            "周病理主任",
-            "实体型伴微乳头高危亚型浸润灶",
-            ts,
-        ),
-    ]
-    conn.executemany(
-        """
-        INSERT OR IGNORE INTO pathology_annotations (
-            path_anno_id, tenant_id, episode_id, slide_id, geometry_type, coordinates_json,
-            cell_class, qupath_color, positive_pct, area_um2, provenance, annotator, note, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        annos,
-    )
-
 
 def _seed_tenant_defaults(
     conn: sqlite3.Connection,
@@ -358,7 +155,6 @@ def _seed_tenant_defaults(
     with_sample_cases: bool,
 ) -> None:
     ts = now_str()
-    _ensure_preannotation_engines(conn, tenant_id, ts)
 
     # 1. 默认融合时间窗策略（分病种/临床场景）
     policies = [
@@ -481,14 +277,14 @@ def _seed_tenant_defaults(
             std_vocabulary, std_code, std_name, qwen_embed_sim, map_status, reviewed_by, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        terms,
+        terms if with_sample_cases else [],
     )
 
     if not with_sample_cases:
         db.append_audit(conn, tenant_id, "SYSTEM", "WORKSPACE_INITIALIZED", tenant_id, "林主治医师", {"mode": "EMPTY_RESEARCH_DB"})
         return
 
-    # 6. 写入丰富且覆盖全部业务场景的初始医生科研样本（含孤儿记录、跨模态冲突、双盲标注分歧、ROI 标注）
+    # 6. 写入丰富且覆盖全部业务场景的初始医生科研样本（含孤儿记录、跨模态冲突）
     conn.execute(
         """
         INSERT INTO import_batches (
@@ -659,27 +455,8 @@ def _seed_tenant_defaults(
         pacs_list,
     )
 
-    # 7. 预置 PACS 定量 ROI 标注（与事件包 EPI_<sm3> 对齐）
+    # 7. 示例归档与审批记录
     ep1 = f"EPI_{sm3_hex(f'{tenant_id}|ZY202610001')[:8]}"
-    ep2 = f"EPI_{sm3_hex(f'{tenant_id}|ZY202610019')[:8]}"
-    ep4 = f"EPI_{sm3_hex(f'{tenant_id}|ZY202609022')[:8]}"
-    rois = [
-        ("ROI_SEED_001", tenant_id, ep1, "PACS_001", 112, json.dumps({"x": 0.28, "y": 0.24, "w": 0.14, "h": 0.18}), "混合磨玻璃结节(mGGN)", "右肺上叶前段", "RIGHT", 19.0, 55.0, None, "Lung-RADS 4B", "RADIOLOGIST_QC", "郑主任医师", "边界分叶伴血管穿行", ts),
-        ("ROI_SEED_002", tenant_id, ep2, "PACS_002", 126, json.dumps({"x": 0.26, "y": 0.22, "w": 0.16, "h": 0.20}), "混合磨玻璃结节(mGGN)", "右肺上叶尖后段", "RIGHT", 22.0, 70.0, None, "Lung-RADS 4X", "RADIOLOGIST_QC", "郑主任医师", "实性成分占比高", ts),
-        ("ROI_SEED_003", tenant_id, ep4, "PACS_003", 24, json.dumps({"x": 0.44, "y": 0.36, "w": 0.15, "h": 0.16}), "冠脉近段重度狭窄", "左前降支(LAD)近段", "LEFT", None, None, 90.0, "CAD-RADS 4A", "QWEN3_REPORT_NLP", "心内介入组", "PCI 术后 TIMI 3 级", ts),
-    ]
-    conn.executemany(
-        """
-        INSERT OR IGNORE INTO image_roi_annotations (
-            roi_id, tenant_id, episode_id, pacs_id, slice_index, bbox_json,
-            finding_type, anatomic_site, laterality, max_diameter_mm, solid_ratio_pct,
-            stenosis_pct, rads_grade, provenance, annotator, note, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        rois,
-    )
-
-    # 8. 预置 2 条初始归档记录与 1 条 Vault 审批单
     p1, _, _ = compute_patient_empi("310112196004155512", tenant_id)
     p3, _, _ = compute_patient_empi("31010419620514281X", tenant_id)
     ep3 = f"EPI_{sm3_hex(f'{tenant_id}|ZY202608001')[:8]}"

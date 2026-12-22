@@ -1,0 +1,2 @@
+backend-python/app/mimic_loinc.csv text eol=lf
+backend-python/app/loinc_2_83.csv text eol=lf

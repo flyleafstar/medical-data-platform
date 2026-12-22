@@ -1,0 +1,290 @@
+[
+  {
+    "path": "dicom/CT_small.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/CT_small.dcm",
+    "size": 39206,
+    "sha256": "3dd31e5cc835b3f2cdd46c9da1982f59251e78518fefa8163d914631c66437d6"
+  },
+  {
+    "path": "dicom/JPEG-LL.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/JPEG-LL.dcm",
+    "size": 118986,
+    "sha256": "c9d000c75d92b143ce1c0421471a7e9a69c8996d98b2589e533e311615a10079"
+  },
+  {
+    "path": "dicom/JPEG-lossy.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/JPEG-lossy.dcm",
+    "size": 9844,
+    "sha256": "c425608e2fcda8332c75d33f890bfe3bae32700608b719046b3d9e789374c292"
+  },
+  {
+    "path": "dicom/MR-SIEMENS-DICOM-WithOverlays.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/MR-SIEMENS-DICOM-WithOverlays.dcm",
+    "size": 510928,
+    "sha256": "094faf56c63bff84c30567e29de0c67d7c5a8ae05cf880ac12175491b6b645d2"
+  },
+  {
+    "path": "dicom/MR2_J2KR.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/MR2_J2KR.dcm",
+    "size": 589212,
+    "sha256": "707f0a1b648b79f17b61e241af31fb9edea7fe596681a4bcab6cce890300a9a5"
+  },
+  {
+    "path": "dicom/MR_small.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/MR_small.dcm",
+    "size": 9830,
+    "sha256": "3f27d1c22f1a66e80d7bb7c911e8610fd0bb70325a76746a7adb1c0ddefcf2bb"
+  },
+  {
+    "path": "dicom/MR_small_bigendian.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/MR_small_bigendian.dcm",
+    "size": 9708,
+    "sha256": "3e4c8c9fe70de4f3be149bbd673fa56f211c8e8e2ff9bac63f70f9dc31b5d108"
+  },
+  {
+    "path": "dicom/MR_small_implicit.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/MR_small_implicit.dcm",
+    "size": 9702,
+    "sha256": "6077442c42a56fc7fcc7db8411a657dded9fc109e6d3275765c4de358292b299"
+  },
+  {
+    "path": "dicom/RG1_J2KR.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/RG1_J2KR.dcm",
+    "size": 4285194,
+    "sha256": "7fbfd29360af806770102fd7c4ffcb2a133075bd00920a4bb63460d516f67ac4"
+  },
+  {
+    "path": "dicom/RG1_UNCR.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/RG1_UNCR.dcm",
+    "size": 7200056,
+    "sha256": "946f28f48b9fbf360196a9b835c8fce83b0c654bf85a5107663c8a61df02e498"
+  },
+  {
+    "path": "dicom/US1_J2KI.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/US1_J2KI.dcm",
+    "size": 59140,
+    "sha256": "22340375674ff253196ce8a147acf0458bea3f105ff2c6af81f0eb119729605b"
+  },
+  {
+    "path": "dicom/US1_UNCR.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/US1_UNCR.dcm",
+    "size": 922878,
+    "sha256": "af5a66e40cd49d15dfbf7b78c850eba0662bdc7339339c3fa13f123a57e812cb"
+  },
+  {
+    "path": "dicom/eCT_Supplemental.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/eCT_Supplemental.dcm",
+    "size": 1052902,
+    "sha256": "0a4c3aa02d1b0b4826daa5ffe85ef13be83c1433842a9a98b901e075136dd86f"
+  },
+  {
+    "path": "dicom/emri_small.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/emri_small.dcm",
+    "size": 84256,
+    "sha256": "151233ec63f64ebb63b979df51aa827cd612a53422c073f6ef341770c7bc9a56"
+  },
+  {
+    "path": "dicom/emri_small_RLE.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/emri_small_RLE.dcm",
+    "size": 49022,
+    "sha256": "93c19bca3fb6b7202dcd067de8d16cb6b3f7c6e9a0632e474aab81175ee45266"
+  },
+  {
+    "path": "dicom/emri_small_jpeg_2k_lossless.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/emri_small_jpeg_2k_lossless.dcm",
+    "size": 40324,
+    "sha256": "b2b4063359a08ed3b0afa9f4e4f72f84af79e5116515b446d9a30da9dc7f1888"
+  },
+  {
+    "path": "dicom/emri_small_jpeg_ls_lossless.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom-data/abc42b90985fb6cf385aa4af766d2c9c94a257a4/data_store/data/emri_small_jpeg_ls_lossless.dcm",
+    "size": 42834,
+    "sha256": "24de03c9c0f8b5aa75d7fbcc894f94e612b66702175b4936589a0849ec9f87b4"
+  },
+  {
+    "path": "dicom/examples_ybr_color.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/examples_ybr_color.dcm",
+    "size": 224902,
+    "sha256": "6fa3a087d3c631b43216a8abec8aac8d2d73751c5bf5885708d1150b09283f72"
+  },
+  {
+    "path": "dicom/rtdose.dcm",
+    "url": "https://raw.githubusercontent.com/pydicom/pydicom/v3.0.2/src/pydicom/data/test_files/rtdose.dcm",
+    "size": 7568,
+    "sha256": "1d6cc092146d093e086a6bcccef4ebb7d097941343f5cd3b6395d157b64e37e4"
+  },
+  {
+    "path": "dicom/siemens-mr.IMA",
+    "url": "https://raw.githubusercontent.com/neurolabusc/dcm_qa/3814b398c185cf00320640dc5d1dd23cd894beed/In/TotalReadoutTime/PF_PAT_POS_PFOV_PEres_INTERP_test2/58PF_NOPAT_NOPOS_PERES100_ES0P59_BW2222_AP_0016/PF_PAT_POS_BW_INTERP_TEST.MR.HEAD_HARMS.0016.0001.2017.09.20.16.16.44.39766.120117828.IMA",
+    "size": 1217024,
+    "sha256": "28ef9bb18807d26e10ebb3c18d18bc80fdb8e6f39020d833e8500e4c7b21117b"
+  },
+  {
+    "path": "docs/CCD.xml",
+    "url": "https://raw.githubusercontent.com/HL7/CDA-ccda-companion/323f2d288689707f7a6362359e402587ad1a9e5a/examples/xml/CCD.xml",
+    "size": 289252,
+    "sha256": "21fbf76e46f82491a04ccfd8cb7317da4edf9ad8a0dc343afbebefd61c257c98"
+  },
+  {
+    "path": "docs/clinicaldocument-example.xml",
+    "url": "https://raw.githubusercontent.com/HL7/CDA-core-sd/master/input/examples/clinicaldocument-example.xml",
+    "size": 45290,
+    "sha256": "c7d0016d2dd8c38ab3d17830bd16d88f43a9d3ff35db8eb2cd5df32eb6dcd303"
+  },
+  {
+    "path": "docs/diagnosticreport-example-ghp.json",
+    "url": "https://hl7.org/fhir/R4/diagnosticreport-example-ghp.json",
+    "size": 111212,
+    "sha256": "7f2f55dc89cbed623a429492530b7fdac683982f95d09628d6395dcb282d1cd8"
+  },
+  {
+    "path": "docs/diagnosticreport-example-pgx.json",
+    "url": "https://hl7.org/fhir/R4/diagnosticreport-example-pgx.json",
+    "size": 1691,
+    "sha256": "3e4d52569f32929a2a3726a2b1a2df351ec59e4eec96c59ebb830589a41a03af"
+  },
+  {
+    "path": "docs/diagnosticreport-example-ultrasound.json",
+    "url": "https://hl7.org/fhir/R4/diagnosticreport-example-ultrasound.json",
+    "size": 2073,
+    "sha256": "8fe49bcf11bbd7c44ea6e2893fd7c5f6e1e4dd991a0d520e8a2d9f3d05fb5731"
+  },
+  {
+    "path": "docs/diagnosticreport-example.json",
+    "url": "https://hl7.org/fhir/R4/diagnosticreport-example.json",
+    "size": 132785,
+    "sha256": "ea53e6871a30543a058325c3ca598c69de47c87ecd0714ce3fbdfa04c634d4d2"
+  },
+  {
+    "path": "docs/sampleCCD.xml",
+    "url": "https://raw.githubusercontent.com/HL7/CDA-core-2.0/master/examples/sampleCCD.xml",
+    "size": 120858,
+    "sha256": "92e8d41526bcf62f18e0be68f9f953ef264925e40ff5b8eafe78f28360a4e101"
+  },
+  {
+    "path": "mimic/LICENSE.txt",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/LICENSE.txt",
+    "size": 25815,
+    "sha256": "bcdfcd4f31c790e30fb645dc36414907172405897adff329ad379eed85d12017"
+  },
+  {
+    "path": "mimic/README.txt",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/README.txt",
+    "size": 978,
+    "sha256": "4eaae533164245e59e5eb70b52695c061900cdc067cebe508105706b4d10e393"
+  },
+  {
+    "path": "mimic/hosp/admissions.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/admissions.csv.gz",
+    "size": 11072,
+    "sha256": "910b9f160ffdf1e08ea673585393f347c773ccc87d66875c627584a903ae8493"
+  },
+  {
+    "path": "mimic/hosp/d_icd_diagnoses.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/d_icd_diagnoses.csv.gz",
+    "size": 1813533,
+    "sha256": "0f715a3c4c5e44400305d4deb86ff648e499a3bfcb946f353e8b030022d3ec06"
+  },
+  {
+    "path": "mimic/hosp/d_labitems.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/d_labitems.csv.gz",
+    "size": 13520,
+    "sha256": "72ea5f020469fd24543bd98ab3bd0a4f645a5a4b7802d9d52af20d736f9d76db"
+  },
+  {
+    "path": "mimic/hosp/diagnoses_icd.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/diagnoses_icd.csv.gz",
+    "size": 24198,
+    "sha256": "958565670c0b3903c0c12825366dc2bae8561d2d55f16feac0c949dd630ed3e4"
+  },
+  {
+    "path": "mimic/hosp/labevents.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/labevents.csv.gz",
+    "size": 1963979,
+    "sha256": "d51a4cf1ea63245abe7d544b0d50a928e9ee2ec5eb9a5ce85500aed0bd6c6dfc"
+  },
+  {
+    "path": "mimic/hosp/patients.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/patients.csv.gz",
+    "size": 1083,
+    "sha256": "59dcc6cd8450ddf03ad32cc7d76e41caa4c9633541715987f590c74835cf6fae"
+  },
+  {
+    "path": "mimic/hosp/services.csv.gz",
+    "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/services.csv.gz",
+    "size": 5072,
+    "sha256": "28306d68e952fe2cc9ef6e60b0afda93c27d7a06bee8ef39e71ccc4de5ded793"
+  },
+  {
+    "path": "slides/CMU-1-Small-Region.svs",
+    "url": "https://raw.githubusercontent.com/libvips/libvips/d510807e90891266aa34b7e558bacf27e7f5777a/test/test-suite/images/CMU-1-Small-Region.svs",
+    "size": 1938955,
+    "sha256": "ed92d5a9f2e86df67640d6f92ce3e231419ce127131697fbbce42ad5e002c8a7"
+  },
+  {
+    "path": "slides/Small.ndpi",
+    "url": "https://data.kitware.com/api/v1/item/5afd931d8d777f15ebe1b0ed/download",
+    "size": 31197017,
+    "sha256": "23630ec289922e9f02f8f5b81f6a3b19a892e6cb12581dca05ee23bd726ef19c"
+  },
+  {
+    "path": "slides/small.svs",
+    "url": "https://raw.githubusercontent.com/openslide/openslide-python/main/tests/fixtures/small.svs",
+    "size": 2651,
+    "sha256": "01ab0fea0c0bf62e67e22f2f754c4be40c16a286d112584a7edd6e2e49014122"
+  },
+  {
+    "path": "slides/small2.ndpi",
+    "url": "https://data.kitware.com/api/v1/item/5afd931e8d777f15ebe1b0f3/download",
+    "size": 230726,
+    "sha256": "4d66b72328b383dab7981e199f0251da01097d226cbe6023cfd7ee3c3cf5fec0"
+  },
+  {
+    "path": "volume/deidentifiedMRHead-dcm-one-series.zip",
+    "url": "https://github.com/Slicer/SlicerTestingData/releases/download/SHA256/899f3f8617ca53bad7dca0b2908478319e708b48ff41dfa64b6bac1d76529928",
+    "size": 6670002,
+    "sha256": "899f3f8617ca53bad7dca0b2908478319e708b48ff41dfa64b6bac1d76529928"
+  },
+  {
+    "path": "slides/retina.jpg",
+    "url": "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/retina.jpg",
+    "size": 269564,
+    "sha256": "38a07f36f27f095e818aea7b96d34202c05176d30253c66733f2e00379e9e0e6"
+  },
+  {
+    "path": "slides/ihc.png",
+    "url": "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/ihc.png",
+    "size": 477916,
+    "sha256": "f8dd1aa387ddd1f49d8ad13b50921b237df8e9b262606d258770687b0ef93cef"
+  },
+  {
+    "path": "slides/cell.png",
+    "url": "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/cell.png",
+    "size": 74183,
+    "sha256": "8d23a7fb81f7cc877cd09f330357fc7f595651306e84e17252f6e0a1b3f61515"
+  },
+  {
+    "path": "slides/mitosis.tif",
+    "url": "https://gitlab.com/scikit-image/data/-/raw/2cdc5ce89b334d28f06a58c9f0ca21aa6992a5ba/AS_09125_050116030001_D03f00d0.tif",
+    "size": 233336,
+    "sha256": "2751ba667c4067c5d30817cff004aa06f6f6287f1cdbb5b8c9c6a500308cb456"
+  },
+  {
+    "path": "slides/brain.tiff",
+    "url": "https://gitlab.com/scikit-image/data/-/raw/2cdc5ce89b334d28f06a58c9f0ca21aa6992a5ba/brain.tiff",
+    "size": 1312202,
+    "sha256": "bcdbaf424fbad7b1fb0f855f608c68e5a838f35affc323ff04ea17f678eef5c6"
+  },
+  {
+    "path": "slides/multipage.tif",
+    "url": "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/multipage.tif",
+    "size": 940,
+    "sha256": "4da0ad0d3df4807a9847247d1b5e565b50d46481f643afb5c37c14802c78130f"
+  },
+  {
+    "path": "slides/multipage_rgb.tif",
+    "url": "https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/multipage_rgb.tif",
+    "size": 5278,
+    "sha256": "1d23b844fd38dce0e2d06f30432817cdb85e52070d8f5460a2ba58aebf34a0de"
+  }
+]

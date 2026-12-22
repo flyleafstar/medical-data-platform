@@ -1,0 +1,62 @@
+LOINC_NUM,LONG_COMMON_NAME,STATUS,COMPONENT,PROPERTY,TIME_ASPCT,SYSTEM,SCALE_TYP,METHOD_TYP,EXAMPLE_UCUM_UNITS
+706-2,Basophils/Leukocytes in Blood by Automated count,ACTIVE,Basophils/Leukocytes,NFr,Pt,Bld,Qn,Automated count,%
+713-8,Eosinophils/Leukocytes in Blood by Automated count,ACTIVE,Eosinophils/Leukocytes,NFr,Pt,Bld,Qn,Automated count,%
+718-7,Hemoglobin [Mass/volume] in Blood,ACTIVE,Hemoglobin,MCnc,Pt,Bld,Qn,,g/dL
+736-9,Lymphocytes/Leukocytes in Blood by Automated count,ACTIVE,Lymphocytes/Leukocytes,NFr,Pt,Bld,Qn,Automated count,%
+770-8,Neutrophils/Leukocytes in Blood by Automated count,ACTIVE,Neutrophils/Leukocytes,NFr,Pt,Bld,Qn,Automated count,%
+777-3,Platelets [#/volume] in Blood by Automated count,ACTIVE,Platelets,NCnc,Pt,Bld,Qn,Automated count,10*3/uL
+785-6,MCH [Entitic mass] by Automated count,ACTIVE,Hemoglobin,EntMass,Pt,RBC,Qn,Automated count,pg
+786-4,MCHC [Entitic Mass/volume] in Red Blood Cells by Automated count,ACTIVE,Hemoglobin,EntMCnc,Pt,RBC,Qn,Automated count,g/dL
+787-2,MCV [Entitic mean volume] in Red Blood Cells by Automated count,ACTIVE,Observation,EntMeanVol,Pt,RBC,Qn,Automated count,fL
+788-0,Erythrocyte [DistWidth] in Blood by Automated count,ACTIVE,Erythrocyte,DistWidth,Pt,Bld,Qn,Automated count,%
+789-8,Erythrocytes [#/volume] in Blood by Automated count,ACTIVE,Erythrocytes,NCnc,Pt,Bld,Qn,Automated count,10*6/uL
+1742-6,Alanine aminotransferase [Enzymatic activity/volume] in Serum or Plasma,ACTIVE,Alanine aminotransferase,CCnc,Pt,Ser/Plas,Qn,,U/L
+1751-7,Albumin [Mass/volume] in Serum or Plasma,ACTIVE,Albumin,MCnc,Pt,Ser/Plas,Qn,,g/dL
+1863-0,Anion gap in Serum or Plasma by Calculated.4Ions,ACTIVE,Anion gap,SCnc,Pt,Ser/Plas,Qn,Calculated.4Ions,mmol/L
+1920-8,Aspartate aminotransferase [Enzymatic activity/volume] in Serum or Plasma,ACTIVE,Aspartate aminotransferase,CCnc,Pt,Ser/Plas,Qn,,U/L
+1963-8,Bicarbonate [Moles/volume] in Serum or Plasma,ACTIVE,Bicarbonate,SCnc,Pt,Ser/Plas,Qn,,mmol/L
+1975-2,Bilirubin.total [Mass/volume] in Serum or Plasma,ACTIVE,Bilirubin,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+1994-3,Calcium.ionized [Moles/volume] in Blood,ACTIVE,Calcium.ionized,SCnc,Pt,Bld,Qn,,mmol/L
+2075-0,Chloride [Moles/volume] in Serum or Plasma,ACTIVE,Chloride,SCnc,Pt,Ser/Plas,Qn,,mmol/L
+2160-0,Creatinine [Mass/volume] in Serum or Plasma,ACTIVE,Creatinine,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+2345-7,Glucose [Mass/volume] in Serum or Plasma,ACTIVE,Glucose,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+2532-0,Lactate dehydrogenase [Enzymatic activity/volume] in Serum or Plasma,DISCOURAGED,Lactate dehydrogenase,CCnc,Pt,Ser/Plas,Qn,,U/L
+2777-1,Phosphate [Mass/volume] in Serum or Plasma,ACTIVE,Phosphate,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+2823-3,Potassium [Moles/volume] in Serum or Plasma,ACTIVE,Potassium,SCnc,Pt,Ser/Plas,Qn,,mmol/L
+2951-2,Sodium [Moles/volume] in Serum or Plasma,ACTIVE,Sodium,SCnc,Pt,Ser/Plas,Qn,,mmol/L
+3094-0,Urea nitrogen [Mass/volume] in Serum or Plasma,ACTIVE,Urea nitrogen,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+4544-3,Hematocrit [Volume Fraction] of Blood by Automated count,ACTIVE,Erythrocyte/Blood,VFr,Pt,Bld,Qn,Automated count,%
+5902-2,Prothrombin time (PT),ACTIVE,Coagulation,Time,Pt,PPP,Qn,Coag.tissue factor induced,s
+5905-5,Monocytes/Leukocytes in Blood by Automated count,ACTIVE,Monocytes/Leukocytes,NFr,Pt,Bld,Qn,Automated count,%
+6298-4,Potassium [Moles/volume] in Blood,ACTIVE,Potassium,SCnc,Pt,Bld,Qn,,mmol/L
+6301-6,INR in Platelet poor plasma by Coagulation assay,ACTIVE,Coagulation,RelTime,Pt,PPP,Qn,Coag.tissue factor induced.INR,{INR}
+6690-2,Leukocytes [#/volume] in Blood by Automated count,ACTIVE,Leukocytes,NCnc,Pt,Bld,Qn,Automated count,10*3/uL
+6768-6,Alkaline phosphatase [Enzymatic activity/volume] in Serum or Plasma,ACTIVE,Alkaline phosphatase,CCnc,Pt,Ser/Plas,Qn,,U/L
+10466-1,Anion gap in Serum or Plasma by Calculated.3Ions,ACTIVE,Anion gap,SCnc,Pt,Ser/Plas,Qn,Calculated.3Ions,mmol/L
+11555-0,Base excess in Blood by calculation,ACTIVE,Base excess,SCnc,Pt,Bld,Qn,Calculated,mmol/L
+11556-8,Oxygen [Partial pressure] in Blood,ACTIVE,Oxygen,PPres,Pt,Bld,Qn,,mm[Hg]
+11557-6,Carbon dioxide [Partial pressure] in Blood,ACTIVE,Carbon dioxide,PPres,Pt,Bld,Qn,,mm[Hg]
+11558-4,pH of Blood,ACTIVE,pH,LsCnc,Pt,Bld,SemiQn,,[pH]
+14979-9,aPTT in Platelet poor plasma by Coagulation assay,ACTIVE,Coagulation,Time,Pt,PPP,Qn,Coag.surface induced,s
+17861-6,Calcium [Mass/volume] in Serum or Plasma,ACTIVE,Calcium,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+19123-9,Magnesium [Mass/volume] in Serum or Plasma,ACTIVE,Magnesium,MCnc,Pt,Ser/Plas,Qn,,mg/dL
+21000-5,Deprecated Erythrocyte distribution width [Entitic volume] by Automated count,DEPRECATED,Erythrocyte distribution width,EntVol,Pt,RBC,Qn,Automated count,fL
+26450-7,Eosinophils/Leukocytes in Blood,ACTIVE,Eosinophils/Leukocytes,NFr,Pt,Bld,Qn,,%
+26453-1,Erythrocytes [#/volume] in Blood,ACTIVE,Erythrocytes,NCnc,Pt,Bld,Qn,,10*6/uL
+26464-8,Leukocytes [#/volume] in Blood,ACTIVE,Leukocytes,NCnc,Pt,Bld,Qn,,10*3/uL
+26478-8,Lymphocytes/Leukocytes in Blood,ACTIVE,Lymphocytes/Leukocytes,NFr,Pt,Bld,Qn,,%
+26485-3,Monocytes/Leukocytes in Blood,ACTIVE,Monocytes/Leukocytes,NFr,Pt,Bld,Qn,,%
+26511-6,Neutrophils/Leukocytes in Blood,ACTIVE,Neutrophils/Leukocytes,NFr,Pt,Bld,Qn,,%
+26515-7,Platelets [#/volume] in Blood,ACTIVE,Platelets,NCnc,Pt,Bld,Qn,,10*3/uL
+28539-5,MCH [Entitic mass],ACTIVE,Hemoglobin,EntMass,Pt,RBC,Qn,,pg
+28540-3,MCHC [Entitic Mass/volume] in Red Blood Cells,ACTIVE,Hemoglobin,EntMCnc,Pt,RBC,Qn,,g/dL
+30180-4,Basophils/Leukocytes in Blood,ACTIVE,Basophils/Leukocytes,NFr,Pt,Bld,Qn,,%
+30385-9,Erythrocyte [DistWidth] in Blood,ACTIVE,Erythrocyte,DistWidth,Pt,Bld,Qn,,%
+30428-7,MCV [Entitic mean volume] in Red Blood Cells,ACTIVE,Observation,EntMeanVol,Pt,RBC,Qn,,fL
+32693-4,Lactate [Moles/volume] in Blood,ACTIVE,Lactate,SCnc,Pt,Bld,Qn,,mmol/L
+33037-3,Anion gap in Serum or Plasma by calculation,ACTIVE,Anion gap,SCnc,Pt,Ser/Plas,Qn,Calculated,mmol/L
+34728-6,"Carbon dioxide, total [Moles/volume] in Blood by calculation",ACTIVE,Carbon dioxide,SCnc,Pt,Bld,Qn,Calculated,mmol/L
+66746-9,Specimen type,ACTIVE,Observation,Type,Pt,Specimen,Nom,,
+77147-7,"Glomerular filtration rate [Volume Rate/Area] in Serum, Plasma or Blood by Creatinine-based formula (MDRD)/1.73 sq M",ACTIVE,Glomerular filtration rate,ArVRat,Pt,Ser/Plas/Bld,Qn,Creatinine-based formula (MDRD)/1.73 sq M,mL/min/{1.73_m2}
+115741-1,Erythrocytes [DistWidth] in Red Blood Cells by Coefficient of variation,ACTIVE,Erythrocytes,DistWidth,Pt,RBC,Qn,Coefficient of variation,%
+115742-9,Erythrocytes [DistWidth] in Red Blood Cells by Standard deviation,ACTIVE,Erythrocytes,DistWidth,Pt,RBC,Qn,Standard deviation,fL

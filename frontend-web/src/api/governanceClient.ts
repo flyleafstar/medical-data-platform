@@ -1,13 +1,7 @@
-import {
-  appendDemoAudit,
-  computeDemoSm3Hex,
-  demoStore,
-  formatNow,
-} from "../mock/demoData";
+import type { RecordSummary } from "../types/records";
+import { getSessionToken } from "../pilot/api";
+import type { Board } from "../projects/model";
 import type {
-  AnnotationEntitySpan,
-  AnnotationRelationItem,
-  AnnotationWorkspaceData,
   ArchiveCommitRequest,
   ArchiveLedgerRecord,
   ArchiveRevokeRequest,
@@ -18,26 +12,19 @@ import type {
   DicomDeidRecord,
   EmpiMasterRecord,
   FusionWindowPolicy,
-  ImagePresegmentationResult,
-  ImageRoiBBox,
   ImportBatchRecord,
-  IngestionChannel,
   MappingTemplate,
   MultimodalEpisode,
   OrphanModalityRecord,
   PacsSeriesViewerMetadata,
-  PlatformTaskRecord,
-  PreannotationEngineRecord,
   QcIssueRecord,
   QcRule,
   ResearchDatasetDetail,
   ResearchDatasetRecord,
-  RuntimeConnectionMode,
   SaveMappingTemplateRequest,
   SaveQcRuleRequest,
   Sm3AuditRecord,
   UploadIngestionMetadata,
-  VaultApprovalActionRequest,
   VaultApprovalRecord,
   WorkspaceTenant,
 } from "../types/cdm";
@@ -69,187 +56,353 @@ export interface HeaderPreviewResult {
   recommendedTemplate: Record<string, string>;
 }
 
-type ModeListener = (mode: RuntimeConnectionMode) => void;
-
-interface LocalExtraStore {
-  orphanRecords: OrphanModalityRecord[];
-  datasets: ResearchDatasetRecord[];
-  annotationSummary: AnnotationWorkspaceData["summary"];
-}
-
-const extraStore: LocalExtraStore = {
-  orphanRecords: [],
-  datasets: [],
-  annotationSummary: {
-    totalTasks: 0,
-    approvedCount: 0,
-    arbitratingCount: 0,
-    avgIaaF1: 100,
-    totalImageRois: 0,
-  },
+export type ResearchRelease = {
+  version: number;
+  status: "DRAFT" | "PUBLISHED" | "REVOKED";
+  canPublish: boolean;
+  canRevoke: boolean;
+  isSample: boolean;
+  validRows: number;
+  blockedRows: number;
+  openBlockers: number;
+  reviewerName?: string;
+  comment?: string;
 };
 
+export type ResearchExport = {
+  id: string;
+  datasetId: string;
+  datasetName: string;
+  versionTag: string;
+  version: number;
+  format: "zip" | "csv" | "jsonl";
+  purpose: string;
+  requestedBy: string;
+  requestedByName: string;
+  status: "PENDING_FIRST" | "PENDING_SECOND" | "APPROVED" | "REJECTED" | "REVOKED" | "EXPIRED";
+  firstReviewer?: string;
+  secondReviewer?: string;
+  reviewComments: string[];
+  legacyFormat?: boolean;
+  createdAt: string;
+  expiresAt: string;
+  maxDownloads: number;
+  downloadCount: number;
+  canReview: boolean;
+  canDownload: boolean;
+  canRevoke: boolean;
+  fileHash?: string;
+};
+
+function emptyCache() {
+  return {
+    tenants: [] as WorkspaceTenant[],
+    connections: [] as DatasourceConnection[],
+    importBatches: [] as ImportBatchRecord[],
+    mappingTemplates: [] as MappingTemplate[],
+    targetFields: {} as Record<string,Record<string,string>>,
+    episodes: [] as MultimodalEpisode[],
+    orphanRecords: [] as OrphanModalityRecord[],
+    fusionPolicies: [] as FusionWindowPolicy[],
+    qcRules: [] as QcRule[],
+    qcIssues: [] as QcIssueRecord[],
+    conceptMappings: [] as ConceptMappingRecord[],
+    empiRecords: [] as EmpiMasterRecord[],
+    dicomDeidRecords: [] as DicomDeidRecord[],
+    vaultApprovals: [] as VaultApprovalRecord[],
+    archiveLedger: [] as ArchiveLedgerRecord[],
+    datasets: [] as ResearchDatasetRecord[],
+    auditChain: [] as Sm3AuditRecord[],
+  };
+}
+
 export class GovernanceApiClient {
-  private runtimeMode: RuntimeConnectionMode = "OFFLINE_DEMO";
-  private readonly modeListeners = new Set<ModeListener>();
+  private readonly baseUrl = "/api/research/v1";
+  private cache = emptyCache();
+  private tenantId = "";
+  private qualityOnly = false;
+  private lifetime = new AbortController();
+  private revision = 0;
 
-  constructor(
-    private readonly baseUrl = "/api/v1",
-    private tenantId = "HOSP_FIRST_AFFILIATED"
-  ) {}
-
-  getBaseUrl(): string {
-    return this.baseUrl;
-  }
-
-  getTenantId(): string {
+  getTenantId() {
     return this.tenantId;
   }
 
-  setTenantId(tenantId: string): void {
+  reset(tenantId = "", qualityOnly = false) {
+    this.qualityOnly = qualityOnly;
+    this.lifetime.abort();
+    this.lifetime = new AbortController();
+    this.revision++;
     this.tenantId = tenantId;
+    this.cache = emptyCache();
   }
 
-  getRuntimeMode(): RuntimeConnectionMode {
-    return this.runtimeMode;
-  }
-
-  setRuntimeMode(mode: RuntimeConnectionMode): void {
-    if (this.runtimeMode !== mode) {
-      this.runtimeMode = mode;
-      this.modeListeners.forEach((fn) => fn(mode));
-    }
-  }
-
-  subscribeMode(listener: ModeListener): () => void {
-    this.modeListeners.add(listener);
-    return () => {
-      this.modeListeners.delete(listener);
-    };
-  }
-
-  private headers(includeJsonContentType = true): HeadersInit {
-    const h: Record<string, string> = {
+  private headers(json = true): HeadersInit {
+    const headers: Record<string, string> = {
       "X-LingShu-Tenant": this.tenantId,
+      "X-CSRF-Token": getSessionToken(),
     };
-    if (includeJsonContentType) {
-      h["Content-Type"] = "application/json";
-    }
-    return h;
+    if (json) headers["Content-Type"] = "application/json";
+    return headers;
   }
 
-  private okEnvelope<T>(data: T, message = "OK (离线演示模式)"): ApiEnvelope<T> {
-    return {
-      code: 200,
-      message,
-      data,
-      sm3TraceId: computeDemoSm3Hex(`${Date.now()}|${Math.random()}`).slice(0, 24),
-    };
+  private async fetchResponse(path: string, init: RequestInit): Promise<Response> {
+    const signal = this.lifetime.signal;
+    let response: Response;
+    try {
+      response = await fetch(this.baseUrl + path, {
+        ...init, credentials: "same-origin", cache: "no-store", signal,
+      });
+      signal.throwIfAborted();
+    } catch (err) {
+      if (signal.aborted) throw err;
+      throw new Error("无法连接科研库。请检查服务并刷新，确认结果后再重试。");
+    }
+    if (!response.ok) {
+      if (response.status === 401) window.dispatchEvent(new Event("pilot-session-expired"));
+      const body = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      const lostSource = response.status === 409 && /来源批次|关联的单院批次/.test(body?.message || "");
+      const lostPublication = response.status === 403 && init.method !== "DELETE" &&
+        (path === "/cdr/multimodal-search" || path.startsWith("/records") || path.startsWith("/oncology/") || (path.startsWith("/datasets") && init.method === "GET"));
+      if (lostSource || lostPublication) {
+        this.reset();
+        window.dispatchEvent(new CustomEvent("research-access-lost", { detail: body?.message }));
+      }
+      throw new Error(body?.message || `请求未完成（${response.status}），请刷新后重试。`);
+    }
+    return response;
   }
 
   private async requestOnlineOnly<T>(path: string, init: RequestInit): Promise<ApiEnvelope<T>> {
-    const res = await fetch(`${this.baseUrl}${path}`, init);
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!contentType.includes("application/json")) {
-      throw new Error(`服务端返回非 JSON 响应 (HTTP ${res.status})`);
+    const signal = this.lifetime.signal;
+    const response = await this.fetchResponse(path, init);
+    const body = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (body?.code !== 200 || body.data == null) {
+      throw new Error(body?.message || "科研库未确认结果，请刷新后检查。");
     }
-    const parsed = (await res.json()) as ApiEnvelope<T>;
-    if (!res.ok || (typeof parsed.code === "number" && parsed.code >= 400)) {
-      throw new Error(parsed.message || `请求失败 (HTTP ${res.status})`);
-    }
-    return parsed;
+    return body;
   }
 
-  private async requestWithFallback<T>(
-    path: string,
-    init: RequestInit,
-    fallback: () => T
-  ): Promise<ApiEnvelope<T>> {
-    if (this.runtimeMode === "ONLINE") {
-      try {
-        return await this.requestOnlineOnly<T>(path, init);
-      } catch (err) {
-        // 业务校验错误直接抛给前端提示；网络断连才降级离线
-        if (err instanceof Error && !err.message.includes("Failed to fetch") && !err.message.includes("非 JSON")) {
-          throw err;
-        }
-        this.setRuntimeMode("OFFLINE_DEMO");
-      }
+  private applyBootstrap(data: Record<string,unknown>) {
+    if (data.tenantId !== this.tenantId || !Array.isArray(data.workspaces)
+      || !data.workspaces.some(w => w.tenantId === this.tenantId)) {
+      throw new Error("无法确认当前科研库，请重新选择。");
     }
-    return this.okEnvelope(fallback());
+    this.cache = emptyCache();
+    this.hydrateFromBootstrap(data);
+  }
+
+  // The four project views only need the directory, release and counts. Do not
+  // transfer every clinical event and laboratory result to load a to-do list.
+  async projectOverview() {
+    const revision = ++this.revision;
+    const data = await this.projects<Board & {tenantId:string; workspaces:WorkspaceTenant[];
+      releaseDetails:ResearchRelease}>();
+    if (revision !== this.revision) return;
+    this.applyBootstrap({tenantId:data.tenantId, workspaces:data.workspaces});
+    return data;
+  }
+
+  async catalog() {
+    const revision = ++this.revision;
+    const { data } = await this.requestOnlineOnly<{ releaseDetails: ResearchRelease; episodes?: RecordSummary[] }>(
+      "/catalog", { method: "GET", headers: this.headers(false) });
+    if (revision !== this.revision) return;
+    this.applyBootstrap({ ...data, episodes: [] });
+    return data;
+  }
+
+  async data<T>(path: "records" | "records/episode" | "standards/catalog" | "standards/preview" |
+    "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" |
+    "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
+    "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview", body?: object) {
+    return (await this.requestOnlineOnly<T>("/" + path, {
+      method: body ? "POST" : "GET", headers: this.headers(!!body), body: body && JSON.stringify(body),
+    })).data;
+  }
+
+  async bootstrapFromBackend(notify = true) {
+    const revision = ++this.revision;
+    const { data } = await this.requestOnlineOnly<Record<string, unknown>>(this.qualityOnly ? "/qc/catalog" : "/bootstrap", {
+      method: "GET", headers: this.headers(false),
+    });
+    if (revision !== this.revision) return;
+    this.applyBootstrap(data);
+    if (notify) window.dispatchEvent(new Event("research-refreshed"));
+  }
+
+  async projects<T>(action = "", body?: object, targetId?: string): Promise<T> {
+    const headers = new Headers(this.headers(Boolean(body)));
+    if (targetId) headers.set("X-Project-Target", targetId);
+    return (await this.requestOnlineOnly<T>("/projects" + (action ? "/" + action : ""), {
+      method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined,
+    })).data;
+  }
+
+  async batches<T>(action = "", body?: object): Promise<T> {
+    return (await this.requestOnlineOnly<T>("/batches" + (action ? "/" + action : ""), {
+      method: body ? "POST" : "GET", headers: this.headers(Boolean(body)), body: body ? JSON.stringify(body) : undefined,
+    })).data;
+  }
+
+  async oncology<T>(path: string, body?: object, method = body ? "POST" : "GET"): Promise<T> {
+    return (await this.requestOnlineOnly<T>("/oncology/" + path, {
+      method, headers: this.headers(Boolean(body)), body: body ? JSON.stringify(body) : undefined,
+    })).data;
+  }
+
+  async oncologyFrame(series: string, frame: number): Promise<Blob> {
+    const r = await this.fetchResponse(`/oncology/frames/${encodeURIComponent(series)}/${frame}`, {
+      method: "GET", headers: this.headers(false),
+    });
+    if (r.headers.get("Content-Type") !== "image/png") throw new Error("预览格式异常");
+    return r.blob();
+  }
+
+  async release() {
+    return (await this.requestOnlineOnly<ResearchRelease>("/release", {
+      method: "GET", headers: this.headers(false),
+    })).data;
+  }
+
+  async updateRelease(action: "publish" | "revoke", version: number, comment: string) {
+    return (await this.requestOnlineOnly<ResearchRelease>(`/release/${action}`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({ version, comment }),
+    })).data;
+  }
+
+  async exportRequests() {
+    return (await this.requestOnlineOnly<ResearchExport[]>("/exports", {
+      method: "GET", headers: this.headers(false),
+    })).data;
+  }
+
+  async applyForExport(payload: Pick<ResearchExport, "datasetId" | "format" | "purpose" | "maxDownloads"> & { expiresInHours: number }) {
+    await this.requestOnlineOnly<ResearchExport>("/exports", {
+      method: "POST", headers: this.headers(), body: JSON.stringify(payload),
+    });
+  }
+
+  async reviewExport(id: string, decision: "APPROVE" | "REJECT" | "REVOKE", comment: string) {
+    const action = decision === "REVOKE" ? "revoke" : "review";
+    const payload = decision === "REVOKE" ? { reason: comment } : { decision, comment };
+    await this.requestOnlineOnly<ResearchExport>(`/exports/${encodeURIComponent(id)}/${action}`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify(payload),
+    });
+  }
+
+  async download(request: ResearchExport) {
+    const signal = this.lifetime.signal;
+    const response = await this.fetchResponse(`/exports/${encodeURIComponent(request.id)}/download`, {
+      method: "POST", headers: this.headers(), body: "{}",
+    });
+    const type = response.headers.get("Content-Type")?.split(";")[0].toLowerCase();
+    const allowed = {
+      zip: ["application/zip"],
+      csv: ["text/csv"],
+      jsonl: ["application/x-ndjson", "application/jsonl", "application/jsonlines"],
+    };
+    if (!type || !allowed[request.format].includes(type)) {
+      throw new Error("下载内容格式异常，请刷新核对下载次数。");
+    }
+    const blob = await response.blob();
+    signal.throwIfAborted();
+    if (!blob.size) throw new Error("下载文件为空，请刷新核对下载次数。");
+    saveBlob(blob, `科研数据_${request.id}.${request.format}`);
+  }
+
+  async samplePackage() {
+    const res = await this.fetchResponse("/ingestion/sample-zip", {
+      method: "GET", headers: this.headers(false),
+    });
+    if (!res.headers.get("Content-Type")?.includes("application/zip")) {
+      throw new Error("示例包格式有误，请刷新重试。");
+    }
+    const blob = await res.blob();
+    if (!blob.size) throw new Error("示例包为空，请刷新重试。");
+    return new File([blob], "doctor_multimodal_sample.zip", { type: "application/zip" });
   }
 
   private hydrateFromBootstrap(payload: Record<string, unknown>): void {
     if (Array.isArray(payload.workspaces)) {
-      demoStore.tenants = (payload.workspaces as Array<Record<string, unknown>>).map((w) => ({
+      this.cache.tenants = (payload.workspaces as Array<Record<string, unknown>>).map((w) => ({
         tenantId: String(w.tenantId ?? ""),
-        tenantCode: String(w.tenantCode ?? "DR-DB"),
+        tenantCode: String(w.tenantCode ?? ""),
+        sourceUnavailable: w.sourceUnavailable === true,
+        isSample: w.isSample === true,
+        oncologyStudy: w.oncologyStudy === "msk" || w.oncologyStudy === "ispy" ? w.oncologyStudy : undefined,
         hospitalName: String(w.hospitalName ?? ""),
-        orgCode: String(w.tenantCode ?? "LOCAL-RES"),
+        orgCode: String(w.orgCode ?? ""),
         deployMode: (w.deployMode as WorkspaceTenant["deployMode"]) ?? "LOCAL_RESEARCH_DB",
-        sm4KeyAlias: `sm4-local-${String(w.tenantCode ?? "key").toLowerCase()}`,
-        licenseFingerprint: "LOCAL-SQLITE-RESEARCH-DB",
-        expireAt: "长期有效",
+        sm4KeyAlias: "",
+        licenseFingerprint: "",
+        expireAt: "",
         status: "ACTIVE",
-        ownerName: String(w.ownerName ?? "临床科研医师"),
+        ownerName: String(w.ownerName ?? ""),
         description: String(w.description ?? ""),
         caseCount: Number(w.caseCount ?? 0),
         datasetCount: Number(w.datasetCount ?? 0),
+        projectCount: Number(w.projectCount ?? 0),
+        myTaskCount: Number(w.myTaskCount ?? 0),
+        reviewCount: Number(w.reviewCount ?? 0),
+        downloadCount: Number(w.downloadCount ?? 0),
+        releaseStatus: String(w.releaseStatus ?? ""),
+        releaseVersion: Number(w.releaseVersion ?? 0),
       }));
     }
     if (Array.isArray(payload.connections)) {
-      demoStore.connections = payload.connections as DatasourceConnection[];
+      this.cache.connections = payload.connections as DatasourceConnection[];
     }
     if (Array.isArray(payload.importBatches)) {
-      demoStore.importBatches = payload.importBatches as ImportBatchRecord[];
+      this.cache.importBatches = payload.importBatches as ImportBatchRecord[];
     }
+    if (payload.targetFields) this.cache.targetFields = payload.targetFields as typeof this.cache.targetFields;
     if (Array.isArray(payload.mappingTemplates)) {
-      demoStore.mappingTemplates = payload.mappingTemplates as MappingTemplate[];
+      this.cache.mappingTemplates = payload.mappingTemplates as MappingTemplate[];
     }
     if (Array.isArray(payload.episodes)) {
-      demoStore.episodes = payload.episodes as MultimodalEpisode[];
+      this.cache.episodes = payload.episodes as MultimodalEpisode[];
     }
     if (Array.isArray(payload.orphanRecords)) {
-      extraStore.orphanRecords = payload.orphanRecords as OrphanModalityRecord[];
+      this.cache.orphanRecords = payload.orphanRecords as OrphanModalityRecord[];
     }
     if (Array.isArray(payload.fusionPolicies)) {
-      demoStore.fusionPolicies = payload.fusionPolicies as FusionWindowPolicy[];
+      this.cache.fusionPolicies = payload.fusionPolicies as FusionWindowPolicy[];
     }
     if (Array.isArray(payload.qcRules)) {
-      demoStore.qcRules = payload.qcRules as QcRule[];
+      this.cache.qcRules = payload.qcRules as QcRule[];
     }
     if (Array.isArray(payload.qcIssues)) {
-      demoStore.qcIssues = payload.qcIssues as QcIssueRecord[];
+      this.cache.qcIssues = payload.qcIssues as QcIssueRecord[];
     }
     if (Array.isArray(payload.conceptMappings)) {
-      demoStore.conceptMappings = payload.conceptMappings as ConceptMappingRecord[];
+      this.cache.conceptMappings = payload.conceptMappings as ConceptMappingRecord[];
     }
     if (Array.isArray(payload.empiRecords)) {
-      demoStore.empiRecords = payload.empiRecords as EmpiMasterRecord[];
+      this.cache.empiRecords = payload.empiRecords as EmpiMasterRecord[];
     }
     if (Array.isArray(payload.dicomDeidRecords)) {
-      demoStore.dicomDeidRecords = payload.dicomDeidRecords as DicomDeidRecord[];
+      this.cache.dicomDeidRecords = payload.dicomDeidRecords as DicomDeidRecord[];
     }
     if (Array.isArray(payload.vaultApprovals)) {
-      demoStore.vaultApprovals = payload.vaultApprovals as VaultApprovalRecord[];
+      this.cache.vaultApprovals = payload.vaultApprovals as VaultApprovalRecord[];
     }
     if (Array.isArray(payload.archiveRecords)) {
-      demoStore.archiveLedger = payload.archiveRecords as ArchiveLedgerRecord[];
+      this.cache.archiveLedger = payload.archiveRecords as ArchiveLedgerRecord[];
     }
     if (Array.isArray(payload.datasets)) {
-      extraStore.datasets = payload.datasets as ResearchDatasetRecord[];
-    }
-    if (payload.annotationSummary && typeof payload.annotationSummary === "object") {
-      extraStore.annotationSummary = payload.annotationSummary as AnnotationWorkspaceData["summary"];
+      this.cache.datasets = payload.datasets as ResearchDatasetRecord[];
     }
     if (Array.isArray(payload.auditLogs)) {
-      demoStore.auditChain = (payload.auditLogs as Array<Record<string, unknown>>).map((a) => ({
+      this.cache.auditChain = (payload.auditLogs as Array<Record<string, unknown>>).map((a) => ({
         auditId: Number(a.auditId ?? 0),
         tenantId: String(a.tenantId ?? this.tenantId),
         moduleCode: String(a.moduleName ?? "SYSTEM"),
         actionName: String(a.actionCode ?? ""),
         targetKey: String(a.targetBizId ?? ""),
-        operatorId: String(a.operatorName ?? "林主治医师"),
+        operatorId: String(a.operatorName ?? "未知账号"),
         changePayload: String(a.diffSummary ?? "{}"),
         prevSm3Hash: String(a.prevSm3Hash ?? ""),
         currSm3Hash: String(a.currSm3Hash ?? ""),
@@ -258,91 +411,19 @@ export class GovernanceApiClient {
     }
   }
 
-  /** 启动或切换科研库时向后端拉取真实 SQLite 持久化状态 */
-  async bootstrapFromBackend(tenantId?: string): Promise<{ online: boolean; message: string }> {
-    if (tenantId) {
-      this.tenantId = tenantId;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3000);
-    try {
-      const res = await fetch(`${this.baseUrl}/bootstrap`, {
-        method: "GET",
-        headers: this.headers(false),
-        signal: controller.signal,
-      });
-      const contentType = res.headers.get("content-type") ?? "";
-      if (res.ok && contentType.includes("application/json")) {
-        const parsed = (await res.json()) as ApiEnvelope<Record<string, unknown>>;
-        if (parsed && parsed.code === 200 && parsed.data) {
-          this.hydrateFromBootstrap(parsed.data);
-          if (typeof parsed.data.tenantId === "string" && parsed.data.tenantId) {
-            this.tenantId = parsed.data.tenantId;
-          }
-          this.setRuntimeMode("ONLINE");
-          return { online: true, message: "已连接本地持久化科研库后端（在线模式）" };
-        }
-      }
-      this.setRuntimeMode("OFFLINE_DEMO");
-      return { online: false, message: "未检测到运行中的后端服务，当前运行于离线演示模式" };
-    } catch {
-      this.setRuntimeMode("OFFLINE_DEMO");
-      return { online: false, message: "未检测到运行中的后端服务，当前运行于离线演示模式" };
-    } finally {
-      window.clearTimeout(timer);
-    }
-  }
-
-  async probeBackendConnectivity(): Promise<{ online: boolean; message: string }> {
-    return this.bootstrapFromBackend(this.tenantId);
-  }
-
-  /* ==================== 0. 医生个人科研数据库管理 ==================== */
-
   async createResearchWorkspace(payload: {
     hospitalName: string;
     ownerName: string;
     description: string;
     withSampleCases: boolean;
   }): Promise<ApiEnvelope<WorkspaceTenant>> {
-    const res = await this.requestWithFallback<WorkspaceTenant>(
-      "/workspaces",
-      {
+    const res = await this.requestOnlineOnly<WorkspaceTenant>("/workspaces", {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify(payload),
-      },
-      () => {
-        const tid = `DOC_DB_${Date.now().toString(36).toUpperCase()}`;
-        const ws: WorkspaceTenant = {
-          tenantId: tid,
-          tenantCode: `DR-${tid.slice(-4)}`,
-          hospitalName: payload.hospitalName,
-          orgCode: tid,
-          deployMode: "LOCAL_RESEARCH_DB",
-          sm4KeyAlias: "sm4-local-research",
-          licenseFingerprint: "OFFLINE-DEMO",
-          expireAt: "长期有效",
-          status: "ACTIVE",
-          ownerName: payload.ownerName,
-          description: payload.description,
-          caseCount: 0,
-          datasetCount: 0,
-        };
-        demoStore.tenants.push(ws);
-        return ws;
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend(res.data.tenantId);
-    }
+      });
+
     return res;
-  }
-
-  /* ==================== 1. 数据接入接口 ==================== */
-
-  getSampleZipUrl(): string {
-    return `${this.baseUrl}/ingestion/sample-zip`;
   }
 
   async previewCsvHeaders(
@@ -350,56 +431,11 @@ export class GovernanceApiClient {
     sampleRows: Array<Record<string, string>>,
     domainHint?: string
   ): Promise<ApiEnvelope<HeaderPreviewResult>> {
-    return this.requestWithFallback(
-      "/ingestion/preview-headers",
-      {
+    return this.requestOnlineOnly<HeaderPreviewResult>("/ingestion/preview-headers", {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify({ headers, sampleRows, domainHint }),
-      },
-      () => ({
-        detectedDomain: domainHint || "HIS",
-        domainConfidence: 0.85,
-        mappings: headers.map((h) => ({
-          sourceColumn: h,
-          sampleValue: String(sampleRows[0]?.[h] ?? ""),
-          targetField: "",
-          autoMatched: false,
-          confidence: 0.5,
-          candidates: [],
-        })),
-        recommendedTemplate: {},
-      })
-    );
-  }
-
-  async triggerChannelSync(
-    connId: string,
-    channel: IngestionChannel
-  ): Promise<ApiEnvelope<{ stagedCount: number }>> {
-    const res = await this.requestWithFallback(
-      "/ingestion/sync",
-      {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ connId, channel }),
-      },
-      () => {
-        const stagedCount = 1;
-        const conn = demoStore.connections.find((c) => c.connId === connId);
-        if (conn) {
-          conn.lastWatermarkVal = formatNow();
-          conn.updatedAt = formatNow();
-          conn.healthStatus = "ONLINE";
-        }
-        appendDemoAudit(this.tenantId, "INGESTION", "CHANNEL_INCREMENTAL_SYNC", connId, "林主治医师", { channel, stagedCount });
-        return { stagedCount };
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
-    return res;
+      });
   }
 
   async uploadIngestionPackage(
@@ -412,264 +448,82 @@ export class GovernanceApiClient {
     });
     formData.append("metadata", JSON.stringify(metadata));
 
-    const res = await this.requestWithFallback(
-      "/ingestion/upload",
-      {
+    const res = await this.requestOnlineOnly<ImportBatchRecord>("/ingestion/upload", {
         method: "POST",
         headers: this.headers(false),
         body: formData,
-      },
-      () => {
-        const now = formatNow();
-        const suffix = String(demoStore.importBatches.length + 1).padStart(3, "0");
-        const batch: ImportBatchRecord = {
-          batchId: `BATCH_${now.slice(0, 10).replace(/-/g, "")}_${suffix}`,
-          packageName: metadata.packageName || (files[0]?.name ?? "未命名数据包.zip"),
-          sourceDept: metadata.sourceDept || "医生个人科研队列",
-          modalitiesIncluded: metadata.modalitiesIncluded.length > 0 ? metadata.modalitiesIncluded : ["HIS", "PACS"],
-          fileCount: Math.max(files.length, metadata.files.length, 1),
-          parsedRecordCnt: Math.max(files.length, metadata.files.length, 1),
-          hasForeignApplyNo: metadata.hasForeignApplyNo,
-          parseStatus: "STAGED",
-          templateName: metadata.templateName || "默认标准字段映射",
-          createdBy: "林主治医师",
-          createdAt: now,
-        };
-        demoStore.importBatches.unshift(batch);
-        return batch;
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
+      });
+    await this.bootstrapFromBackend();
     return res;
+  }
+
+  targetFields(domain: string) {
+    return this.cache.targetFields[domain] ?? {};
   }
 
   async listMappingTemplates(): Promise<ApiEnvelope<MappingTemplate[]>> {
-    return this.requestWithFallback(
-      "/ingestion/mapping-templates",
-      { method: "GET", headers: this.headers(false) },
-      () => structuredClone(demoStore.mappingTemplates)
-    );
+    return this.requestOnlineOnly<MappingTemplate[]>("/ingestion/mapping-templates", { method: "GET", headers: this.headers(false) });
   }
 
   async saveMappingTemplate(req: SaveMappingTemplateRequest): Promise<ApiEnvelope<MappingTemplate>> {
-    const res = await this.requestWithFallback(
-      "/ingestion/mapping-templates",
-      { method: "POST", headers: this.headers(), body: JSON.stringify(req) },
-      () => {
-        const now = formatNow();
-        const saved: MappingTemplate = {
-          templateId: req.templateId || `TPL_${Date.now()}`,
-          templateName: req.templateName,
-          sourceDomain: req.sourceDomain,
-          vendorTag: req.vendorTag,
-          mappings: structuredClone(req.mappings),
-          createdBy: "林主治医师",
-          updatedAt: now,
-        };
-        demoStore.mappingTemplates.unshift(saved);
-        return saved;
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
+    const res = await this.requestOnlineOnly<MappingTemplate>("/ingestion/mapping-templates", { method: "POST", headers: this.headers(), body: JSON.stringify(req) });
+    await this.bootstrapFromBackend();
     return res;
   }
-
-  /* ==================== 2. 隐私保护 / Vault / EMPI ==================== */
 
   async listVaultApprovals(): Promise<ApiEnvelope<VaultApprovalRecord[]>> {
-    return this.requestWithFallback(
-      "/vault/approvals",
-      { method: "GET", headers: this.headers(false) },
-      () => structuredClone(demoStore.vaultApprovals)
-    );
-  }
-
-  async submitVaultApprovalAction(req: VaultApprovalActionRequest): Promise<ApiEnvelope<VaultApprovalRecord>> {
-    const res = await this.requestWithFallback(
-      "/vault/approvals",
-      { method: "POST", headers: this.headers(), body: JSON.stringify(req) },
-      () => {
-        const now = formatNow();
-        if (req.action === "CREATE") {
-          const item: VaultApprovalRecord = {
-            approvalId: `VLT_${Date.now()}`,
-            personId: req.personId || "EMPI_UNKNOWN",
-            purposeType: req.purposeType || "CRITICAL_CALLBACK",
-            reason: req.reason || "临床随访复核",
-            applicantId: req.operatorId || "林主治医师",
-            applicantDept: req.applicantDept || "胸外科",
-            approver1Id: "伦理委员会 · 李主任",
-            approver1Decision: "PENDING",
-            approver2Id: "信息安全科 · 王科长",
-            approver2Decision: "PENDING",
-            status: "PENDING_FIRST",
-            sm3TicketHash: computeDemoSm3Hex(`${now}|${req.personId}`),
-            createdAt: now,
-            expiresAt: now,
-            maskedTargetHint: `${req.personId} (待双审)`,
-          };
-          demoStore.vaultApprovals.unshift(item);
-          return item;
-        }
-        const target = demoStore.vaultApprovals.find((v) => v.approvalId === req.approvalId);
-        if (!target) throw new Error("未找到审批单");
-        if (req.action === "APPROVE_FIRST") {
-          target.approver1Decision = "APPROVED";
-          target.status = "PENDING_SECOND";
-        } else if (req.action === "APPROVE_SECOND") {
-          target.approver2Decision = "APPROVED";
-          target.status = "APPROVED";
-        } else {
-          target.status = "REJECTED";
-        }
-        return structuredClone(target);
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
-    return res;
+    return this.requestOnlineOnly<VaultApprovalRecord[]>("/vault/approvals", { method: "GET", headers: this.headers(false) });
   }
 
   async previewDeidText(rawText: string, offsetDays = -97): Promise<ApiEnvelope<{ deid_text: string; redactions: Array<{ type: string; raw: string; masked: string }>; allowlist_protected: string[] }>> {
-    return this.requestWithFallback(
-      "/deid/preview",
-      { method: "POST", headers: this.headers(), body: JSON.stringify({ rawText, offsetDays }) },
-      () => ({ deid_text: rawText, redactions: [], allowlist_protected: [] })
-    );
+    return this.requestOnlineOnly<{ deid_text: string; redactions: Array<{ type: string; raw: string; masked: string }>; allowlist_protected: string[] }>("/deid/preview", { method: "POST", headers: this.headers(), body: JSON.stringify({ rawText, offsetDays }) });
   }
 
   async reviewEmpiAsync(personId: string, reviewStatus: EmpiMasterRecord["reviewStatus"]): Promise<EmpiMasterRecord[]> {
-    if (this.runtimeMode === "ONLINE") {
-      await this.requestOnlineOnly(`/empi/${encodeURIComponent(personId)}/review`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ reviewStatus }),
-      });
-      await this.bootstrapFromBackend();
-      return this.getEmpiSnapshot();
-    }
-    return this.updateEmpiReviewStatus(personId, reviewStatus);
+    await this.requestOnlineOnly(`/empi/${encodeURIComponent(personId)}/review`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ reviewStatus }),
+    });
+    await this.bootstrapFromBackend();
+    return this.getEmpiSnapshot();
   }
 
-  /* ==================== 3. 质量校验规则与工单修复 ==================== */
-
-  async listQcRules(): Promise<ApiEnvelope<QcRule[]>> {
-    return this.requestWithFallback(
-      "/qc/rules",
-      { method: "GET", headers: this.headers(false) },
-      () => structuredClone(demoStore.qcRules)
-    );
+  getQcRulesSnapshot(): QcRule[] {
+    return structuredClone(this.cache.qcRules);
   }
 
-  async saveQcRule(req: SaveQcRuleRequest): Promise<ApiEnvelope<QcRule[]>> {
-    const res = await this.requestWithFallback(
-      "/qc/rules",
-      { method: "POST", headers: this.headers(), body: JSON.stringify(req) },
-      () => {
-        const now = formatNow();
-        const existing = demoStore.qcRules.find((r) => r.ruleCode === req.ruleCode);
-        if (existing) {
-          Object.assign(existing, req, { updatedAt: now });
-        } else {
-          demoStore.qcRules.unshift({ ...req, hitCount: 0, updatedAt: now });
-        }
-        return structuredClone(demoStore.qcRules);
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
-    return res;
+  async saveQcRule(req: SaveQcRuleRequest) {
+    await this.requestOnlineOnly("/qc/rules", { method:"POST", headers:this.headers(), body:JSON.stringify(req) });
+    await this.bootstrapFromBackend();
   }
 
   async resolveQcIssueAsync(
     issueId: string,
-    nextStatus: "AUTO_CLEANED" | "MANUAL_FIXED" | "QUARANTINED"
+    nextStatus: QcIssueRecord["status"]
   ): Promise<QcIssueRecord[]> {
-    if (this.runtimeMode === "ONLINE") {
-      await this.requestOnlineOnly(`/qc/issues/${encodeURIComponent(issueId)}/resolve`, {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ status: nextStatus, operator: "林主治医师" }),
-      });
-      await this.bootstrapFromBackend();
-      return this.getQcIssuesSnapshot();
-    }
-    return this.resolveQcIssue(issueId, nextStatus);
+    await this.requestOnlineOnly(`/qc/issues/${encodeURIComponent(issueId)}/resolve`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    await this.bootstrapFromBackend();
+    return this.getQcIssuesSnapshot();
   }
 
-  /* ==================== 4. 术语标准映射 ==================== */
-
-  async upsertConceptAsync(
-    payload: Partial<ConceptMappingRecord>,
-    mapId?: string
-  ): Promise<ConceptMappingRecord[]> {
-    if (this.runtimeMode === "ONLINE") {
-      const path = mapId ? `/governance/concepts/${encodeURIComponent(mapId)}` : "/governance/concepts";
-      await this.requestOnlineOnly(path, {
-        method: mapId ? "PUT" : "POST",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-      });
-      await this.bootstrapFromBackend();
-      return this.getConceptMappingsSnapshot();
-    }
-    if (mapId) {
-      return this.updateConceptMapping(mapId, payload);
-    }
-    return this.addConceptMapping(payload as Omit<ConceptMappingRecord, "mapId" | "updatedAt" | "reviewedBy">);
-  }
-
-  /* ==================== 5. 多模态融合（时间窗策略 + 手动挂接/解绑孤儿记录） ==================== */
-
-  async fusePatientEpisodes(windowPreDays = 14, windowPostDays = 7): Promise<ApiEnvelope<MultimodalEpisode[]>> {
-    const res = await this.requestWithFallback(
-      "/fusion/execute",
-      {
+  async fusePatientEpisodes(): Promise<ApiEnvelope<MultimodalEpisode[]>> {
+    const res = await this.requestOnlineOnly<MultimodalEpisode[]>("/fusion/execute", {
         method: "POST",
         headers: this.headers(),
-        body: JSON.stringify({ windowPreDays, windowPostDays }),
-      },
-      () => structuredClone(demoStore.episodes)
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-      return { ...res, data: this.getEpisodesSnapshot() };
-    }
-    return res;
+        body: JSON.stringify({}),
+      });
+    await this.bootstrapFromBackend();
+    return { ...res, data: this.getEpisodesSnapshot() };
   }
 
   async saveFusionPolicy(policy: Partial<FusionWindowPolicy>): Promise<ApiEnvelope<FusionWindowPolicy[]>> {
-    const res = await this.requestWithFallback(
-      "/fusion/policies",
-      { method: "POST", headers: this.headers(), body: JSON.stringify(policy) },
-      () => {
-        const idx = demoStore.fusionPolicies.findIndex((p) => p.policyId === policy.policyId);
-        const item = {
-          policyId: policy.policyId || `POL_${Date.now()}`,
-          episodeType: policy.episodeType || "自定义融合策略",
-          anchorEventDomain: policy.anchorEventDomain || "ADMISSION",
-          lisWindowPreDays: policy.lisWindowPreDays ?? 14,
-          lisWindowPostDays: policy.lisWindowPostDays ?? 7,
-          pacsWindowPreDays: policy.pacsWindowPreDays ?? 30,
-          pacsWindowPostDays: policy.pacsWindowPostDays ?? 7,
-          pathologyPostDays: policy.pathologyPostDays ?? 30,
-          priorityExactKey: policy.priorityExactKey ?? true,
-          deptMatchHint: policy.deptMatchHint ?? "",
-        } as FusionWindowPolicy;
-        if (idx >= 0) demoStore.fusionPolicies[idx] = item;
-        else demoStore.fusionPolicies.unshift(item);
-        return structuredClone(demoStore.fusionPolicies);
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
+    const res = await this.requestOnlineOnly<FusionWindowPolicy[]>("/fusion/policies", { method: "POST", headers: this.headers(), body: JSON.stringify(policy) });
+    await this.bootstrapFromBackend();
     return res;
   }
 
@@ -680,121 +534,20 @@ export class GovernanceApiClient {
     action: "LINK" | "UNLINK",
     note = ""
   ): Promise<ApiEnvelope<{ episodes: MultimodalEpisode[]; orphanRecords: OrphanModalityRecord[] }>> {
-    const res = await this.requestWithFallback(
-      "/fusion/links",
-      {
+    const res = await this.requestOnlineOnly<{ episodes: MultimodalEpisode[]; orphanRecords: OrphanModalityRecord[] }>("/fusion/links", {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify({ episodeId, modality, recordId, action, note }),
-      },
-      () => ({
-        episodes: structuredClone(demoStore.episodes),
-        orphanRecords: structuredClone(extraStore.orphanRecords),
-      })
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
-    return res;
-  }
-
-  /* ==================== 6. 临床多模态标注工作台（EMR 双盲 + PACS ROI） ==================== */
-
-  async getAnnotationWorkspace(): Promise<ApiEnvelope<AnnotationWorkspaceData>> {
-    return this.requestWithFallback(
-      "/annotations/workspace",
-      { method: "GET", headers: this.headers(false) },
-      () => ({
-        entitySchema: [
-          { label: "疾病诊断", color: "#cb2634", bg: "#ffece8", stdVocab: "ICD-10-CN-2.0" },
-          { label: "手术操作", color: "#008026", bg: "#e8ffea", stdVocab: "ICD-9-CM-3" },
-          { label: "检验指标", color: "#7c3aed", bg: "#f5f3ff", stdVocab: "LOINC" },
-          { label: "影像病灶特征", color: "#0e7490", bg: "#ecfeff", stdVocab: "RadLex" },
-        ],
-        assertionOptions: [
-          { code: "AFFIRMED", label: "现病阳性" },
-          { code: "NEGATED", label: "否认排除" },
-          { code: "HISTORICAL", label: "既往史" },
-          { code: "FAMILY_HISTORY", label: "家族史" },
-        ],
-        summary: extraStore.annotationSummary,
-        tasks: [],
-      })
-    );
-  }
-
-  async updateAnnotationTask(
-    taskId: string,
-    payload: {
-      role?: "A" | "B" | "FINAL";
-      spans?: AnnotationEntitySpan[];
-      relations?: AnnotationRelationItem[];
-      phenotype?: Record<string, unknown>;
-      stage?: string;
-      arbitrateStrategy?: "ADOPT_A" | "ADOPT_B" | "MERGE_UNION";
-      note?: string;
-    }
-  ): Promise<ApiEnvelope<AnnotationWorkspaceData>> {
-    const res = await this.requestOnlineOnly<AnnotationWorkspaceData>(
-      `/annotations/tasks/${encodeURIComponent(taskId)}`,
-      {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-      }
-    );
+      });
     await this.bootstrapFromBackend();
     return res;
   }
 
-  async rerunAiPrelabel(taskId: string, engineCode = "QWEN3_VLLM"): Promise<ApiEnvelope<AnnotationWorkspaceData>> {
-    const res = await this.requestOnlineOnly<AnnotationWorkspaceData>(
-      `/annotations/tasks/${encodeURIComponent(taskId)}/ai-prelabel`,
-      { method: "POST", headers: this.headers(), body: JSON.stringify({ engineCode }) }
-    );
+  async verifyOcr(payload:{episodeId:string;docId:string;text:string;revision:number;confirmed:boolean}) {
+    await this.requestOnlineOnly("/qc/verify-ocr", {
+      method:"POST",headers:this.headers(),body:JSON.stringify(payload),
+    });
     await this.bootstrapFromBackend();
-    return res;
-  }
-
-  async saveImageRoi(payload: {
-    imageFeatureId?: string;
-    episodeId: string;
-    pacsId: string;
-    sliceIndex: number;
-    geometryType?: "BBOX" | "POLYGON" | "RULER";
-    bbox: ImageRoiBBox;
-    polygon?: number[][];
-    rulerMm?: number | null;
-    huMean?: number | null;
-    findingTypeStd: string;
-    anatomicSiteStd: string;
-    lateralityStd: "LEFT" | "RIGHT" | "BILATERAL" | "UNPAIRED";
-    maxDiameterMm?: number | null;
-    solidRatioPct?: number | null;
-    stenosisPct?: number | null;
-    radsGrade?: string;
-    extractorProvenance?: string;
-    note?: string;
-  }): Promise<ApiEnvelope<{ roiId: string; workspace: AnnotationWorkspaceData }>> {
-    const res = await this.requestOnlineOnly<{ roiId: string; workspace: AnnotationWorkspaceData }>(
-      "/annotations/rois",
-      {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-      }
-    );
-    await this.bootstrapFromBackend();
-    return res;
-  }
-
-  async deleteImageRoi(roiId: string): Promise<ApiEnvelope<AnnotationWorkspaceData>> {
-    const res = await this.requestOnlineOnly<AnnotationWorkspaceData>(
-      `/annotations/rois/${encodeURIComponent(roiId)}`,
-      { method: "DELETE", headers: this.headers(false) }
-    );
-    await this.bootstrapFromBackend();
-    return res;
   }
 
   getSeriesDicomUrl(pacsId: string, sliceIndex: number): string {
@@ -808,198 +561,40 @@ export class GovernanceApiClient {
     );
   }
 
+  getDocumentPageUrl(docId: string, page: number): string {
+    return `${this.baseUrl}/qc/documents/${encodeURIComponent(docId)}/pages/${page}?tenantId=${encodeURIComponent(this.tenantId)}`;
+  }
+
   getPathologySlideImageUrl(slideId: string): string {
     return `${this.baseUrl}/pathology/slides/${encodeURIComponent(slideId)}/image?tenantId=${encodeURIComponent(this.tenantId)}`;
   }
 
-  async runImagePresegmentation(payload: {
-    engineCode: string;
-    modality: "PACS" | "PATHOLOGY";
-    pacsId?: string;
-    slideId?: string;
-    sliceIndex?: number;
-    promptBBox?: ImageRoiBBox;
-    promptPoint?: { x: number; y: number };
-  }): Promise<ApiEnvelope<ImagePresegmentationResult>> {
-    return this.requestOnlineOnly<ImagePresegmentationResult>("/preannotation/segment-image", {
+  async commitArchive(req: ArchiveCommitRequest): Promise<ApiEnvelope<ArchiveLedgerRecord>> {
+    const res = await this.requestOnlineOnly<ArchiveLedgerRecord[]>("/archive/commit", {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ episodeIds: [req.episodeId] }),
     });
-  }
-
-  async savePathologyAnnotation(payload: {
-    pathAnnoId?: string;
-    episodeId: string;
-    slideId: string;
-    geometryType: "POLYGON" | "POINT";
-    coordinates: number[][];
-    cellClass: string;
-    qupathColor: string;
-    positivePct?: number | null;
-    areaUm2?: number | null;
-    provenance?: string;
-    note?: string;
-  }): Promise<ApiEnvelope<{ pathAnnoId: string; workspace: AnnotationWorkspaceData }>> {
-    const res = await this.requestOnlineOnly<{ pathAnnoId: string; workspace: AnnotationWorkspaceData }>(
-      "/annotations/pathology",
-      {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-      }
-    );
     await this.bootstrapFromBackend();
-    return res;
-  }
-
-  async deletePathologyAnnotation(pathAnnoId: string): Promise<ApiEnvelope<AnnotationWorkspaceData>> {
-    const res = await this.requestOnlineOnly<AnnotationWorkspaceData>(
-      `/annotations/pathology/${encodeURIComponent(pathAnnoId)}`,
-      { method: "DELETE", headers: this.headers(false) }
-    );
-    await this.bootstrapFromBackend();
-    return res;
-  }
-
-  async listPreannotationEngines(): Promise<ApiEnvelope<PreannotationEngineRecord[]>> {
-    return this.requestOnlineOnly<PreannotationEngineRecord[]>("/preannotation/engines", {
-      method: "GET",
-      headers: this.headers(false),
-    });
-  }
-
-  async updatePreannotationEngine(
-    engineCode: string,
-    payload: { endpointUrl?: string; modelName?: string; authToken?: string; enabled?: boolean; probeNow?: boolean }
-  ): Promise<ApiEnvelope<PreannotationEngineRecord>> {
-    return this.requestOnlineOnly<PreannotationEngineRecord>(
-      `/preannotation/engines/${encodeURIComponent(engineCode)}`,
-      {
-        method: "PUT",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-      }
-    );
-  }
-
-  async probePreannotationEngine(engineCode: string): Promise<ApiEnvelope<PreannotationEngineRecord>> {
-    return this.requestOnlineOnly<PreannotationEngineRecord>(
-      `/preannotation/engines/${encodeURIComponent(engineCode)}/probe`,
-      { method: "POST", headers: this.headers(), body: JSON.stringify({}) }
-    );
-  }
-
-  getAnnotationInteropExportUrl(params: {
-    taskId: string;
-    format: "label_studio_json" | "label_studio_xml" | "doccano_jsonl" | "coco_json" | "dicom_sr_json" | "qupath_geojson";
-    slideId?: string;
-    pacsId?: string;
-  }): string {
-    const q = new URLSearchParams({
-      taskId: params.taskId,
-      format: params.format,
-      tenantId: this.tenantId,
-    });
-    if (params.slideId) q.set("slideId", params.slideId);
-    if (params.pacsId) q.set("pacsId", params.pacsId);
-    return `${this.baseUrl}/annotations/interop/export?${q.toString()}`;
-  }
-
-  async importOpenAnnotationFormat(payload: {
-    taskId: string;
-    format: "qupath_geojson" | "label_studio_json" | "doccano_jsonl" | "coco_json";
-    content: string;
-    slideId?: string;
-    pacsId?: string;
-  }): Promise<ApiEnvelope<{ importedCount: number; format: string; workspace: AnnotationWorkspaceData }>> {
-    const res = await this.requestOnlineOnly<{ importedCount: number; format: string; workspace: AnnotationWorkspaceData }>(
-      "/annotations/interop/import",
-      {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-      }
-    );
-    await this.bootstrapFromBackend();
-    return res;
-  }
-
-  /* ==================== 7. 黄金归档与撤回 ==================== */
-
-  async commitArchive(req: ArchiveCommitRequest): Promise<ApiEnvelope<ArchiveLedgerRecord>> {
-    if (this.runtimeMode === "ONLINE") {
-      const res = await this.requestOnlineOnly<ArchiveLedgerRecord[]>("/archive/commit", {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ episodeIds: [req.episodeId], operator: req.operatorId || "林主治医师" }),
-      });
-      await this.bootstrapFromBackend();
-      const first = res.data[0];
-      if (!first) {
-        throw new Error("该事件包存在未解决质控阻断或已归档");
-      }
-      return { ...res, data: first };
+    const first = res.data[0];
+    if (!first) {
+      throw new Error("该事件包存在未解决质控阻断或已归档");
     }
-    return this.requestWithFallback(
-      "/archive/commit",
-      { method: "POST", headers: this.headers(), body: JSON.stringify(req) },
-      () => {
-        const ep = demoStore.episodes.find((item) => item.episodeId === req.episodeId);
-        if (!ep) throw new Error(`Episode not found: ${req.episodeId}`);
-        const now = formatNow();
-        const archiveNo = `ARC-${now.slice(0, 7).replace("-", "")}-${String(demoStore.archiveLedger.length + 1).padStart(4, "0")}`;
-        const record: ArchiveLedgerRecord = {
-          archiveNo,
-          episodeId: ep.episodeId,
-          personId: ep.personId,
-          primaryIcd10Name: ep.primaryIcd10Name,
-          modalitiesMask: ep.modalitiesBitmap.join("+"),
-          gateDeidPass: true,
-          gateQcPass: true,
-          gateStdPass: true,
-          gateFusionPass: true,
-          sm3CertHash: computeDemoSm3Hex(`${archiveNo}|${ep.episodeId}`),
-          status: "ARCHIVED",
-          archivedAt: now,
-          archivedBy: req.operatorId || "林主治医师",
-        };
-        ep.archiveNo = archiveNo;
-        demoStore.archiveLedger.unshift(record);
-        return record;
-      }
-    );
+    return { ...res, data: first };
   }
 
   async revokeArchive(archiveNo: string, req: ArchiveRevokeRequest): Promise<ApiEnvelope<ArchiveLedgerRecord>> {
-    const res = await this.requestWithFallback(
-      `/archive/${encodeURIComponent(archiveNo)}/revoke`,
-      { method: "POST", headers: this.headers(), body: JSON.stringify(req) },
-      () => {
-        const ledger = demoStore.archiveLedger.find((item) => item.archiveNo === archiveNo);
-        if (!ledger) throw new Error(`Archive record not found: ${archiveNo}`);
-        ledger.status = "REVOKED";
-        ledger.revokeReason = req.reason;
-        return structuredClone(ledger);
-      }
-    );
-    if (this.runtimeMode === "ONLINE") {
-      await this.bootstrapFromBackend();
-    }
+    const res = await this.requestOnlineOnly<ArchiveLedgerRecord>(`/archive/${encodeURIComponent(archiveNo)}/revoke`, { method: "POST", headers: this.headers(), body: JSON.stringify(req) });
+    await this.bootstrapFromBackend();
     return res;
   }
 
-  /* ==================== 8. 版本化科研数据集保存与真文件导出 ==================== */
-
   async listDatasets(): Promise<ApiEnvelope<ResearchDatasetRecord[]>> {
-    return this.requestWithFallback(
-      "/datasets",
-      { method: "GET", headers: this.headers(false) },
-      () => structuredClone(extraStore.datasets)
-    );
+    return this.requestOnlineOnly<ResearchDatasetRecord[]>("/datasets", { method: "GET", headers: this.headers(false) });
   }
 
   async createDataset(payload: {
+    expectedVersion?: number;
     name: string;
     versionTag: string;
     description: string;
@@ -1007,13 +602,11 @@ export class GovernanceApiClient {
     filterCriteria?: Record<string, unknown>;
     splitConfig?: { trainRatio: number; valRatio: number; seed: number };
   }): Promise<ApiEnvelope<ResearchDatasetRecord>> {
-    const res = await this.requestOnlineOnly<ResearchDatasetRecord>("/datasets", {
+    return this.requestOnlineOnly<ResearchDatasetRecord>("/datasets", {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify(payload),
     });
-    await this.bootstrapFromBackend();
-    return res;
   }
 
   async getDatasetDetail(datasetId: string): Promise<ApiEnvelope<ResearchDatasetDetail>> {
@@ -1024,149 +617,95 @@ export class GovernanceApiClient {
   }
 
   async deleteDataset(datasetId: string): Promise<ApiEnvelope<{ deleted: boolean; datasetId: string }>> {
-    const res = await this.requestOnlineOnly<{ deleted: boolean; datasetId: string }>(
+    return this.requestOnlineOnly<{ deleted: boolean; datasetId: string }>(
       `/datasets/${encodeURIComponent(datasetId)}`,
       { method: "DELETE", headers: this.headers(false) }
     );
-    await this.bootstrapFromBackend();
-    return res;
   }
-
-  getDatasetExportUrl(datasetId: string, format: "jsonl" | "csv" | "zip"): string {
-    return `${this.baseUrl}/datasets/${encodeURIComponent(datasetId)}/export?format=${format}&tenantId=${encodeURIComponent(this.tenantId)}`;
-  }
-
-  /* ==================== 9. 跨模态检索 & 审计 ==================== */
 
   async searchMultimodalCdr(req: CrossModalSearchRequest): Promise<ApiEnvelope<CrossModalSearchResponse>> {
-    return this.requestWithFallback(
-      "/cdr/multimodal-search",
-      { method: "POST", headers: this.headers(), body: JSON.stringify(req) },
-      () => ({
-        total: demoStore.episodes.length,
-        items: structuredClone(demoStore.episodes),
-        latencyMs: 32,
-        rerankModel: "Local Offline Fallback",
-      })
-    );
+    return this.requestOnlineOnly<CrossModalSearchResponse>("/cdr/multimodal-search", { method: "POST", headers: this.headers(), body: JSON.stringify(req) });
   }
 
   async verifyAuditChainOnline(): Promise<ApiEnvelope<{ valid: boolean; checkedCount: number; brokenAuditIds: number[] }>> {
-    return this.requestWithFallback(
-      "/audit/verify",
-      { method: "GET", headers: this.headers(false) },
-      () => ({ valid: true, checkedCount: demoStore.auditChain.length, brokenAuditIds: [] })
-    );
+    return this.requestOnlineOnly<{ valid: boolean; checkedCount: number; brokenAuditIds: number[] }>("/audit/verify", { method: "GET", headers: this.headers(false) });
   }
 
   async updateTenantConfigAsync(
     tenantId: string,
     patch: Partial<Pick<WorkspaceTenant, "hospitalName" | "deployMode" | "sm4KeyAlias" | "description">>
   ): Promise<WorkspaceTenant[]> {
-    if (this.runtimeMode === "ONLINE") {
-      await this.requestOnlineOnly(`/workspaces/${encodeURIComponent(tenantId)}`, {
-        method: "PUT",
-        headers: this.headers(),
-        body: JSON.stringify(patch),
-      });
-      await this.bootstrapFromBackend();
-      return this.getTenantsSnapshot();
-    }
-    return this.updateTenantConfig(tenantId, patch);
-  }
-
-  /* ==================== 本地缓存快照读取方法 ==================== */
-
-  getConnectionsSnapshot(): DatasourceConnection[] {
-    return structuredClone(demoStore.connections);
-  }
-  getImportBatchesSnapshot(): ImportBatchRecord[] {
-    return structuredClone(demoStore.importBatches);
-  }
-  getEmpiSnapshot(): EmpiMasterRecord[] {
-    return structuredClone(demoStore.empiRecords);
-  }
-  updateEmpiReviewStatus(personId: string, reviewStatus: EmpiMasterRecord["reviewStatus"], summaryNote?: string): EmpiMasterRecord[] {
-    const rec = demoStore.empiRecords.find((r) => r.personId === personId);
-    if (rec) {
-      rec.reviewStatus = reviewStatus;
-      rec.updatedAt = formatNow();
-      if (summaryNote) rec.candidateSummary = summaryNote;
-    }
-    return this.getEmpiSnapshot();
-  }
-  getDicomDeidSnapshot(): DicomDeidRecord[] {
-    return structuredClone(demoStore.dicomDeidRecords);
-  }
-  reverifyDicomDeid(recordId: string): DicomDeidRecord[] {
-    const rec = demoStore.dicomDeidRecords.find((r) => r.recordId === recordId);
-    if (rec) {
-      rec.status = "VERIFIED";
-      rec.checkedAt = formatNow();
-    }
-    return this.getDicomDeidSnapshot();
-  }
-  getQcIssuesSnapshot(): QcIssueRecord[] {
-    return structuredClone(demoStore.qcIssues);
-  }
-  resolveQcIssue(issueId: string, nextStatus: "AUTO_CLEANED" | "MANUAL_FIXED" | "QUARANTINED"): QcIssueRecord[] {
-    const issue = demoStore.qcIssues.find((i) => i.issueId === issueId);
-    if (issue) {
-      issue.status = nextStatus;
-      issue.resolvedAt = formatNow();
-    }
-    return this.getQcIssuesSnapshot();
-  }
-  getConceptMappingsSnapshot(): ConceptMappingRecord[] {
-    return structuredClone(demoStore.conceptMappings);
-  }
-  updateConceptMapping(
-    mapId: string,
-    patch: Partial<Pick<ConceptMappingRecord, "mapStatus" | "stdCode" | "stdName" | "stdVocabulary">>
-  ): ConceptMappingRecord[] {
-    const rec = demoStore.conceptMappings.find((m) => m.mapId === mapId);
-    if (rec) Object.assign(rec, patch, { updatedAt: formatNow() });
-    return this.getConceptMappingsSnapshot();
-  }
-  addConceptMapping(item: Omit<ConceptMappingRecord, "mapId" | "updatedAt" | "reviewedBy">): ConceptMappingRecord[] {
-    demoStore.conceptMappings.unshift({ ...item, mapId: `MAP_${Date.now()}`, updatedAt: formatNow() });
-    return this.getConceptMappingsSnapshot();
-  }
-  getFusionPoliciesSnapshot(): FusionWindowPolicy[] {
-    return structuredClone(demoStore.fusionPolicies);
-  }
-  getEpisodesSnapshot(): MultimodalEpisode[] {
-    return structuredClone(demoStore.episodes);
-  }
-  getOrphanRecordsSnapshot(): OrphanModalityRecord[] {
-    return structuredClone(extraStore.orphanRecords);
-  }
-  getArchiveLedgerSnapshot(): ArchiveLedgerRecord[] {
-    return structuredClone(demoStore.archiveLedger);
-  }
-  getDatasetsSnapshot(): ResearchDatasetRecord[] {
-    return structuredClone(extraStore.datasets);
-  }
-  getAnnotationSummarySnapshot(): AnnotationWorkspaceData["summary"] {
-    return structuredClone(extraStore.annotationSummary);
-  }
-  getTenantsSnapshot(): WorkspaceTenant[] {
-    return structuredClone(demoStore.tenants);
-  }
-  updateTenantConfig(
-    tenantId: string,
-    patch: Partial<Pick<WorkspaceTenant, "hospitalName" | "deployMode" | "sm4KeyAlias">>
-  ): WorkspaceTenant[] {
-    const t = demoStore.tenants.find((item) => item.tenantId === tenantId);
-    if (t) Object.assign(t, patch);
+    await this.requestOnlineOnly(`/workspaces/${encodeURIComponent(tenantId)}`, {
+      method: "PUT",
+      headers: this.headers(),
+      body: JSON.stringify(patch),
+    });
+    await this.bootstrapFromBackend();
     return this.getTenantsSnapshot();
   }
-  getPlatformTasksSnapshot(): PlatformTaskRecord[] {
-    return structuredClone(demoStore.platformTasks);
+
+  getConnectionsSnapshot(): DatasourceConnection[] {
+    return structuredClone(this.cache.connections);
   }
+
+  getImportBatchesSnapshot(): ImportBatchRecord[] {
+    return structuredClone(this.cache.importBatches);
+  }
+
+  getEmpiSnapshot(): EmpiMasterRecord[] {
+    return structuredClone(this.cache.empiRecords);
+  }
+
+  getDicomDeidSnapshot(): DicomDeidRecord[] {
+    return structuredClone(this.cache.dicomDeidRecords);
+  }
+
+  getQcIssuesSnapshot(): QcIssueRecord[] {
+    return structuredClone(this.cache.qcIssues);
+  }
+
+  getConceptMappingsSnapshot(): ConceptMappingRecord[] {
+    return structuredClone(this.cache.conceptMappings);
+  }
+
+  getFusionPoliciesSnapshot(): FusionWindowPolicy[] {
+    return structuredClone(this.cache.fusionPolicies);
+  }
+
+  getEpisodesSnapshot(): MultimodalEpisode[] {
+    return structuredClone(this.cache.episodes);
+  }
+
+  getOrphanRecordsSnapshot(): OrphanModalityRecord[] {
+    return structuredClone(this.cache.orphanRecords);
+  }
+
+  getArchiveLedgerSnapshot(): ArchiveLedgerRecord[] {
+    return structuredClone(this.cache.archiveLedger);
+  }
+
+  getDatasetsSnapshot(): ResearchDatasetRecord[] {
+    return structuredClone(this.cache.datasets);
+  }
+
+  getTenantsSnapshot(): WorkspaceTenant[] {
+    return structuredClone(this.cache.tenants);
+  }
+
   getAuditChainSnapshot(): Sm3AuditRecord[] {
-    return structuredClone(demoStore.auditChain);
+    return structuredClone(this.cache.auditChain);
   }
+}
+
+export function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const governanceClient = new GovernanceApiClient();

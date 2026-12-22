@@ -5,10 +5,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from collections import defaultdict
+from functools import lru_cache
+from itertools import chain
+from urllib.parse import quote
 from typing import Any
 
-from app.crypto_utils import compute_patient_empi, deidentify_clinical_text, now_str, shift_date_str, sm3_hex
-from app.db import ResearchDatabase
+from app.crypto_utils import patient_offset, deidentify_clinical_text, now_str, shift_date_str, sm3_hex
+from app.db import ResearchDatabase, has_legacy_tasks
+from app.quality_checks import CHECKS, inspect
 
 DIAG_STD_MAP = [
     ("左上肺", "C34.102", "左肺上叶恶性肿瘤"),
@@ -26,10 +31,12 @@ DIAG_STD_MAP = [
 ]
 
 
-def _resolve_std_diag(local_name: str, concept_rows: list[sqlite3.Row]) -> tuple[str, str]:
+def _resolve_std_diag(local_name: str, concept_rows: list[sqlite3.Row], *, demo: bool) -> tuple[str, str]:
     for c in concept_rows:
         if c["domain_id"] == "CONDITION" and c["map_status"] == "APPROVED" and c["local_term_raw"] == local_name:
             return c["std_code"], c["std_name"]
+    if not demo:
+        return "", local_name or "未提供诊断"
     for kw, code, std_name in DIAG_STD_MAP:
         if kw in (local_name or ""):
             return code, std_name
@@ -49,15 +56,28 @@ def _pick_policy_for_visit(dept_name: str, policies: list[sqlite3.Row]) -> sqlit
     return policies[0]
 
 
+def known_identifiers(visits):
+    names = [v["pat_name"] for v in visits if v["pat_name"]]
+    names += [v[k] for v in visits for k in ("syxh", "zyhm", "id_card", "phone", "address")
+              if v[k] and len(v[k].strip()) >= 5]
+    return names
+
+
 def compute_tenant_multimodal_state(
     conn: sqlite3.Connection,
     tenant_id: str,
     window_override: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """根据当前科研库 SQLite 贴源表、融合策略、人工挂接、质控修复、标注和归档台账，构建一致性全景视图."""
+    """根据当前科研库 SQLite 贴源表、融合策略、人工挂接、质控修复和归档台账，构建一致性全景视图."""
     visits = conn.execute("SELECT * FROM raw_visits WHERE tenant_id = ? ORDER BY admit_date DESC, id DESC", (tenant_id,)).fetchall()
     labs = conn.execute("SELECT * FROM raw_labs WHERE tenant_id = ? ORDER BY exam_date ASC", (tenant_id,)).fetchall()
-    emrs = conn.execute("SELECT * FROM raw_emr_docs WHERE tenant_id = ? ORDER BY created_at DESC", (tenant_id,)).fetchall()
+    emrs = conn.execute("""
+        SELECT d.*, c.corrected_text, coalesce(c.revision, 0) AS ocr_revision FROM raw_emr_docs d
+        LEFT JOIN emr_ocr_corrections c ON c.tenant_id = d.tenant_id AND c.doc_id = d.doc_id
+          AND c.revision = (SELECT max(x.revision) FROM emr_ocr_corrections x
+                            WHERE x.tenant_id = d.tenant_id AND x.doc_id = d.doc_id)
+        WHERE d.tenant_id = ? ORDER BY d.created_at DESC, d.doc_id
+    """, (tenant_id,)).fetchall()
     pacs_rows = conn.execute("SELECT * FROM raw_pacs_series WHERE tenant_id = ? ORDER BY study_date DESC", (tenant_id,)).fetchall()
     policies = conn.execute("SELECT * FROM fusion_policies WHERE tenant_id = ? ORDER BY policy_id ASC", (tenant_id,)).fetchall()
     links = conn.execute("SELECT * FROM fusion_links WHERE tenant_id = ?", (tenant_id,)).fetchall()
@@ -66,43 +86,24 @@ def compute_tenant_multimodal_state(
         r["issue_id"]: dict(r)
         for r in conn.execute("SELECT * FROM qc_issue_resolutions WHERE tenant_id = ?", (tenant_id,)).fetchall()
     }
-    concepts = conn.execute("SELECT * FROM concept_mappings WHERE tenant_id = ?", (tenant_id,)).fetchall()
+    from app.standards import approved, term_key
+    from app.incremental import lab_context
+    lab_info = lab_context(conn, tenant_id)
+    mappings = approved(conn, tenant_id)
+    concepts = conn.execute("""SELECT * FROM concept_mappings WHERE tenant_id=?
+        AND (map_id NOT IN ('MAP_'||tenant_id||'_001','MAP_'||tenant_id||'_002','MAP_'||tenant_id||'_003')
+             OR tenant_id IN (SELECT tenant_id FROM workspaces WHERE is_sample=1))""", (tenant_id,)).fetchall()
     empi_reviews = {
         r["person_id"]: r["review_status"]
         for r in conn.execute("SELECT person_id, review_status FROM empi_reviews WHERE tenant_id = ?", (tenant_id,)).fetchall()
     }
-    anno_by_ep = {
-        r["episode_id"]: dict(r)
-        for r in conn.execute("SELECT * FROM annotation_tasks WHERE tenant_id = ?", (tenant_id,)).fetchall()
-    }
-    roi_rows = conn.execute("SELECT * FROM image_roi_annotations WHERE tenant_id = ? ORDER BY updated_at DESC", (tenant_id,)).fetchall()
-    rois_by_ep: dict[str, list[dict[str, Any]]] = {}
-    for r in roi_rows:
-        r_keys = r.keys()
-        rois_by_ep.setdefault(r["episode_id"], []).append(
-            {
-                "imageFeatureId": r["roi_id"],
-                "imageOccurrenceId": r["pacs_id"],
-                "sliceIndex": r["slice_index"],
-                "geometryType": r["geometry_type"] if "geometry_type" in r_keys else "BBOX",
-                "bbox": json.loads(r["bbox_json"] or "{}"),
-                "polygon": json.loads((r["polygon_json"] if "polygon_json" in r_keys else "[]") or "[]"),
-                "rulerMm": r["ruler_mm"] if "ruler_mm" in r_keys else None,
-                "huMean": r["hu_mean"] if "hu_mean" in r_keys else None,
-                "findingTypeStd": r["finding_type"],
-                "anatomicSiteStd": r["anatomic_site"],
-                "lateralityStd": r["laterality"],
-                "maxDiameterMm": r["max_diameter_mm"],
-                "solidRatioPct": r["solid_ratio_pct"],
-                "stenosisPct": r["stenosis_pct"],
-                "radsGrade": r["rads_grade"] or None,
-                "extractorProvenance": r["provenance"],
-                "annotator": r["annotator"],
-                "note": r["note"],
-                "updatedAt": r["updated_at"],
-            }
-        )
-
+    # Preserve the decisions made on OCR source text in older databases. No markup is read.
+    reviewed_ocr = {tuple(r) for r in conn.execute(
+        "SELECT episode_id,doc_id,revision FROM qc_ocr_reviews WHERE tenant_id=?", (tenant_id,)
+    )}
+    prior_reviews = {tuple(r) for r in conn.execute("""
+        SELECT episode_id,doc_id FROM annotation_tasks WHERE tenant_id=? AND stage='APPROVED'
+    """, (tenant_id,))} if has_legacy_tasks(conn) else set()
     archives = conn.execute("SELECT * FROM archive_ledger WHERE tenant_id = ? ORDER BY archived_at DESC", (tenant_id,)).fetchall()
     active_archive_by_ep: dict[str, sqlite3.Row] = {}
     for a in archives:
@@ -110,26 +111,56 @@ def compute_tenant_multimodal_state(
             active_archive_by_ep[a["episode_id"]] = a
 
     enabled_rules = {r["rule_code"] for r in rules if r["enabled"] == 1}
+    checks = {r["rule_code"]: r["severity"] for r in rules if r["enabled"] and
+              r["engine_expr_type"] == "LOCAL" and r["rule_code"] in CHECKS}
     link_map: dict[tuple[str, str], dict[str, Any]] = {
         (lk["modality"], lk["record_id"]): dict(lk) for lk in links
     }
-    known_names = [v["pat_name"] for v in visits]
+    from app.identity import assignments, episode_id as event_id, link_guard, person
+    empi_groups, unresolved = assignments(conn, tenant_id, visits)
+    if links:
+        permitted = link_guard(tenant_id, empi_groups)
+        for mod, rows, field in (("LIS",labs,"lab_id"), ("EMR",emrs,"doc_id"), ("PACS",pacs_rows,"pacs_id")):
+            for row in rows:
+                link = link_map.get((mod,row[field]))
+                if link and link["action"]=="LINK" and not permitted(row,link["episode_id"]):
+                    link["action"] = "UNLINK"
+    # 病历正文也可能直接引用就诊号、院内证件号和患者联系方式。
+    known_names = known_identifiers(visits)
+
+    # 一次建立检验索引。人工挂接优先于就诊号，不能把有就诊号的记录再按时间挂接。
+    by_visit, by_patient, by_link = defaultdict(list), defaultdict(list), defaultdict(list)
+    for lab in labs:
+        link = link_map.get(("LIS", lab["lab_id"]))
+        if link:
+            if link["action"] == "LINK":
+                by_link[link["episode_id"]].append(lab)
+        elif lab["syxh"]:
+            by_visit[lab["syxh"]].append(lab)
+        elif lab["pat_id_card"]:
+            by_patient[lab["pat_id_card"]].append(lab)
+    # Only expose identifiers and display geometry to authenticated internal users.
+    # published_episode drops the source references from the query and export projections.
+    slides = defaultdict(list)
+    for r in conn.execute("""SELECT slide_id,episode_id,width_px,height_px,page_number,page_count,tiled
+                              FROM pathology_slides WHERE tenant_id=? ORDER BY rowid""", (tenant_id,)):
+        slides[r["episode_id"]].append({
+            "slideId": r["slide_id"], "widthPx": r["width_px"], "heightPx": r["height_px"],
+            "pageNumber": r["page_number"], "pageCount": r["page_count"], "tiled": bool(r["tiled"]),
+        })
 
     # 1. EMPI 归并
-    empi_groups: dict[str, list[sqlite3.Row]] = {}
-    for v in visits:
-        key = (v["id_card"] or "").strip() or f"{v['pat_name']}_{v['birth_date']}"
-        empi_groups.setdefault(key, []).append(v)
-
+    ambiguous = set()
     empi_records: list[dict[str, Any]] = []
     idcard_to_empi: dict[str, dict[str, Any]] = {}
     visit_to_empi: dict[str, dict[str, Any]] = {}
-    for id_key, grp in empi_groups.items():
-        person_id, sm3_short, offset = compute_patient_empi(id_key, tenant_id)
+    for sm3_short, grp in empi_groups.items():
+        person_id, offset = person(sm3_short), patient_offset(sm3_short)
         first = grp[0]
         age_disp = "90+" if first["age"] >= 90 else f"{(first['age'] // 5) * 5}-{(first['age'] // 5) * 5 + 4}岁"
-        lis_cnt = sum(1 for lb in labs if lb["pat_id_card"] == first["id_card"] or any(lb["syxh"] == g["syxh"] for g in grp))
-        pacs_cnt = sum(1 for p in pacs_rows if p["pat_id_card"] == first["id_card"] or any(p["syxh"] == g["syxh"] for g in grp))
+        if first["age"] < 0:
+            age_disp = "未提供"
+        visit_count = sum(g["channel"] != "ASSET" for g in grp)
         # 对缺身份证或高龄患者标记为灰区复核示例
         default_status = "PENDING_SPLIT_CHECK" if (not first["id_card"] or first["age"] >= 90) else "AUTO_MERGED"
         review_status = empi_reviews.get(person_id, default_status)
@@ -137,21 +168,25 @@ def compute_tenant_multimodal_state(
             "personId": person_id,
             "sm3IdentityHash": sm3_short,
             "genderStd": first["sex_name"],
-            "birthYearMasked": int((first["birth_date"] or "1965")[:4]),
+            "birthYearMasked": int(first["birth_date"][:4]) if first["birth_date"] else None,
             "ageGroupDisplay": age_disp,
             "dateShiftDays": offset,
-            "hisPatCnt": len(grp),
-            "lisSampleCnt": lis_cnt,
-            "pacsStudyCnt": pacs_cnt,
+            "hisPatCnt": visit_count,
+            "lisSampleCnt": 0,
+            "pacsStudyCnt": 0,
             "matchConfidence": 0.86 if review_status == "PENDING_SPLIT_CHECK" else 0.99,
             "reviewStatus": review_status,
-            "candidateSummary": f"归并 {len(grp)} 次就诊 · {first['dept_name']} · 偏移 {offset} 天",
+            "candidateSummary": f"{visit_count} 次就诊 · {len(grp) - visit_count} 份独立资料 · 偏移 {offset} 天",
             "updatedAt": first["created_at"],
         }
         empi_records.append(rec)
-        idcard_to_empi[first["id_card"]] = rec
         for g in grp:
             visit_to_empi[g["syxh"]] = rec
+            card = g["id_card"]
+            if card and idcard_to_empi.setdefault(card, rec) is not rec:
+                ambiguous.add(card)
+    for card in ambiguous:
+        del idcard_to_empi[card]
 
     # 2. 为每次就诊分配稳定 episode_id 并执行多模态融合（支持手动 LINK/UNLINK + 主键 + 分病种时间窗）
     attached_lab_ids: set[str] = set()
@@ -161,21 +196,44 @@ def compute_tenant_multimodal_state(
     episodes: list[dict[str, Any]] = []
     qc_issues: list[dict[str, Any]] = []
 
+    policy_by_visit = {v["syxh"]: _pick_policy_for_visit(v["dept_name"], policies) for v in visits}
+    windows = defaultdict(list)
+    for v in visits:
+        if not v["id_card"] or not v["admit_date"] or v["channel"] == "ASSET":
+            continue
+        policy = policy_by_visit[v["syxh"]]
+        lis = window_override or ((policy["lis_pre_days"], policy["lis_post_days"]) if policy else (14, 7))
+        pacs = window_override or ((policy["pacs_pre_days"], policy["pacs_post_days"]) if policy else (30, 7))
+        for domain, bounds in (("LIS", lis), ("PACS", pacs), ("EMR", (lis[0], max(lis[1], 14)))):
+            windows[(domain, v["id_card"])].append((v["syxh"], dt.date.fromisoformat(v["admit_date"]), *bounds))
+
+    @lru_cache(maxsize=4096)
+    def temporal_target(domain, patient, date):
+        if patient in ambiguous:
+            return None
+        """Overlapping windows need a manual decision. A row may belong to at most one visit."""
+        try:
+            event_date = dt.date.fromisoformat(date)
+        except (TypeError, ValueError):
+            return None
+        owner = None
+        for visit_no, admission, before, after in windows.get((domain, patient), ()):
+            if -before <= (event_date - admission).days <= after:
+                if owner is not None:
+                    return None
+                owner = visit_no
+        return owner
+
     for v in visits:
         syxh = v["syxh"]
-        episode_id = f"EPI_{sm3_hex(f'{tenant_id}|{syxh}')[:8]}"
+        episode_id = event_id(tenant_id, syxh)
         visit_occ_id = f"VST_{sm3_hex(f'V|{tenant_id}|{syxh}')[:8]}"
         empi = visit_to_empi[syxh]
         offset = empi["dateShiftDays"]
-        policy = _pick_policy_for_visit(v["dept_name"], policies)
-
-        lis_pre = window_override[0] if window_override else (policy["lis_pre_days"] if policy else 14)
-        lis_post = window_override[1] if window_override else (policy["lis_post_days"] if policy else 7)
-        pacs_pre = window_override[0] if window_override else (policy["pacs_pre_days"] if policy else 30)
-        pacs_post = window_override[1] if window_override else (policy["pacs_post_days"] if policy else 7)
-
-        admit_dt = dt.date.fromisoformat(v["admit_date"])
-        disch_dt = dt.date.fromisoformat(v["discharge_date"])
+        policy = policy_by_visit[syxh]
+        asset = v["channel"] == "ASSET"
+        admit_dt = dt.date.fromisoformat(v["admit_date"]) if v["admit_date"] else None
+        disch_dt = dt.date.fromisoformat(v["discharge_date"]) if v["discharge_date"] else None
         admit_shifted = shift_date_str(v["admit_date"], offset)
 
         used_temporal = False
@@ -183,46 +241,41 @@ def compute_tenant_multimodal_state(
 
         # --- LIS 融合 ---
         matched_labs: list[dict[str, Any]] = []
-        for lb in labs:
-            lk = link_map.get(("LIS", lb["lab_id"]))
-            if lk:
-                if lk["action"] == "UNLINK":
-                    continue
-                if lk["action"] == "LINK":
-                    if lk["episode_id"] != episode_id:
-                        continue
-                    align_tag = "MANUAL_LINK"
-                    used_manual = True
-                else:
-                    continue
+        lab_candidates = chain(by_visit.get(syxh, ()), by_link.get(episode_id, ()),
+                               () if asset else by_patient.get(v["id_card"], ()))
+        for lb in sorted(lab_candidates, key=lambda row: row["exam_date"]):
+            if ("LIS", lb["lab_id"]) in link_map:
+                align_tag = "MANUAL_LINK"
+                used_manual = True
+            elif lb["syxh"] == syxh:
+                align_tag = "EXACT_APPLY_NO"
+            elif temporal_target("LIS", lb["pat_id_card"], lb["exam_date"]) == syxh:
+                diff = (dt.date.fromisoformat(lb["exam_date"]) - admit_dt).days
+                align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
+                used_temporal = True
             else:
-                if lb["syxh"] == syxh:
-                    align_tag = "EXACT_APPLY_NO"
-                elif not lb["syxh"] and lb["pat_id_card"] == v["id_card"]:
-                    try:
-                        lb_dt = dt.date.fromisoformat(lb["exam_date"])
-                        diff = (lb_dt - admit_dt).days
-                    except ValueError:
-                        continue
-                    if -lis_pre <= diff <= lis_post:
-                        align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
-                        used_temporal = True
-                    else:
-                        continue
-                else:
-                    continue
+                continue
 
             attached_lab_ids.add(lb["lab_id"])
+            # MIMIC-IV can redact value while retaining a real valuenum.
+            hidden = lb["val_text"].strip() == "___"
+            text = "" if hidden else lb["val_text"]
+            mapping = mappings.get(("MEASUREMENT_LIS", lb["batch_id"], lb["local_code"], lb["local_name"], lb["unit"]), {})
             matched_labs.append(
                 {
                     "measurementId": lb["lab_id"],
+                    **lab_info.get(lb["lab_id"], {}),
                     "measureTimeShifted": shift_date_str(lb["exam_date"], offset),
-                    "loincCode": lb["loinc_code"] or "LOINC",
-                    "loincStdName": lb["loinc_std_name"] or lb["local_name"],
+                    "batchId": lb["batch_id"],
+                    "loincCode": mapping.get("stdCode") or lb["loinc_code"] or "LOINC-UNMAPPED",
+                    "loincStdName": mapping.get("stdName") or lb["loinc_std_name"] or lb["local_name"],
+                    **({"mappingRevision": mapping["id"], "standardVersion": mapping["version"]} if mapping else {}),
+                    **({"standardEdition": mapping["editionId"]} if mapping.get("editionId") else {}),
                     "localItemName": lb["local_name"],
                     "localCode": lb["local_code"],
                     "valueAsNumber": lb["val"],
-                    "valueAsConcept": lb["val_text"] or (str(lb["val"]) if lb["val"] is not None else None),
+                    "valueAsConcept": text or (str(lb["val"]) if lb["val"] is not None else None),
+                    **({"resultTextWithheld": True} if hidden and lb["val"] is None else {}),
                     "unitStd": lb["unit"],
                     "rangeLow": lb["range_low"],
                     "rangeHigh": lb["range_high"],
@@ -248,14 +301,8 @@ def compute_tenant_multimodal_state(
             else:
                 if doc["syxh"] == syxh:
                     pass
-                elif not doc["syxh"] and doc["pat_id_card"] == v["id_card"]:
-                    try:
-                        d_dt = dt.date.fromisoformat(doc["doc_date"])
-                        if not (-lis_pre <= (d_dt - admit_dt).days <= max(lis_post, 14)):
-                            continue
-                        used_temporal = True
-                    except ValueError:
-                        continue
+                elif not doc["syxh"] and temporal_target("EMR", doc["pat_id_card"], doc["doc_date"]) == syxh:
+                    used_temporal = True
                 else:
                     continue
             attached_emr_ids.add(doc["doc_id"])
@@ -278,23 +325,17 @@ def compute_tenant_multimodal_state(
                     continue
             else:
                 if p["syxh"] == syxh:
-                    align_tag = "EXACT_APPLY_NO"
-                elif not p["syxh"] and p["pat_id_card"] == v["id_card"]:
-                    try:
-                        p_dt = dt.date.fromisoformat(p["study_date"])
-                        diff = (p_dt - admit_dt).days
-                    except ValueError:
-                        continue
-                    if -pacs_pre <= diff <= pacs_post:
-                        align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
-                        used_temporal = True
-                    else:
-                        continue
+                    align_tag = "STANDALONE" if asset else "EXACT_APPLY_NO"
+                elif not p["syxh"] and temporal_target("PACS", p["pat_id_card"], p["study_date"]) == syxh:
+                    diff = (dt.date.fromisoformat(p["study_date"]) - admit_dt).days
+                    align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
+                    used_temporal = True
                 else:
                     continue
 
             attached_pacs_ids.add(p["pacs_id"])
             matched_pacs_raw.append(p)
+            mapping = mappings.get(("PACS_PROTOCOL", p["batch_id"], p["modality"], p["raw_series_desc"], ""), {})
             matched_pacs_list.append(
                 {
                     "imageOccurrenceId": p["pacs_id"],
@@ -305,14 +346,18 @@ def compute_tenant_multimodal_state(
                     "bodyPartStdName": p["body_part"],
                     "lateralityStd": p["laterality"],
                     "rawSeriesDesc": p["raw_series_desc"],
-                    "stdProtocolCode": p["std_protocol_code"],
-                    "stdProtocolName": p["std_protocol_name"],
+                    "batchId": p["batch_id"],
+                    "stdProtocolCode": mapping.get("stdCode") or p["std_protocol_code"],
+                    "stdProtocolName": mapping.get("stdName") or p["std_protocol_name"],
+                    **({"mappingRevision": mapping["id"], "standardVersion": mapping["version"]} if mapping else {}),
+                    **({"standardEdition": mapping["editionId"]} if mapping.get("editionId") else {}),
                     "contrastPhase": p["contrast_phase"],
                     "sliceThicknessMm": p["slice_thickness_mm"],
                     "instanceSliceCount": p["slice_count"],
                     "pixelDeidVerified": bool(p["pixel_deid_verified"]),
                     "sliceContinuityPass": bool(p["continuity_pass"]),
-                    "dicomwebWadoUri": f"/api/v1/pacs/series/{p['pacs_id']}/preview",
+                    "hasPixels": bool(p["storage_rel_path"] or p["batch_id"] == "BATCH_SEED_001"),
+                    "dicomwebWadoUri": f"/api/research/v1/pacs/series/{quote(p['pacs_id'], safe='')}/dicom?tenantId={quote(tenant_id, safe='')}",
                     "findings": p["findings"],
                     "impression": p["impression"],
                     "studyDateShifted": shift_date_str(p["study_date"], offset),
@@ -332,12 +377,13 @@ def compute_tenant_multimodal_state(
             detail: str,
             raw_snap: str,
             operator_code: str,
+            term: str | None = None,
         ) -> None:
-            if rule_code not in enabled_rules:
+            if rule_code != "IDENTITY-SPLIT" and rule_code not in enabled_rules:
                 return
             res = resolutions.get(issue_id)
             status = res["status"] if res else "OPEN"
-            if status == "OPEN" and severity in ("BLOCKER", "CRITICAL"):
+            if status == "QUARANTINED" or (status == "OPEN" and severity in ("BLOCKER", "CRITICAL")):
                 ep_open_blockers.append(detail)
             qc_issues.append(
                 {
@@ -351,11 +397,16 @@ def compute_tenant_multimodal_state(
                     "issueDetail": detail,
                     "rawConflictSnapshot": raw_snap,
                     "suggestedOperator": operator_code,
+                    **({"termKey": term} if term else {}),
                     "status": status,
-                    "resolvedBy": res["resolved_by"] if res else None,
-                    "resolvedAt": res["resolved_at"] if res else None,
+                    "resolvedBy": res["resolved_by"] if res and status!="OPEN" else None,
+                    "resolvedAt": res["resolved_at"] if res and status!="OPEN" else None,
                 }
             )
+
+        if episode_id in unresolved:
+            _register_issue("QC_" + episode_id + "_IDENTITY", "IDENTITY-SPLIT", episode_id, "HIS",
+                            "BLOCKER", "来源患者键有多个归属，请到主索引纠错核实新增就诊", "", "REVIEW_IDENTITY")
 
         # 规则 1: HIS <-> PACS 侧别冲突
         his_lat = v["diag_laterality"]
@@ -373,7 +424,7 @@ def compute_tenant_multimodal_state(
                 )
 
         # 规则 2: 入出院日期反转
-        if disch_dt < admit_dt:
+        if admit_dt and disch_dt and disch_dt < admit_dt:
             _register_issue(
                 f"QC_{syxh}_DATE",
                 "WS445-TIME-001",
@@ -423,56 +474,91 @@ def compute_tenant_multimodal_state(
                     "FIX_HBA1C_DECIMAL",
                 )
 
-        # --- EMR 去标识化与标注实体聚合 ---
-        anno_row = anno_by_ep.get(episode_id)
-        final_spans = json.loads(anno_row["final_spans_json"]) if anno_row else []
-        if not final_spans and anno_row:
-            final_spans = json.loads(anno_row["annotator_a_spans_json"] or "[]")
-
+        # 文书去标识化与扫描件质控
         emr_notes: list[dict[str, Any]] = []
         for doc in matched_emr_rows:
-            deid = deidentify_clinical_text(doc["raw_text"], known_names=known_names, date_offset_days=offset)
-            aff_concepts = [sp["text"] for sp in final_spans if sp.get("assertion", "AFFIRMED") == "AFFIRMED"]
-            neg_concepts = [sp["text"] for sp in final_spans if sp.get("assertion") in ("NEGATED", "FAMILY_HISTORY")]
-            extracted = [
-                {
-                    "entityType": sp.get("label", "临床实体"),
-                    "text": sp.get("text", ""),
-                    "stdCode": sp.get("stdCode", ""),
-                    "polarity": "NEGATED" if sp.get("assertion") == "NEGATED" else ("FAMILY_HISTORY" if sp.get("assertion") == "FAMILY_HISTORY" else "POSITIVE"),
-                }
-                for sp in final_spans
-            ]
+            if (doc["doc_type"] == "EMR_PDF_OCR"
+                    and (episode_id, doc["doc_id"]) not in prior_reviews
+                    and (episode_id, doc["doc_id"], doc["ocr_revision"]) not in reviewed_ocr):
+                # This blocks the individual document, not publication of other
+                # eligible events. Only an actual review resolves it.
+                detail = "扫描件识别文字待对照原页核对。该事件暂不纳入数据集和发布范围。"
+                ep_open_blockers.append(detail)
+                qc_issues.append({
+                    "issueId": f"QC_{doc['doc_id']}_OCR", "ruleCode": "EMR-OCR-REVIEW",
+                    "personId": empi["personId"], "episodeId": episode_id, "recordKey": doc["doc_id"],
+                    "modalitiesInvolved": "EMR", "severity": "WARNING", "issueDetail": detail,
+                    "rawConflictSnapshot": "", "suggestedOperator": "REVIEW_OCR", "status": "OPEN",
+                    "resolvedBy": None, "resolvedAt": None,
+                })
+            # Corrections start from already shifted text. Recheck identifiers without shifting dates twice.
+            deid = deidentify_clinical_text(doc["corrected_text"] or doc["raw_text"], known_names=known_names,
+                                             date_offset_days=0 if doc["ocr_revision"] else offset)
             emr_notes.append(
                 {
                     "noteChunkId": doc["doc_id"],
+                    "batchId": doc["batch_id"],
                     "noteDomain": doc["doc_type"],
+                    "docDateShifted": shift_date_str(doc["doc_date"], offset),
+                    "pdfPages": doc["pdf_pages"],
+                    "ocrRevision": doc["ocr_revision"],
                     "sectionStdCode": doc["section_code"],
                     "deidCleanText": deid["deid_text"],
-                    "affirmativeConcepts": aff_concepts,
-                    "negatedOrFamilyTerms": neg_concepts,
-                    "extractedEntities": extracted,
                     "redactionCount": len(deid["redactions"]),
                     "allowlistHits": deid["allowlist_protected"],
                 }
             )
 
-        std_code, std_name = _resolve_std_diag(v["local_diag_name"], concepts)
-        modalities: list[str] = ["HIS"]
+        std_code, std_name = _resolve_std_diag(v["local_diag_name"], concepts, demo=v["batch_id"] == "BATCH_SEED_001")
+        if v["channel"] == "MIMIC_IV":
+            std_code, std_name = v["local_diag_code"], v["local_diag_name"] or "未提供诊断"
+        elif not v["local_diag_name"] or v["local_diag_name"] == "未知":
+            std_code, std_name = "", v["source_table"] if asset else "未提供诊断"
+        diagnosis = mappings.get(("CONDITION", v["batch_id"], v["local_diag_code"], v["local_diag_name"], ""), {})
+        procedure = mappings.get(("PROCEDURE", v["batch_id"], v["local_proc_code"], v["local_proc_name"], ""), {})
+        modalities: list[str] = [] if asset else ["HIS"]
+        empi["lisSampleCnt"] += len(matched_labs)
+        empi["pacsStudyCnt"] += len(matched_pacs_list)
         if matched_labs:
             modalities.append("LIS")
         if emr_notes:
             modalities.append("EMR")
         if matched_pacs_list:
             modalities.append("PACS")
+        slide_count = len(slides.get(episode_id, []))
+        if slide_count:
+            modalities.append("PATHOLOGY")
 
         hba1c_val = next((lb["valueAsNumber"] for lb in matched_labs if lb["localCode"] == "JY_HBA1C" and lb["valueAsNumber"] is not None), None)
         arc_row = active_archive_by_ep.get(episode_id)
+        if checks:
+            inputs = {"episodeId": episode_id, "primaryIcd10Code": diagnosis.get("stdCode") or std_code, "modalitiesBitmap": modalities,
+                      "lisDetails": matched_labs, "emrNotes": emr_notes, "pacsSeriesList": matched_pacs_list}
+            for code, severity in checks.items():
+                total, hits, first = inspect(code, inputs)
+                if hits:
+                    domain, label, _ = CHECKS[code]
+                    identifier = {"LIS":"measurementId", "PACS":"imageOccurrenceId", "EMR":"noteChunkId"}.get(domain, "episodeId")
+                    term = None
+                    if code == "STD-DIAG":
+                        term = term_key(tenant_id, "CONDITION", v["batch_id"], v["local_diag_code"], v["local_diag_name"])
+                    elif code == "STD-LAB":
+                        term = term_key(tenant_id, "MEASUREMENT_LIS", first["batchId"], first["localCode"],
+                                        first["localItemName"], first["unitStd"])
+                    elif code == "STD-PACS":
+                        term = term_key(tenant_id, "PACS_PROTOCOL", first["batchId"], first["modalityCode"], first["rawSeriesDesc"])
+                    _register_issue(f"QC_{episode_id}_{code}", code, first[identifier], domain, severity,
+                                    label, f"命中 {hits} / {total} 条", "CHECK_SOURCE", term)
         qc_pass = len(ep_open_blockers) == 0
         pipeline_stage = "BLOCKED" if not qc_pass else ("ARCHIVED" if arc_row else "FUSED")
-        align_method = "TEMPORAL_WINDOW" if (used_temporal or used_manual) else "EXACT_APPLY_NO"
-        align_conf = 0.99 if used_manual else (0.94 if used_temporal else 1.0)
-        ep_rois = rois_by_ep.get(episode_id, [])
+        if used_manual or used_temporal:
+            align_method = "MANUAL_LINK" if used_manual else "TEMPORAL_WINDOW"
+            align_conf = 0.99 if used_manual else 0.94
+        elif asset or modalities == ["HIS"]:
+            align_method = "STANDALONE" if asset else "VISIT_ONLY"
+            align_conf = None
+        else:
+            align_method, align_conf = "EXACT_APPLY_NO", 1.0
 
         lineage = [
             {"stage": "STAGED", "timestamp": v["created_at"], "operator": "本地科研库接入", "detail": f"来源 {v['source_table']} (批次 {v['batch_id']})", "sm3Digest": sm3_hex(f"STG|{v['id']}")[:16]},
@@ -486,34 +572,43 @@ def compute_tenant_multimodal_state(
             {
                 "episodeId": episode_id,
                 "personId": empi["personId"],
+                **({"identityPending": True} if episode_id in unresolved else {}),
                 "visitOccurrenceId": visit_occ_id,
                 "rawSyxh": syxh,
-                "episodeCategory": policy["episode_type"] if policy else "临床多模态就诊事件",
-                "anchorEventDate": admit_shifted,
+                "episodeCategory": v["source_table"] if asset else (policy["episode_type"] if policy else "临床多模态就诊事件"),
+                "anchorEventDate": admit_shifted or "未提供",
                 "alignmentMethod": align_method,
                 "alignmentConfidence": align_conf,
                 "modalitiesBitmap": modalities,
                 "crossModalQcStatus": "PASS" if qc_pass else "CONFLICT_BLOCKED",
-                "primaryIcd10Code": std_code,
-                "primaryIcd10Name": std_name,
+                "batchId": v["batch_id"],
+                "primaryIcd10Code": diagnosis.get("stdCode") or std_code,
+                "primaryIcd10Name": diagnosis.get("stdName") or std_name,
+                **({"diagnosisRevision": diagnosis["id"], "diagnosisVersion": diagnosis["version"]} if diagnosis else {}),
+                **({"diagnosisEdition": diagnosis["editionId"]} if diagnosis.get("editionId") else {}),
+                **({"procedureRevision": procedure["id"], "procedureVersion": procedure["version"]} if procedure else {}),
+                **({"procedureEdition": procedure["editionId"]} if procedure.get("editionId") else {}),
+                "localDiagCode": v["local_diag_code"],
+                "localProcCode": v["local_proc_code"],
+                "localProcName": v["local_proc_name"],
                 "localDiagName": v["local_diag_name"],
                 "lisMetricCount": len(matched_labs),
-                "emrEntityCount": len(final_spans),
+                "pathologySlideCount": slide_count,
+                "sourceImages": slides.get(episode_id, []),
+                "emrDocumentCount": len(emr_notes),
                 "pacsSeriesList": matched_pacs_list,
                 "archiveNo": arc_row["archive_no"] if arc_row else None,
                 "deptName": v["dept_name"],
                 "visitTypeStd": v["visit_type"],
                 "patientGender": v["sex_name"],
                 "patientAgeBand": empi["ageGroupDisplay"],
-                "primaryProcIcd9": v["local_proc_code"] or None,
-                "primaryProcName": v["local_proc_name"] or None,
+                "primaryProcIcd9": procedure.get("stdCode"),
+                "primaryProcName": procedure.get("stdName") or v["local_proc_name"] or None,
                 "conflictDetail": "；".join(ep_open_blockers) if ep_open_blockers else None,
                 "hba1cValue": hba1c_val,
                 "pipelineStage": pipeline_stage,
-                "annotationStage": anno_row["stage"] if anno_row else ("NOT_STARTED" if emr_notes else "NO_EMR"),
                 "lisDetails": matched_labs,
                 "emrNotes": emr_notes,
-                "imageFeatures": ep_rois,
                 "lineageTrace": lineage,
             }
         )
@@ -563,16 +658,17 @@ def compute_tenant_multimodal_state(
                 }
             )
 
+    pacs_owner = {row["imageOccurrenceId"]:e["personId"] for e in episodes for row in e["pacsSeriesList"]}
     dicom_deid_records = [
         {
             "recordId": f"DEID_{p['pacs_id']}",
             "studyInstanceUid": p["study_uid"],
-            "personId": (idcard_to_empi.get(p["pat_id_card"]) or {}).get("personId", "UNKNOWN"),
+            "personId": pacs_owner.get(p["pacs_id"], "UNKNOWN"),
             "modalityCode": p["modality"],
             "bodyPartStdName": p["body_part"],
-            "headerTagScrubbed": True,
+            "headerTagScrubbed": p["batch_id"] == "BATCH_SEED_001",
             "pixelBurnInCleared": bool(p["pixel_deid_verified"]),
-            "uidRemapped": True,
+            "uidRemapped": p["batch_id"] == "BATCH_SEED_001",
             "sliceCount": p["slice_count"],
             "status": "VERIFIED" if p["pixel_deid_verified"] else "PENDING_OCR",
             "checkedAt": p["created_at"],
@@ -638,6 +734,29 @@ def resolve_qc_issue_in_db(
     """根据质控工单号执行真实清洗修复（改写 SQLite 贴源记录并持久化修复状态）."""
     ts = now_str()
     with db.session() as conn:
+        if status not in ("AUTO_CLEANED", "MANUAL_FIXED", "QUARANTINED", "OPEN"):
+            raise ValueError("质控处理状态无效")
+        issues = compute_tenant_multimodal_state(conn, tenant_id)["qcIssues"]
+        issue = next((item for item in issues if item["issueId"] == issue_id), None)
+        if not issue or issue["status"] != ("QUARANTINED" if status == "OPEN" else "OPEN"):
+            raise ValueError("质控问题不存在或已经处理")
+        if issue["suggestedOperator"] == "REVIEW_IDENTITY":
+            raise ValueError("请在主索引纠错中核实新增就诊归属")
+        if issue["suggestedOperator"] == "REVIEW_OCR":
+            raise ValueError("请在质量校验中对照原页复核 OCR 文本，不能用普通工单代替核对")
+        # Original cleaning rules write fixed diagnoses and lab values. Only the
+        # bundled teaching rows may use them, never a user's uploaded record.
+        if status in ("AUTO_CLEANED", "MANUAL_FIXED"):
+            if issue["suggestedOperator"] == "CHECK_SOURCE":
+                raise ValueError("请核对原始数据或修订映射，重新检查后自动更新结果")
+            if issue["modalitiesInvolved"] == "LIS":
+                row = conn.execute("SELECT batch_id FROM raw_labs WHERE tenant_id=? AND lab_id=?",
+                                   (tenant_id, issue["recordKey"])).fetchone()
+            else:
+                row = conn.execute("SELECT batch_id FROM raw_visits WHERE tenant_id=? AND syxh=?",
+                                   (tenant_id, issue["recordKey"])).fetchone()
+            if not row or row["batch_id"] != "BATCH_SEED_001":
+                raise ValueError("请隔离异常记录并复核原始数据。自动改写仅适用于内置教学样例。")
         action_desc = status
         if status in ("AUTO_CLEANED", "MANUAL_FIXED"):
             if issue_id.endswith("_LATERALITY"):
@@ -731,6 +850,18 @@ def save_manual_fusion_link(
     ts = now_str()
     link_id = f"FLK_{sm3_hex(f'{tenant_id}|{mod}|{record_id}')[:10]}"
     with db.session() as conn:
+        table, column = {"LIS": ("raw_labs", "lab_id"), "PACS": ("raw_pacs_series", "pacs_id"),
+                         "EMR": ("raw_emr_docs", "doc_id")}[mod]
+        record = conn.execute(f"SELECT syxh, pat_id_card FROM {table} WHERE tenant_id=? AND {column}=?",
+                              (tenant_id, record_id)).fetchone()
+        if not record:
+            raise ValueError("当前科研库没有对应的来源记录")
+        if act == "LINK":
+            from app.identity import assignments, link_guard
+            visits = conn.execute("SELECT * FROM raw_visits WHERE tenant_id=?", (tenant_id,)).fetchall()
+            groups, _ = assignments(conn, tenant_id, visits)
+            if not link_guard(tenant_id, groups)(record, episode_id):
+                raise ValueError("患者标识、归属或就诊编号与目标不一致，请先核实主索引")
         conn.execute(
             """
             INSERT INTO fusion_links (link_id, tenant_id, episode_id, modality, record_id, action, operator, note, created_at)

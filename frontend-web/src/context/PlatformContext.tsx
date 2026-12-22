@@ -1,6 +1,11 @@
+import type { RecordSummary } from "../types/records";
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { governanceClient } from "../api/governanceClient";
-import type { MultimodalEpisode, RuntimeConnectionMode, WorkspaceTenant } from "../types/cdm";
+import type { ResearchRelease } from "../api/governanceClient";
+import { errorMessage } from "../pilot/api";
+import type { Session } from "../pilot/api";
+import type { Board } from "../projects/model";
+import type { MultimodalEpisode, WorkspaceTenant } from "../types/cdm";
 
 export interface ToastMessage {
   id: number;
@@ -8,24 +13,26 @@ export interface ToastMessage {
   tone: "info" | "success" | "warning" | "danger";
 }
 
-interface PlatformContextValue {
-  runtimeMode: RuntimeConnectionMode;
-  bootstrapped: boolean;
-  setRuntimeMode: (mode: RuntimeConnectionMode) => void;
-  probeBackend: () => Promise<void>;
+export type ResearchProps = { session: Session; onLogout: () => Promise<void>; loggingOut: boolean };
+
+interface PlatformContextValue extends ResearchProps {
+  canEdit: boolean;
+  board?: Board;
+  index?: RecordSummary[];
+  release: ResearchRelease;
+  reload: () => Promise<void>;
   activeTenant: WorkspaceTenant;
   tenants: WorkspaceTenant[];
-  switchTenant: (tenantId: string) => Promise<void>;
+  switchTenant: (tenantId: string) => void;
   createWorkspace: (payload: {
     hospitalName: string;
     ownerName: string;
     description: string;
     withSampleCases: boolean;
   }) => Promise<WorkspaceTenant>;
-  refreshTenants: () => void;
-  syncFromBackend: () => Promise<void>;
   toasts: ToastMessage[];
   notify: (text: string, tone?: ToastMessage["tone"]) => void;
+  reportError: (error: unknown) => void;
   drawerEpisode: MultimodalEpisode | null;
   openEpisodeDrawer: (episode: MultimodalEpisode) => void;
   closeEpisodeDrawer: () => void;
@@ -35,164 +42,130 @@ interface PlatformContextValue {
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
 
-export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [runtimeMode, setRuntimeModeState] = useState<RuntimeConnectionMode>(
-    governanceClient.getRuntimeMode()
-  );
-  const [bootstrapped, setBootstrapped] = useState(false);
-  const [tenants, setTenants] = useState<WorkspaceTenant[]>(() =>
-    governanceClient.getTenantsSnapshot()
-  );
-  const [activeTenantId, setActiveTenantId] = useState<string>(governanceClient.getTenantId());
+export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & {mode: "directory" | "catalog" | "quality" | "tools"}>> =
+({ children, mode, ...props }) => {
+  const { session } = props;
+  const canEdit = ["ADMIN", "OPERATOR"].includes(session.user.role);
+  const [tenants, setTenants] = useState<WorkspaceTenant[]>([]);
+  const [release, setRelease] = useState<ResearchRelease>();
+  const [index, setIndex] = useState<RecordSummary[]>();
+  const [board, setBoard] = useState<Board>();
+  const [error, setError] = useState("");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [drawerEpisode, setDrawerEpisode] = useState<MultimodalEpisode | null>(null);
-  const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [tenantId] = useState(() =>
+    new URLSearchParams(location.search).get("tenantId") || "HOSP_FIRST_AFFILIATED"
+  );
 
   const notify = useCallback((text: string, tone: ToastMessage["tone"] = "info") => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3600);
+    const id = Date.now() + Math.random();
+    setToasts(prev => [...prev.filter(t => t.text !== text || t.tone !== tone).slice(-2), { id, text, tone }]);
+    window.setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4500);
   }, []);
 
-  const bumpRefresh = useCallback(() => {
-    setRefreshTrigger((n) => n + 1);
-  }, []);
-
-  const syncFromBackend = useCallback(async () => {
-    await governanceClient.bootstrapFromBackend(governanceClient.getTenantId());
-    setRuntimeModeState(governanceClient.getRuntimeMode());
-    setTenants(governanceClient.getTenantsSnapshot());
-    setActiveTenantId(governanceClient.getTenantId());
-    setRefreshTrigger((n) => n + 1);
-  }, []);
-
-  useEffect(() => {
-    const unsubscribe = governanceClient.subscribeMode((mode) => {
-      setRuntimeModeState(mode);
-    });
-    // 启动自动探测本地持久化科研库后端（在线模式优先）
-    void governanceClient.bootstrapFromBackend().then(() => {
-      setRuntimeModeState(governanceClient.getRuntimeMode());
-      setTenants(governanceClient.getTenantsSnapshot());
-      setActiveTenantId(governanceClient.getTenantId());
-      setBootstrapped(true);
-      setRefreshTrigger((n) => n + 1);
-    });
-    return unsubscribe;
-  }, []);
-
-  const setRuntimeMode = useCallback(
-    (mode: RuntimeConnectionMode) => {
-      governanceClient.setRuntimeMode(mode);
-      setRuntimeModeState(mode);
-      if (mode === "ONLINE") {
-        void syncFromBackend();
-      }
-      notify(
-        mode === "ONLINE"
-          ? "已切换至在线科研库模式（SQLite 实时持久化）"
-          : "已切换至离线演示模式",
-        "info"
-      );
-    },
-    [notify, syncFromBackend]
-  );
-
-  const probeBackend = useCallback(async () => {
-    const res = await governanceClient.probeBackendConnectivity();
-    setRuntimeModeState(governanceClient.getRuntimeMode());
-    setTenants(governanceClient.getTenantsSnapshot());
-    setActiveTenantId(governanceClient.getTenantId());
-    setRefreshTrigger((n) => n + 1);
-    notify(res.message, res.online ? "success" : "warning");
+  const reportError = useCallback((err: unknown) => {
+    if (!(err instanceof DOMException && err.name === "AbortError")) {
+      notify(errorMessage(err), "danger");
+    }
   }, [notify]);
 
-  const switchTenant = useCallback(
-    async (tenantId: string) => {
-      governanceClient.setTenantId(tenantId);
-      setActiveTenantId(tenantId);
-      if (governanceClient.getRuntimeMode() === "ONLINE") {
-        await governanceClient.bootstrapFromBackend(tenantId);
-        setTenants(governanceClient.getTenantsSnapshot());
-      }
-      setRefreshTrigger((n) => n + 1);
-      const found = governanceClient
-        .getTenantsSnapshot()
-        .find((item) => item.tenantId === tenantId);
-      if (found) {
-        notify(`已切换科研数据库：${found.hospitalName}`, "info");
-      }
-    },
-    [notify]
-  );
+  const bumpRefresh = useCallback(() => setRefreshTrigger(n => n + 1), []);
 
-  const createWorkspace = useCallback(
-    async (payload: {
-      hospitalName: string;
-      ownerName: string;
-      description: string;
-      withSampleCases: boolean;
-    }) => {
-      const res = await governanceClient.createResearchWorkspace(payload);
-      setTenants(governanceClient.getTenantsSnapshot());
-      setActiveTenantId(res.data.tenantId);
-      setRefreshTrigger((n) => n + 1);
-      notify(`已新建并切换到科研数据库「${res.data.hospitalName}」`, "success");
-      return res.data;
-    },
-    [notify]
-  );
-
-  const refreshTenants = useCallback(() => {
-    setTenants(governanceClient.getTenantsSnapshot());
-  }, []);
-
-  const openEpisodeDrawer = useCallback((episode: MultimodalEpisode) => {
-    setDrawerEpisode(episode);
-  }, []);
-
-  const closeEpisodeDrawer = useCallback(() => {
-    setDrawerEpisode(null);
-  }, []);
-
-  // 每次数据刷新时同步更新已打开的 360 抽屉
-  useEffect(() => {
-    if (!drawerEpisode) return;
-    const latest = governanceClient
-      .getEpisodesSnapshot()
-      .find((e) => e.episodeId === drawerEpisode.episodeId);
-    if (latest) {
-      setDrawerEpisode(latest);
+  const reload = useCallback(async () => {
+    if (mode === "directory") {
+      const snapshot = await governanceClient.projectOverview();
+      if (!snapshot) return;
+      setBoard(snapshot);
+      setRelease(snapshot.releaseDetails);
+    } else if (mode === "catalog") {
+      const result = await governanceClient.catalog();
+      if (!result) return;
+      setIndex(result.episodes ?? []);
+      setRelease(result.releaseDetails);
+    } else {
+      await governanceClient.bootstrapFromBackend(false);
+      setRelease(await governanceClient.release());
     }
-  }, [refreshTrigger]); // eslint-disable-line react-hooks/exhaustive-deps
+    setTenants(governanceClient.getTenantsSnapshot());
+    bumpRefresh();
+  }, [bumpRefresh, mode]);
 
-  const activeTenant =
-    tenants.find((t) => t.tenantId === activeTenantId) ?? tenants[0];
+  const switchTenant = useCallback((id: string) => {
+    if (id === tenantId) return;
+    setRelease(undefined);
+    setError("");
+    setToasts([]);
+    setDrawerEpisode(null);
+    setTenants([]);
+    const url = new URL(location.href);
+    url.search = new URLSearchParams({tenantId: id}).toString();
+    location.replace(url.href);
+  }, [tenantId]);
 
+  useEffect(() => {
+    let mounted = true;
+    governanceClient.reset(tenantId, mode === "quality");
+    void reload().catch(err => {
+      if (mounted) setError(errorMessage(err));
+    });
+    return () => {
+      mounted = false;
+      governanceClient.reset();
+    };
+  }, [tenantId, reload, mode]);
+
+  useEffect(() => {
+    const changed = () => {
+      setTenants(governanceClient.getTenantsSnapshot());
+      void governanceClient.release().then(setRelease).catch(reportError);
+    };
+    const clear = (event: Event) => {
+      setTenants([]);
+      setBoard(undefined);
+      setIndex(undefined);
+      setRelease(undefined);
+      setDrawerEpisode(null);
+      setToasts([]);
+      setError((event as CustomEvent<string>).detail || "科研库权限已变更，请重新连接。");
+    };
+    window.addEventListener("research-refreshed", changed);
+    window.addEventListener("research-access-lost", clear);
+    return () => {
+      window.removeEventListener("research-refreshed", changed);
+      window.removeEventListener("research-access-lost", clear);
+    };
+  }, [reportError]);
+
+  const createWorkspace = useCallback(async (payload: Parameters<typeof governanceClient.createResearchWorkspace>[0]) => {
+    const { data } = await governanceClient.createResearchWorkspace(payload);
+    switchTenant(data.tenantId);
+    return data;
+  }, [switchTenant]);
+
+  useEffect(() => {
+    setDrawerEpisode(prev => prev?.focus ? null : prev && (governanceClient.getEpisodesSnapshot()
+      .find(ep => ep.episodeId === prev.episodeId) ?? null));
+  }, [refreshTrigger]);
+
+  const activeTenant = tenants.find(t => t.tenantId === tenantId);
+  if (!release || !activeTenant || error) {
+    return <main className="research-loading">
+      <h1>多模态科研库</h1>
+      {error ? <>
+        <p role="alert">{error}</p>
+        <button className="btn btn-primary" onClick={() => location.reload()}>重新连接</button>{" "}
+        <a className="btn" href="/research/">打开默认科研库</a>
+      </> : <p role="status">正在读取科研库及发布状态…</p>}
+      <p><a href="/">返回院内工作台</a></p>
+    </main>;
+  }
   return (
-    <PlatformContext.Provider
-      value={{
-        runtimeMode,
-        bootstrapped,
-        setRuntimeMode,
-        probeBackend,
-        activeTenant,
-        tenants,
-        switchTenant,
-        createWorkspace,
-        refreshTenants,
-        syncFromBackend,
-        toasts,
-        notify,
-        drawerEpisode,
-        openEpisodeDrawer,
-        closeEpisodeDrawer,
-        refreshTrigger,
-        bumpRefresh,
-      }}
-    >
+    <PlatformContext.Provider value={{
+      ...props, canEdit, board, index, release, reload, activeTenant, tenants, switchTenant, createWorkspace,
+      toasts, notify, reportError, drawerEpisode, openEpisodeDrawer: setDrawerEpisode,
+      closeEpisodeDrawer: () => setDrawerEpisode(null), refreshTrigger, bumpRefresh,
+    }}>
       {children}
     </PlatformContext.Provider>
   );
@@ -200,8 +173,6 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
 export function usePlatform(): PlatformContextValue {
   const ctx = useContext(PlatformContext);
-  if (!ctx) {
-    throw new Error("usePlatform must be used within PlatformProvider");
-  }
+  if (!ctx) throw new Error("PlatformProvider 未初始化");
   return ctx;
 }

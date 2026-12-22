@@ -19,3 +19,36 @@ dist/
 target/
 *.class
 *.jar
+
+# Local tooling, credentials and medical data (never commit)
+.tools/
+.runtime/
+.data/
+.env
+.env.*
+!.env.example
+data/
+uploads/
+exports/
+backups/
+*.mv.db
+*.trace.db
+*.lock.db
+*.sqlite3
+*.sqlite3-*
+*.db-wal
+*.db-shm
+*.db-journal
+research_platform.db
+*.tsbuildinfo
+# Protect generated data even when PILOT_DATA_DIR is a custom folder in the repo.
+pilot.key
+*.csv.enc
+service.lock
+.playwright-cli/
+output/
+
+# Local planning notes are not part of the public code.
+/findings.md
+/progress.md
+/task_plan.md

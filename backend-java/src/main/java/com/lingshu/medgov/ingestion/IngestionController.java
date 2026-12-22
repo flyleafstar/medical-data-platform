@@ -1,5 +1,7 @@
 package com.lingshu.medgov.ingestion;
 
+import org.springframework.context.annotation.Profile;
+
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.lingshu.medgov.common.ApiEnvelope;
 import com.lingshu.medgov.security.RbacPermissionConfig;
@@ -42,6 +44,7 @@ import java.util.zip.ZipInputStream;
  */
 @RestController
 @RequestMapping("/api/v1/ingestion")
+@Profile("legacy-demo")
 public class IngestionController {
 
     private static final int MAX_ZIP_ENTRIES = 5000;

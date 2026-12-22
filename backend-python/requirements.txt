@@ -1,0 +1,19 @@
+cryptography==49.0.0
+# Tabular and narrative files
+defusedxml==0.7.1
+openpyxl==3.1.5
+xlrd==2.0.2
+pypdf==7.4.2
+pypdfium2==5.15.2
+rapidocr-onnxruntime==1.4.4
+# Clinical images, lossless codecs and whole-slide tiles
+pillow==13.0.0
+numpy==2.5.5
+openslide-bin==4.0.1.2
+openslide-python==1.4.7
+pydicom==3.0.2
+pylibjpeg==2.1.0
+pylibjpeg-libjpeg==2.5.0
+pylibjpeg-openjpeg==2.6.0
+pyjpegls==1.5.1
+tifffile==2026.12.12

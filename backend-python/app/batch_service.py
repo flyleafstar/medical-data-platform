@@ -199,7 +199,11 @@ class Catalog:
                 conflict()
             row["archived"] = action == "archive"
             detail = "保留来源和历史版本" if row["archived"] else "恢复目录项"
-        return self.save(row, spec, action.upper(), detail)
+        result = self.save(row, spec, action.upper(), detail)
+        if self.ctl.space and action == "archive":
+            from app.version_release import recheck
+            recheck(self.ctl)
+        return result
 
     def guard(self, row, body):
         if (type(body.get("revision")) is not int or row["revision"] != body["revision"]

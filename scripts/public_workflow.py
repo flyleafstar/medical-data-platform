@@ -44,6 +44,14 @@ def import_public(audit, folder, manifest):
     audit.query("POST", "/datasets", {"name": "MIMIC-IV 住院与检验", "versionTag": "v1.0.0"})
     audit.new("多模态原件及同源练习件")
     media = audit.tid
+    ids = upload_media(audit, folder, manifest)
+    audit.query("POST", "/datasets", {"name": "公开多模态原件", "versionTag": "v1.0.0",
+                                     "episodeIds": ids})
+    audit.ok("原表、文书、切片和影像接入完成", batches=18, files=169)
+    return mimic, media
+
+
+def upload_media(audit, folder, manifest):
     # Only package files whose digest was verified in prepare(). A local copy,
     # Finder metadata or an unrelated user file must never enter the upload.
     verified = sorted(SRC / entry["path"] for entry in manifest)
@@ -68,10 +76,7 @@ def import_public(audit, folder, manifest):
     episodes = audit.query("GET", "/bootstrap")["episodes"]
     ids = [ep["episodeId"] for ep in episodes if not any(n["noteDomain"] in DERIVED for n in ep["emrNotes"])]
     assert len(ids) == 30
-    audit.query("POST", "/datasets", {"name": "公开多模态原件", "versionTag": "v1.0.0",
-                                     "episodeIds": ids})
-    audit.ok("原表、文书、切片和影像接入完成", batches=18, files=169)
-    return mimic, media
+    return ids
 
 
 def check_labs(episodes, exported=None):
@@ -190,7 +195,7 @@ def corrected_text(notes):
     return scan[:scan.index("Test")] + table + "\n" + scan[scan.index("AcmeLaboratory"):]
 
 
-def verify_sources(audit, original):
+def verify_sources(audit, original, *, project=False):
     """Check the original inputs and resolve the one blocked scan using its paired report."""
     q = audit.query
     q("GET", "/annotations/workspace", expected=410)
@@ -213,7 +218,7 @@ def verify_sources(audit, original):
     if any(i["ruleCode"] == "EMR-OCR-REVIEW" and i["status"] == "OPEN" for i in state["qcIssues"]):
         body = dict(episodeId=scan["episodeId"], docId=doc, revision=scan["ocrRevision"],
                     text=corrected_text(notes), confirmed=True)
-        q("POST", "/datasets", {"name": "未复核扫描件", "episodeIds": [scan["episodeId"]]}, expected=400)
+        q("POST", "/datasets", {"name": "未复核扫描件", "episodeIds": [scan["episodeId"]]}, expected=403 if project else 400)
         q("POST", "/qc/verify-ocr", {**body, "confirmed": False}, expected=400)
         q("POST", "/qc/verify-ocr", {**body, "text": body["text"] + " 13900001111"}, expected=400)
         q("POST", "/qc/verify-ocr", body, client=audit.viewer, expected=403)

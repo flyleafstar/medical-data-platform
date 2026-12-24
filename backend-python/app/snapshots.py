@@ -46,6 +46,7 @@ def basis(conn, tid, selected, study, criteria):
     batches, revisions = set(), set()
     for ep in selected:
         batches.add(ep.get("batchId"))
+        revisions.update(ep.get("_mappingRevisions", ()))
         revisions.update([ep.get("diagnosisRevision"), ep.get("procedureRevision")])
         for group in ("lisDetails", "emrNotes", "pacsSeriesList"):
             for row in ep.get(group, []):
@@ -69,7 +70,11 @@ def freeze(conn, tid, key, selected, splits, study, now, criteria):
 
     version = conn.execute("SELECT version FROM workspace_releases WHERE tenant_id=?", (tid,)).fetchone()
     kind = "study" if study else "clinical"
-    if study:
+    if selected and "_selected" in selected[0]:
+        kind = "projection"
+        hashes = {ep["episodeId"]: digest(encoded(ep)) for ep in selected}
+        raw = zlib.compress(encoded(selected), 2)
+    elif study:
         hashes = {ref: hashlib.sha256() for ref in splits}
         raw = study_image(conn, tid, splits, hashes)
         hashes = {ref: h.hexdigest() for ref, h in hashes.items()}
@@ -79,11 +84,15 @@ def freeze(conn, tid, key, selected, splits, study, now, criteria):
         raw = zlib.compress(b"[" + b",".join(contents) + b"]", 2)
         hashes = {r["episodeId"]: digest(data) for r, data in zip(rows, contents)}
     proof = basis(conn, tid, selected, study, criteria)
+    if kind == "projection":
+        proof["batches"] = criteria["sources"]
     manifest = {"kind": kind, "splits": splits, "rows": hashes, "basis": proof}
     position = conn.execute("SELECT coalesce(max(position),0) FROM feed_events WHERE tenant_id=?", (tid,)).fetchone()[0]
     meta = {"batches": len(proof["batches"]), "rules": len(proof.get("rules", [])), "mappings": len(proof.get("mappings", [])),
             "basisHash": digest(encoded(proof)), "feedPosition": position, "kind": kind, "sha256": digest(encoded(manifest)), "payloadHash": digest(raw),
             "version": version[0] if version else 1, "createdAt": now, "bytes": len(raw)}
+    if kind == "projection":
+        meta["records"] = sum(len(r["_selected"]) for r in selected)
     if study:
         meta["sourceHash"] = proof["sourceHash"]
     conn.execute("INSERT INTO dataset_snapshots VALUES (?,?,?,?,?)",
@@ -115,6 +124,8 @@ def read(conn, tid, ds, *, metadata=False):
 def clinical(conn, tid, ds, current):
     from app.governance import RequestError
 
+    if ds["stats"].get("snapshot", {}).get("kind") == "projection":
+        raise RequestError(403, "项目快照只可按已核准的取数清单访问")
     live = {e["episodeId"]: e for e in current}
     payload = read(conn, tid, ds)
     if payload is None:

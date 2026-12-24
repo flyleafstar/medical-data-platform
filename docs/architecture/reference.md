@@ -1,5 +1,7 @@
 # 接口与数据表索引
 
+> 本文及原配图、PDF 记录历史基线。当前新项目各自接入，按数据集版本发布。请先看[项目隔离、统一复核与 AI 辅助映射](../project-governance-ai.md)。
+
 [架构总览](README.md) · [全链路](data-flow.md) · [字段字典 CSV](columns.csv) · [部署和验收](operations.md)
 
 查接口先确定前缀。同名的 `/batches`、`/records`、`/exports` 在院内和科研侧管理不同对象，方法及权限也可能不同。下表中 `{id}` 等为路径参数。正文仅列业务语义，不含凭据或业务行。

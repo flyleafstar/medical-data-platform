@@ -148,6 +148,13 @@ class Plan:
                 self.errors.append("当前范围没有质控通过的成员")
             if self.gov and self.gov["counts"]["orphans"]:
                 self.errors.append("治理范围仍有待关联资料")
+        if self.gov and index.ctl.space and any(t["state"] not in ("APPROVED", "CANCELLED") for t in index.tasks[self.id]):
+            pending = [json.loads(r[0])["batchId"] for r in x.rows(
+                "SELECT proposal FROM standard_changes WHERE tenant_id=? AND status='PENDING'")]
+            if any(b in self.gov["sources"] for b in pending):
+                self.errors.append("本批次还有标准映射待复核，请先核对")
+            if x.rows("SELECT 1 FROM quality_changes WHERE tenant_id=? AND status='PENDING'").fetchone():
+                self.errors.append("本项目还有质控规则待复核，请先核对")
         self.target = set(self.valid)
         self.scope = fingerprint([gid, c.checksums.get(gid), ref, sorted(self.target), project["mode"],
                                   index.reviewed_data(self.target)])
@@ -175,15 +182,18 @@ class Plan:
             risk = "任务批次已暂停或失效"
         total, done = len(self.total), len(self.valid)
         proof = self.scope
-        stale = state in ("APPROVED", "SUBMITTED") and proof != task["evidence"]
-        if stale:
+        checkpoint = state in ("APPROVED", "SUBMITTED") or (state == "WORKING" and task["evidence"])
+        if checkpoint and proof != task["evidence"]:
             state = "OUTDATED"
         if risk and state != "CANCELLED":
             self.errors.append(risk)
         if state != "CANCELLED":
             self.checked = state == "APPROVED" and not risk
         submit = not risk and total > 0 and done > 0
-        return {"id": task["task_id"], "projectId": self.id, "kind": kind, "batchId": bid,
+        phase = "FUSION" if state == "WORKING" and task["evidence"] else "GOVERN"
+        if state in ("SUBMITTED", "APPROVED"):
+            phase = "REVIEW"
+        return {"phase": phase, "id": task["task_id"], "projectId": self.id, "kind": kind, "batchId": bid,
                 "title": task["title"], "assigneeId": task["assignee_id"], "assignee": task["assignee_name"],
                 "due": task["due"], "instructions": task["instructions"], "feedback": task["feedback"],
                 "reviewedBy": task["reviewed_by"], "state": state, "revision": task["revision"],
@@ -198,16 +208,19 @@ class Plan:
         if self.errors:
             return "BLOCKED"
         if not self.ready:
-            return "REVIEW" if any(t["state"] == "SUBMITTED" for t in self.active) else "GOVERN"
+            return next((t["phase"] for t in self.active), "GOVERN")
         if not self.datasets or self.idx.versions[self.datasets[0]]["evidence"] != self.proof:
             return "FREEZE"
         key = self.datasets[0]
         if key not in self.idx.items or self.idx.items[key]["inactive"]:
             return "ARCHIVED_VERSION"
         ctl = self.idx.ctl
-        if not ctl.published:
+        release = ctl.conn.execute("SELECT status,revision FROM dataset_releases WHERE tenant_id=? AND dataset_id=?",
+                                   (ctl.tid, key)).fetchone() if ctl.space else None
+        if not (release[0] == "PUBLISHED" if release else ctl.published):
             return "PUBLISH"
-        exports = [x for x in self.idx.exports[key] if x["version"] == ctl.release["version"] and not x["legacyFormat"]]
+        version = release[1] if release else ctl.release["version"]
+        exports = [x for x in self.idx.exports[key] if x["version"] == version and not x["legacyFormat"]]
         if any(x["state"] in ("PENDING_FIRST", "PENDING_SECOND") for x in exports):
             return "APPROVAL"
         if any(x["downloads"] for x in exports):

@@ -284,6 +284,8 @@ def run(ctl, code, rows, watermark, dry, token):
         conn.execute("""INSERT INTO import_batches(batch_id,tenant_id,package_name,source_type,source_dept,modalities_json,
              parsed_record_cnt,parse_status,created_by,created_at) VALUES (?,?,?,'INCREMENTAL','院内增量',?,?,'STAGED',?,?)""",
              (batch, tid, f"{code} · {watermark + 1} 至 {cursor}", json.dumps(sorted(domains)), affected, ctl.actor.name, now))
+        from app.standards import retire_missing
+        retire_missing(ctl)
         ctl.changed("/feeds/run")
     return {**result, "status": "APPLIED" if affected else "UNCHANGED", "runId": batch, "batchId": batch if affected else None}
 

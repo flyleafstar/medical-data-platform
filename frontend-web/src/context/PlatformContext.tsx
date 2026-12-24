@@ -155,14 +155,14 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & 
       {error ? <>
         <p role="alert">{error}</p>
         <button className="btn btn-primary" onClick={() => location.reload()}>重新连接</button>{" "}
-        <a className="btn" href="/research/">打开默认科研库</a>
+        <a className="btn" href="/research/">返回项目与任务</a>
       </> : <p role="status">正在读取科研库及发布状态…</p>}
       <p><a href="/">返回院内工作台</a></p>
     </main>;
   }
   return (
     <PlatformContext.Provider value={{
-      ...props, canEdit, board, index, release, reload, activeTenant, tenants, switchTenant, createWorkspace,
+      ...props, canEdit: activeTenant.projectDuty ? ["OWNER","GOVERN"].includes(activeTenant.projectDuty) : canEdit, board, index, release, reload, activeTenant, tenants, switchTenant, createWorkspace,
       toasts, notify, reportError, drawerEpisode, openEpisodeDrawer: setDrawerEpisode,
       closeEpisodeDrawer: () => setDrawerEpisode(null), refreshTrigger, bumpRefresh,
     }}>

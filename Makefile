@@ -4,7 +4,20 @@ PUBLIC_PYTHON := ai-ascend-qwen/.venv/bin/python
 ONCOLOGY_PYTHON := .runtime/oncology/venv/bin/python
 ONCOLOGY_STUDY ?= both
 ONCOLOGY_ARGS ?=
-.PHONY: oncology-data oncology-deps oncology-images oncology-verify oncology-check oncology-browser oncology-receipts oncology-report batch-browser project-check project-browser project-oncology
+.PHONY: oncology-data oncology-deps oncology-images oncology-verify oncology-check oncology-browser oncology-receipts oncology-report batch-browser project-check project-browser project-oncology project-spaces-check project-spaces-browser project-studies-check
+
+.PHONY: model-install model-serve model-start model-stop model-check model-api-check learning-check
+model-install model-serve model-start model-stop:
+	$(PUBLIC_PYTHON) scripts/governance_model.py $(patsubst model-%,%,$@)
+
+learning-check:
+	bash scripts/oncology_browser.sh learning
+
+model-api-check:
+	bash scripts/oncology_browser.sh api-check
+
+model-check:
+	PILOT_MAPPING_CONFIG="$(CURDIR)/.runtime/governance-model/local.json" CHECK_LOCAL_MODEL=1 $(MAKE) project-spaces-check project-spaces-browser learning-check
 
 save:
 	bash scripts/save.sh
@@ -73,6 +86,15 @@ public-workflow:
 
 project-check:
 	bash -c 'source scripts/toolchain-env.sh && $(PUBLIC_PYTHON) -u scripts/project_check.py'
+
+project-spaces-check:
+	bash -c 'source scripts/toolchain-env.sh && $(PUBLIC_PYTHON) -u scripts/project_spaces_check.py'
+
+project-studies-check:
+	bash -c 'source scripts/toolchain-env.sh && $(PUBLIC_PYTHON) -u scripts/project_studies_check.py'
+
+project-spaces-browser:
+	bash scripts/oncology_browser.sh spaces
 
 records-browser:
 	bash scripts/oncology_browser.sh records

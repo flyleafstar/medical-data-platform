@@ -293,6 +293,23 @@ CREATE TABLE IF NOT EXISTS qc_rules (
     PRIMARY KEY (tenant_id, rule_code)
 );
 
+CREATE TABLE IF NOT EXISTS quality_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    rule_code TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('PENDING','APPROVED','REJECTED','WITHDRAWN')),
+    proposal TEXT NOT NULL,
+    author TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    submitted TEXT NOT NULL,
+    reviewer TEXT,
+    reviewer_name TEXT,
+    reviewed TEXT,
+    reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_quality_review ON quality_changes(tenant_id,rule_code) WHERE status='PENDING';
+CREATE INDEX IF NOT EXISTS quality_history ON quality_changes(tenant_id,id);
+
 CREATE TABLE IF NOT EXISTS qc_issue_resolutions (
     issue_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
@@ -320,6 +337,19 @@ CREATE TABLE IF NOT EXISTS concept_mappings (
 );
 
 -- An approval supersedes only the same source key. Prior revisions remain readable.
+CREATE TABLE IF NOT EXISTS mapping_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    author TEXT NOT NULL,
+    model TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created TEXT NOT NULL,
+    items TEXT NOT NULL,
+    submitted TEXT
+);
+CREATE INDEX IF NOT EXISTS project_mapping_runs ON mapping_runs(tenant_id,id);
+
 CREATE TABLE IF NOT EXISTS standard_changes (
     id INTEGER PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -515,6 +545,49 @@ CREATE TABLE IF NOT EXISTS project_versions (
     created_at TEXT NOT NULL,
     PRIMARY KEY (tenant_id, dataset_id),
     FOREIGN KEY (tenant_id, project_id) REFERENCES research_projects(tenant_id, project_id)
+);
+-- Dedicated projects reuse the tenant boundary of every clinical table, including files and feeds.
+CREATE TABLE IF NOT EXISTS project_spaces (
+    tenant_id TEXT PRIMARY KEY REFERENCES workspaces(tenant_id),
+    project_id TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    approved_by TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (tenant_id,project_id) REFERENCES research_projects(tenant_id,project_id)
+);
+CREATE TABLE IF NOT EXISTS project_members (
+    tenant_id TEXT NOT NULL REFERENCES project_spaces(tenant_id),
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    duty TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_member ON project_members(user_id,role);
+CREATE TABLE IF NOT EXISTS project_cohorts (
+    tenant_id TEXT NOT NULL REFERENCES project_spaces(tenant_id),
+    cohort_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    criteria TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    members TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,cohort_id),
+    UNIQUE(tenant_id,name)
+);
+CREATE TABLE IF NOT EXISTS dataset_releases (
+    tenant_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'DRAFT',
+    frozen_by TEXT NOT NULL,
+    manifest_hash TEXT NOT NULL,
+    reviewer TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,dataset_id),
+    FOREIGN KEY (tenant_id,dataset_id) REFERENCES project_versions(tenant_id,dataset_id)
 );
 CREATE TABLE IF NOT EXISTS audit_chain (
     audit_id INTEGER PRIMARY KEY AUTOINCREMENT,

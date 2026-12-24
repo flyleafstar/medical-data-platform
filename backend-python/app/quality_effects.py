@@ -1,0 +1,101 @@
+"""Project-level deltas. Persist counts and membership digests, never rows or patient identifiers."""
+from collections import Counter
+import json
+
+from app.batch_index import fingerprint
+from app.fusion_service import compute_tenant_multimodal_state
+from app.governance import RequestError, positive_int
+from app.quality_advisor import EDITION, measure, require_project
+from app.quality_checks import CHECKS, DETAILS, IDENTIFIER, definition, supported
+
+
+def population(episodes, domain, local=""):
+    def rows(ep):
+        if domain == "HIS":
+            return [ep] if "HIS" in ep["modalitiesBitmap"] else []
+        return ep[DETAILS[domain]]
+    return fingerprint(sorted((ep["episodeId"], ep["personId"], r["batchId"], r[IDENTIFIER[domain]])
+                              for ep in episodes for r in rows(ep) if not local or r["localCode"] == local))
+
+
+def activity(ctl, episodes):
+    counts = Counter(runs=0, queued=0, skipped=0, compared=0, agreed=0, suggested=0, held=0,
+                     pending=0, approved=0, rejected=0, applied=0, rows=0)
+    for raw, in ctl.conn.execute("SELECT items FROM mapping_runs WHERE tenant_id=?", (ctl.tid,)):
+        counts["runs"] += 1
+        for item in json.loads(raw):
+            counts[{"WAIT":"queued","SKIP":"skipped","AGREE":"agreed","SUGGEST":"suggested","HOLD":"held"}[item["status"]]] += 1
+            counts["compared"] += int(item["called"])
+    applied = Counter(r["mappingRevision"] for ep in episodes for r in ep["lisDetails"] if r.get("mappingRevision"))
+    for key, status in ctl.conn.execute("""SELECT id,status FROM standard_changes
+            WHERE tenant_id=? AND json_extract(proposal,'$.mappingRunId') IS NOT NULL""", (ctl.tid,)):
+        counts[status.lower()] += 1
+        if key in applied:
+            counts["applied"] += 1
+            counts["rows"] += applied[key]
+    return dict(counts)
+
+
+def snapshot(ctl, mapped=True):
+    state = compute_tenant_multimodal_state(ctl.conn, ctl.tid, apply_mappings=mapped)
+    episodes = state["episodes"]
+    scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=? ORDER BY rule_code",
+                                                (ctl.tid,)) if "@" in code and supported(code)]
+    stats = {k: measure(ctl.tid, k, episodes, [])[0]["stats"] for k in (*CHECKS, *scoped)}
+    scope = {d: population(episodes, d) for d in IDENTIFIER}
+    for local in {code.partition("@")[2] for code in scoped}:
+        scope["LIS@" + local] = population(episodes, "LIS", local)
+    return dict(edition=EDITION, version=ctl.release["version"], stats=stats, scope=scope, events=len(episodes),
+                unlinked=len(state["orphanRecords"]), activity=activity(ctl, episodes) if mapped else None)
+
+
+def baselines(ctl):
+    return [dict(id=r[0], date=r[1], version=r[2], author=r[3]) for r in ctl.conn.execute("""
+        SELECT audit_id,created_at,json_extract(diff_summary_json,'$.version'),operator_name
+        FROM audit_chain WHERE tenant_id=? AND action_code='QUALITY_BASELINE' ORDER BY audit_id DESC""", (ctl.tid,))]
+
+
+def previous(ctl, key):
+    row = ctl.conn.execute("""SELECT diff_summary_json FROM audit_chain
+        WHERE tenant_id=? AND audit_id=? AND action_code='QUALITY_BASELINE'""", (ctl.tid,key)).fetchone()
+    if not row:
+        raise RequestError(404, "本项目未找到该对照基线")
+    return json.loads(row[0])
+
+
+def handle(ctl, route, body):
+    require_project(ctl)
+    save = route == "POST /qc/baseline"
+    if save and not ctl.actor.editor:
+        raise RequestError(403, "请由治理人员保存基线")
+    if set(body) - ({"proof"} if save else {"baselineId"}):
+        raise RequestError(400, "只可选择本项目的基线或当前试算结果")
+    history = baselines(ctl)
+    key = positive_int(body,"baselineId",2**63-1) if "baselineId" in body else None
+    before = previous(ctl,key) if key else None
+    after = snapshot(ctl)
+    proof = fingerprint([ctl.tid, ctl.actor.id, after])
+    if save:
+        if body.get("proof") != proof:
+            raise RequestError(409, "项目数据或治理进度已变化，请刷新后再保存")
+        if not any(s["records"] for s in after["stats"].values()):
+            raise RequestError(409, "暂无已关联资料，不能保存空基线")
+        if history:
+            last = previous(ctl,history[0]["id"])
+            if all(last.get(k)==v for k,v in after.items()):
+                return {"id":history[0]["id"],"existing":True}
+        return {"id":ctl.audit("QUALITY_BASELINE",ctl.tid,after)["auditId"]}
+    if before is None:
+        before = snapshot(ctl,False)
+    rows = []
+    for code, current in after["stats"].items():
+        domain, name = definition(code)
+        prior = before["stats"].get(code)
+        _, mark, local = code.partition("@")
+        group = domain + mark + local
+        same = bool(prior and before["edition"]==after["edition"] and prior["records"]==current["records"]
+                    and before["scope"].get(group)==after["scope"][group])
+        rows.append(dict(code=code,name=name,before=prior,after=current,comparable=same,
+                         reduction=prior["hits"]-current["hits"] if same else None))
+    return dict(proof=proof, history=history, baselineId=key, version=after["version"], events=after["events"],
+                unlinked=after["unlinked"], activity=after["activity"], rows=rows)

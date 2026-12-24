@@ -7,7 +7,7 @@ export type CenterName = keyof typeof centers;
 export const titles = {govern:"治理"};
 export type TaskKind = keyof typeof titles;
 export const phase:Record<string,string> = {
-  INTAKE:"待接入", BLOCKED:"有阻塞", GOVERN:"治理核验", REVIEW:"待复核",
+  INTAKE:"待接入", BLOCKED:"有阻塞", FUSION:"数据融合", GOVERN:"治理核验", REVIEW:"待复核",
   FREEZE:"待冻结", PUBLISH:"待发布", REQUEST:"可申请导出", APPROVAL:"导出审批中", DOWNLOAD:"待下载",
   DELIVERED:"已交付", PAUSED:"已暂停", ARCHIVED:"已归档", ARCHIVED_VERSION:"版本已归档",
 };
@@ -25,7 +25,7 @@ export type Evidence = {detail:string; date:string; by:string; action:string; co
 export type Delivery = {id:string; version:number; format:string; state:string; approvals:number; downloads:number; limit:number; created:string};
 export type Asset = Batch & {projectId?:string; frozenAt?:number; reviewValid?:boolean; deliveries:Delivery[]};
 export type Task = {
-  id:string; projectId:string; batchId:string; title:string; kind:TaskKind; assignee:string; assigneeId:string;
+  phase?:string; id:string; projectId:string; batchId:string; title:string; kind:TaskKind; assignee:string; assigneeId:string;
   state:string; risk:string; instructions:string; due:string; complete:boolean; total:number; done:number;
   updated:string; feedback:string;
 };
@@ -43,6 +43,7 @@ export type Inventory = {
 };
 export type Preview = {total:number; passed:number; target:number; errors:string[]; inventory:Inventory};
 export type Board = {
+  space?:import("../spaces/model").Space;
   version:number; release:string; projects:Project[]; assets:Asset[]; today:string;
   cohorts:Record<string,string>; defaultCohort:string;
   inventory:Inventory;
@@ -50,7 +51,6 @@ export type Board = {
 export type Outcome = {projectId:string; taskId?:string; datasetId?:string};
 export type Params = Record<string,string | undefined>;
 export type FormSpec =
-  | {type:"create"; source?:Asset}
   | {type:"edit"|"bind"|"freeze"|"pause"|"resume"|"archive"|"restore"; project:Project}
   | {type:"assign"|"submit"|"return"|"approve"; project:Project; task:Task};
 export const active = (p:Project)=>p.state==="ACTIVE";

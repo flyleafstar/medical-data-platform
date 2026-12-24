@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright, expect
-from project_check import pc, workflow, OUT, REASON
+from project_check import pc, workflow, OUT, REASON, old_project
 
 
 def button(page, text):
@@ -84,30 +84,27 @@ class ChromeCheck:
         p.locator(".pc-inspector .pc-badge").get_by_text("已通过" if action=="复核通过" else "已退回",exact=True).wait_for()
 
     def run(self):
+        project="多模态原件核验"
+        dataset=self.audit.query("GET","/datasets")[0]["datasetId"]
+        old_project(self.audit,dataset,project,"2030-09-30")
         op=self.login("operator")
         initial_requests=[]
         op.on("request", lambda r:initial_requests.append(r.url.split("?")[0]))
         self.go(op,"projects")
         assert not any(url.endswith("/bootstrap") for url in initial_requests), "项目总览不得拉取全库明细"
         self.capture(op,"01-libraries")
-        button(op,"用此版本立项").first.click()
-        expect(op.locator("dialog[open] .pc-preview")).to_contain_text("预计入组 30 个事件", timeout=15000)
-        button(op,"关闭对话框").click()
+        expect(button(op,"用此版本立项")).to_have_count(0)
+        expect(op.locator(".pc-project-row.pc-row",has_text=project)).to_contain_text("30")
         link(op,"数据资产中心").click()
         op.locator(".pc-asset-steps button",has_text="科研数据集").click()
         op.locator(".pc-inspector").wait_for()
         self.capture(op,"02-versions")
-        button(op,"用此版本立项").click()
+        expect(button(op,"用此版本立项")).to_have_count(0)
+        self.go(op,"projects")
+        op.locator(".pc-project-row.pc-row",has_text=project).click()
         form=op.locator("dialog[open].pc-dialog")
-        project="多模态原件核验"
-        form.get_by_label("项目名称").fill(project)
-        form.get_by_label("项目目标").fill("核对公开原件的质控、融合和交付批次，排除同源练习件。")
-        form.locator("input[name=due]").fill("2030-09-30")
-        assert not form.get_by_text("标注",exact=False).count()
-        expect(form.locator(".pc-preview")).to_contain_text("预计入组 30 个事件", timeout=10000)
-        expect(form.locator(".pc-preview")).to_contain_text("质控通过 30")
-        self.capture(op,"03-setup")
-        self.confirm(op,"新建项目")
+        assert not op.get_by_text("标注",exact=False).count()
+        self.capture(op,"03-restored")
         op.get_by_role("heading",name=project,exact=True).wait_for()
         project_url=op.url
         pid=parse_qs(urlsplit(project_url).query)["projectId"][0]
@@ -263,10 +260,9 @@ class ChromeCheck:
                 self.capture(op,f"15-{name}-{width}")
             self.go(op,"projects")
             self.capture(op,f"16-portfolio-{width}")
-            button(op,"新建项目").click()
-            op.locator("dialog[open]").get_by_label("选择接入批次").check()
+            link(op,"独立立项").first.click()
+            op.get_by_label("项目名称",exact=True).wait_for()
             self.capture(op,f"17-form-{width}")
-            button(op,"关闭对话框").click()
         op.set_viewport_size({"width":1450,"height":960})
         self.go(op,url)
 

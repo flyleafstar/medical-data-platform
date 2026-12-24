@@ -16,7 +16,7 @@ from app.ingestion_service import MAX_UPLOAD_BYTES
 from app.pilot_bridge import check_sources, import_pilot_records
 from app.search_service import execute_multimodal_search
 from app.seed import DEFAULT_TENANT_ID
-from app import batch_service, oncology_service
+from app import batch_service, oncology_service, project_access
 
 
 def identity(headers) -> Actor:
@@ -67,9 +67,20 @@ class ResearchRoutes:
         return value
 
     def _workspaces(self):
-        workspaces = self.service.list_workspaces()
+        projects = project_access.directory(self.conn, self.principal)
+        spaces = {r[0] for r in self.conn.execute("SELECT tenant_id FROM project_spaces")}
+        workspaces = [w for w in self.service.list_workspaces()
+                      if w["tenantId"] not in spaces or w["tenantId"] in projects]
         for w in workspaces:
             tid = w["tenantId"]
+            if tid in projects:
+                info = projects[tid]
+                w.update(info, projectCount=1, releaseStatus="VERSIONED")
+                if not check_sources(self.service.db, tid, self.sources):
+                    w.update(caseCount=0, datasetCount=0, sourceUnavailable=True, available=False, publishedCount=0)
+                elif not info["available"] or info["projectDuty"] in ("READ","RESEARCH"):
+                    w.update(caseCount=0, datasetCount=w["publishedCount"], description="", ownerName="")
+                continue
             if self.actor.role == "VIEWER":
                 w.update(description="", ownerName="")
             if not check_sources(self.service.db, tid, self.sources):
@@ -153,7 +164,18 @@ class ResearchRoutes:
         if route == "GET /workspaces":
             self._send_envelope(self._workspaces())
             return
+        if route == "GET /projects/home":
+            from app.extraction import SCHEMA
+            self._send_envelope({"workspaces": self._workspaces(), "schema": SCHEMA})
+            return
+        if route in ("POST /projects", "POST /projects/create"):
+            self._send_envelope(project_access.open_project(service, self.actor, self._read_json()))
+            return
         ctl = self.control = Controls(service.db, self.conn, tid, self.actor)
+        if ctl.space:
+            self.actor = ctl.actor
+            body = self._read_json() if self.command != "GET" and self.endpoint != "/ingestion/upload" else {}
+            project_access.guard(ctl, route, body)
         if not check_sources(service.db, tid, self.sources):
             raise RequestError(409, "关联的单院批次已撤回或版本变化，已停止访问该科研库。请切换其他科研库")
         if self.endpoint.split("/")[1] in ("annotations", "preannotation") or self.endpoint in (
@@ -162,6 +184,22 @@ class ResearchRoutes:
             raise RequestError(410, "此功能已停用，请刷新页面进入治理与融合工作台")
         if self.endpoint.split("/")[:3] == ["", "governance", "concepts"] and self.command != "GET":
             raise RequestError(410, "旧版写入已关闭，请在数据标准中提交映射复核")
+        if ctl.space:
+            if route in ("POST /projects/authorize", "POST /projects/resubmit", "POST /projects/member"):
+                self._send_envelope(project_access.update(ctl, self.endpoint.split("/")[-1], body, self.headers))
+                return
+            if route == "GET /projects":
+                self._send_envelope({**project_access.board(ctl), "tenantId": tid, "workspaces": self._workspaces()})
+                return
+            if route in ("POST /projects/cohort", "POST /projects/preview-cohort",
+                 "POST /projects/participants", "POST /projects/preview-extract", "POST /projects/freeze"):
+                from app.extraction import run
+                self._send_envelope(run(ctl, route, body))
+                return
+            if route in ("GET /datasets", "POST /projects/content", "POST /release/publish", "POST /release/revoke"):
+                from app.version_release import handle
+                self._send_envelope(handle(ctl, route, body))
+                return
         if route == "GET /release":
             self._send_envelope(ctl.summary())
             return
@@ -246,6 +284,36 @@ class ResearchRoutes:
             from app.identity import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
             return
+        if route in ("POST /qc/effects", "POST /qc/baseline"):
+            from app import quality_effects
+            self._send_envelope(quality_effects.handle(ctl, route, self._read_json()))
+            return
+        if route in ("GET /qc/scan", "POST /qc/trial", "POST /qc/terms", "POST /qc/propose", "POST /qc/review"):
+            from app import quality_advisor
+            self._send_envelope(quality_advisor.handle(ctl, route, self._read_json(), service))
+            return
+        if route in ("POST /standards/assist", "POST /standards/batch/next", "POST /qc/assist", "POST /qc/draft",
+                     "POST /ingestion/fields"):
+            if route == "POST /ingestion/fields":
+                from app import field_advisor as assistant
+            elif route == "POST /standards/batch/next":
+                from app import mapping_runs as assistant
+            elif route == "POST /qc/draft":
+                from app import quality_drafts as assistant
+            elif route == "POST /qc/assist":
+                from app import quality_advisor as assistant
+                assistant.require_project(ctl)
+            else:
+                from app import mapping_assist as assistant
+            task = assistant.prepare(ctl, self._read_json())
+            if "skip" not in task and not hasattr(self, "advice"):
+                if task["mode"] == "external":
+                    assistant.model.reserve(ctl, task)
+                return task
+            if hasattr(self, "advice") and task != self.advice[0]:
+                raise RequestError(409, "输入或模型已变化，请重新核对")
+            self._send_envelope(assistant.finish(ctl, task, self.advice[1] if hasattr(self, "advice") else {}))
+            return
         if self.endpoint.startswith("/standards/"):
             from app.standards import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
@@ -260,9 +328,12 @@ class ResearchRoutes:
         if self.endpoint.startswith(("/audit/", "/vault/")) and not self.actor.reviewer:
             raise RequestError(403, "需要审核权限")
         if route == "GET /qc/preview":
-            from app.quality_checks import preview
+            from app.quality_checks import preview, supported
             state = compute_tenant_multimodal_state(self.conn, tid)
-            self._send_envelope({"version":ctl.release["version"], "checks":preview(state["episodes"])})
+            scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=?", (tid,))
+                      if ctl.space and "@" in code and supported(code)]
+            self._send_envelope({"version":ctl.release["version"],
+                                 "checks":preview(state["episodes"], project=bool(ctl.space), scoped=scoped)})
             return
         if self.command == "GET":
             self._route_GET()
@@ -291,6 +362,10 @@ class ResearchRoutes:
             result = service.create_workspace(self._read_json())
             self._send_envelope(result)
             return
+        if ctl.space and route == "POST /ingestion/mapping-templates":
+            from app.field_advisor import save
+            self._send_envelope(save(ctl, self._read_json(), service))
+            return
         getattr(self, "_route_" + self.command)()
         ctl.changed(self.endpoint)
 
@@ -305,7 +380,7 @@ class ResearchRoutes:
         if self.endpoint == "/health" and self.command == "GET":
             self._send_envelope({"status": "UP", "engine": "SQLite3 + Python3 + SM3"})
             return
-        self.actor = identity(self.headers)
+        self.principal = self.actor = identity(self.headers)
         tenant = self.headers.get("X-LingShu-Tenant")
         q_tenants = parse_qs(parsed.query).get("tenantId", [])
         if len(q_tenants) > 1 or (tenant and q_tenants and tenant != q_tenants[0]):
@@ -319,7 +394,14 @@ class ResearchRoutes:
         if len(self.body) != size:
             raise RequestError(400, "请求体传输不完整")
         with self.service.db.request_transaction(self.actor) as self.conn:
-            self._route()
+            task = self._route()
+        if task is not None:
+            # Model I/O must never hold the SQLite write lock. Recheck access and inputs afterwards.
+            from app import mapping_model
+            self.advice = (task, mapping_model.predict(task))
+            self.actor = self.principal
+            with self.service.db.request_transaction(self.actor) as self.conn:
+                self._route()
 
     def _handle(self):
         try:

@@ -8,7 +8,7 @@
 .rb-tabs :is(select,a),.rb-pager {margin-left:auto}
 .rb-search input[type=search] {flex:1; min-width:210px}
 .rb-search select {max-width:min(275px,100%)}
-.rb input:not([type=checkbox]),.rb select,.rb-form :is(input:not([type=checkbox]),textarea),.rb-pager input,.rb-options :is(input:not([type=checkbox]),select) {
+.mp-controls select,.mp-select,.rb input:not([type=checkbox]),.rb select,.rb-form :is(input:not([type=checkbox]),textarea),.rb-pager input,.rb-options :is(input:not([type=checkbox]),select) {
   font:inherit; color:var(--text-primary); border:1px solid var(--border-default); padding:7px 9px; border-radius:5px; min-width:0; min-height:34px; background:white
 }
 .rb input[type=checkbox],.rb-form input[type=checkbox] {width:15px; height:15px; accent-color:var(--primary); vertical-align:middle; margin:0 5px 2px 0}
@@ -103,3 +103,21 @@
 @media(max-width:760px) {
   .rb-table.rb-loinc tbody tr td {max-width:none; white-space:normal}
 }
+
+.mp-bar {justify-content:space-between; background:var(--bg-subtle,#f7fafb); border-bottom:1px solid var(--border-default)}
+.mp-next {justify-content:space-between; background:var(--primary-tint); overflow-wrap:anywhere}
+.mp-next>div {flex:1 1 250px; min-width:0}
+.mp-controls {min-width:0; margin:0; padding:0; border:none}
+.mp-controls .rb-grid {margin:0; grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.mp-controls .rb-box .rb-links {margin-block:10px}
+.mp-controls small,.mp-result small {font-size:12px; color:var(--text-secondary)}
+.mp-result {border-left:3px solid var(--primary); background:var(--bg-subtle,#f7fafb); padding:12px; margin-block:14px}
+
+.mp-runs {display:grid; grid-template-columns:minmax(0,1fr); gap:6px; margin-bottom:12px}
+.mp-progress progress {width:100%; height:7px; display:block; margin:10px 0; accent-color:var(--primary)}
+
+.fw-column {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:12px;align-items:center;border-top:1px solid var(--border-light);padding-top:10px}
+.fw-column>div {display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.fw-column select {width:100%;min-width:0}
+.fw-column .btn-link {text-align:left;white-space:normal}
+@media(max-width:540px){.fw-column {grid-template-columns:1fr;gap:5px}}

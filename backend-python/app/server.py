@@ -25,7 +25,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.research_routes import ResearchRoutes, RequestError
-from app.quality_checks import CHECKS, BUILTIN
+from app.quality_checks import BUILTIN, ADVISORY, definition, supported
 from app.crypto_utils import deidentify_clinical_text, now_str, sm3_hex  # noqa: E402
 from app.dataset_service import (  # noqa: E402
     create_research_dataset,
@@ -240,7 +240,7 @@ class ResearchPlatformService:
                     {
                         "ruleCode": r["rule_code"],
                         "executable": r["rule_code"] in BUILTIN or
-                                      (r["rule_code"] in CHECKS and r["engine_expr_type"] == "LOCAL"),
+                                      (supported(r["rule_code"]) and r["engine_expr_type"] == "LOCAL"),
                         "targetDomain": r["target_domain"],
                         "dimension": r["dimension"],
                         "ruleName": r["rule_name"],
@@ -317,7 +317,8 @@ class ResearchPlatformService:
             "connections": conns if tid == DEFAULT_TENANT_ID else [],
             "importBatches": batches,
             "mappingTemplates": templates,
-            "targetFields": {domain: {name:aliases[-1] for name,aliases in fields.items()}
+            "targetFields": {domain: {name:"患者关联键" if name in ("id_card","pat_id_card") else aliases[-1]
+                                      for name,aliases in fields.items()}
                              for domain, fields in FIELD_MAPS.items()},
             "episodes": fused["episodes"],
             "orphanRecords": fused["orphanRecords"],
@@ -358,7 +359,7 @@ class ResearchPlatformService:
             self.db.append_audit(conn, tid, "INGESTION", "CHANNEL_INCREMENTAL_SYNC", conn_id or syxh, "林主治医师", {"syxh": syxh, "channel": channel})
         return {"stagedCount": 1, "newSyxh": syxh}
 
-    def save_mapping_template(self, tenant_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def save_mapping_template(self, tenant_id: str, payload: dict[str, Any], *, strict=False) -> dict[str, Any]:
         tid = self._ensure_tenant_exists(tenant_id)
         ts = now_str()
         tpl_id = "TPL_" + uuid.uuid4().hex
@@ -370,12 +371,18 @@ class ResearchPlatformService:
         fields = validated_mapping(domain, payload.get("mappings"))
         mappings = [{"sourceColumn":src,"targetField":target,"sampleValue":"","autoMatched":False}
                     for src, target in fields.items()]
+        if strict:
+            mappings[0]["strict"] = True
+            for item, raw in zip(mappings, payload["mappings"]):
+                if raw.get("adviceId"):
+                    item["adviceId"] = raw["adviceId"]
         with self.db.session() as conn:
             conn.execute("""INSERT INTO mapping_templates (template_id,tenant_id,template_name,source_domain,
                 vendor_tag,mappings_json,created_by,updated_at) VALUES (?,?,?,?,?,?,?,?)""",
                 (tpl_id,tid,name,domain,vendor,json.dumps(mappings,ensure_ascii=False),self.db.actor_name,ts))
             self.db.append_audit(conn, tid, "INGESTION", "SAVE_MAPPING_TEMPLATE", tpl_id, self.db.actor_name,
-                                 {"domain":domain,"columns":sum(bool(v) for v in fields.values())})
+                                 {"domain":domain,"columns":sum(bool(v) for v in fields.values()),
+                                  "suggestions":[m["adviceId"] for m in mappings if "adviceId" in m]})
         return {
             "templateId": tpl_id,
             "templateName": name,
@@ -393,9 +400,11 @@ class ResearchPlatformService:
         if not isinstance(enabled, bool) or not isinstance(code, str):
             raise ValueError("请指定规则与启用状态")
         with self.db.session() as conn:
+            if (code in ADVISORY or "@" in code) and not conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?", (tid,)).fetchone():
+                raise RequestError(403, "限定范围和对照表覆盖检查需要在独立项目内送审")
             row = conn.execute("SELECT * FROM qc_rules WHERE tenant_id=? AND rule_code=?", (tid,code)).fetchone()
             if row:
-                if code not in BUILTIN and (code not in CHECKS or row["engine_expr_type"] != "LOCAL"):
+                if code not in BUILTIN and (not supported(code) or row["engine_expr_type"] != "LOCAL"):
                     raise ValueError("该历史规则仅保存了配置，暂不支持执行")
                 if "expectedVersion" in payload:
                     raise RequestError(409, "此检查已配置，请在列表操作")
@@ -409,13 +418,14 @@ class ResearchPlatformService:
                 severity = row["severity"]
             else:
                 severity = payload.get("severity")
-                if code not in CHECKS or severity not in ("WARNING","BLOCKER"):
+                if not supported(code) or severity not in ("WARNING","BLOCKER") or "@" in code and severity != "WARNING":
                     raise ValueError("请选择支持的本地质控检查和级别")
                 version = conn.execute("SELECT version FROM workspace_releases WHERE tenant_id=?", (tid,)).fetchone()
                 if not version or version[0] != payload.get("expectedVersion"):
                     raise RequestError(409, "科研库已更新，请重新预检后确认")
-                domain, name, _ = CHECKS[code]
-                dimension = "规范性" if code.startswith("STD-") else "合理性" if code=="LAB-RANGE" else "完整性"
+                domain, name = definition(code)
+                base = code.partition("@")[0]
+                dimension = "规范性" if base.startswith("STD-") or base in ADVISORY else "合理性" if base=="LAB-RANGE" else "完整性"
                 conn.execute("""INSERT INTO qc_rules (rule_code,tenant_id,target_domain,dimension,rule_name,
                     engine_expr_type,rule_expression,clean_operator_code,severity,enabled,updated_at)
                     VALUES (?,?,?,?,?,'LOCAL',?,'CHECK_SOURCE',?,?,?)""",

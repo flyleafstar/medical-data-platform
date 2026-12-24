@@ -10,9 +10,9 @@ import { Empty, History, Pager, Progress, Status, useCenter } from "./shared";
 
 type Inspection = {ref:string;pass:boolean;inScope:boolean;flagged:boolean};
 
-function InspectionList({p,t}:{p:Project;t:Task}){
-  const {study,tid,board}=useCenter();
-  const {openEpisodeDrawer,reportError}=usePlatform();
+export function InspectionList({p,t}:{p:Project;t:Task}){
+  const {openEpisodeDrawer,reportError,board,activeTenant}=usePlatform();
+  const tid=activeTenant.tenantId,study=activeTenant.oncologyStudy;
   const [opening,setOpening]=useState("");
   const [data,setData]=useState<Paged<Inspection>>();
   const [term,search]=useState("");
@@ -29,7 +29,7 @@ function InspectionList({p,t}:{p:Project;t:Task}){
     },160);
     return ()=>{live=false;window.clearTimeout(timer);};
   },[p.id,p.token,t.id,term,page,filter]);
-  const cohort=board.assets.find(a=>a.id===t.batchId)?.cohort;
+  const cohort=board?.assets.find(a=>a.id===t.batchId)?.cohort;
   async function openRecord(ref:string){
     setOpening(ref);
     try{

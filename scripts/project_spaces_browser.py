@@ -1,0 +1,584 @@
+"""Exercise the isolated-project UI against a disposable Java pilot and the two public source batches."""
+import csv
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+from playwright.sync_api import sync_playwright, expect
+from project_browser import ChromeCheck, button, link
+from project_spaces_check import pc, prepare, OUT, SCOPE, authorize, new_account
+
+NAME = "MIMIC-IV Demo · 住院检验研究"
+
+
+def nav(page, name):
+    page.locator(".sidebar-nav a").filter(has_text=name).click()
+    page.get_by_role("heading", name=name, exact=True).first.wait_for()
+
+
+def ready(page):
+    page.locator("fieldset:not([disabled])").first.wait_for()
+    page.wait_for_load_state("networkidle")
+    expect(page.locator("[role=alert]")).to_have_count(0)
+
+
+class Workflow(ChromeCheck):
+    def home(self, page):
+        self.last = page
+        page.goto("/research/", wait_until="networkidle")
+        page.locator(".app-content").wait_for()
+
+    def row(self, page):
+        return page.locator(".sp-list-row").filter(has_text=NAME)
+
+    def goto(self, page, step):
+        self.home(page)
+        self.row(page).get_by_role("link", name=NAME).click()
+        ready(page)
+        nav(page, step)
+
+    def configure(self, p):
+        self.home(p)
+        link(p, "＋ 新建项目").click()
+        p.get_by_label("项目名称").fill(NAME)
+        p.get_by_label("研究目的").fill("软件验收，核对公开样本的检验字段和记录范围。")
+        for key in ("患者代号", "事件代号", "项目编码", "数值结果", "单位", "检验时间"):
+            p.get_by_role("checkbox", name=key, exact=True).check()
+        self.capture(p, "01-scope")
+        button(p, "创建独立项目").click()
+        ready(p)
+        for user in ("review_a","review_b","viewer","steward","doctor"):
+            p.get_by_label("选择账号").select_option(label="验收 "+user)
+            if user=="doctor":
+                p.get_by_label("项目岗位").select_option("RESEARCH")
+            button(p, "添加成员").click()
+            ready(p)
+            p.get_by_text("验收 "+user, exact=True).first.wait_for()
+        self.capture(p, "02-members")
+
+    def permit(self, p):
+        self.home(p)
+        self.row(p).get_by_role("link",name="范围待审 →").click()
+        p.get_by_label("审核意见").fill("同意本次项目的检验取数范围")
+        button(p,"批准范围").click()
+        ready(p)
+        self.capture(p,"03-authorized")
+
+    def ingest(self,p,folder):
+        self.last=p
+        p.reload()
+        nav(p,"数据接入")
+        for name in ("stays.zip","labs.zip"):
+            p.locator("input[type=file]").set_input_files(folder/name)
+            button(p,"导入批次").click()
+            ready(p)
+            p.get_by_role("checkbox", name=name).check()
+        self.capture(p, "04-ingest")
+        button(p,"建立治理批次").click()
+        ready(p)
+        p.get_by_label("治理负责人").select_option(label="验收 steward")
+        button(p,"转派任务").click()
+        ready(p)
+
+    def mobile(self,p,label):
+        p.set_viewport_size({"width":390,"height":844})
+        assert not p.get_by_role("dialog").evaluate("el=>[...el.querySelectorAll('fieldset,.drawer-body')].some(x=>x.scrollWidth>x.clientWidth+1)")
+        self.capture(p,label)
+        p.set_viewport_size({"width":1450,"height":960})
+
+    def effects(self,p,before=False):
+        button(p,"治理效果").click()
+        d=p.get_by_role("dialog",name="治理效果")
+        expect(d).to_contain_text("0.0% → "+("0.0%" if before else "62.8%"), timeout=30000)
+        if before:
+            button(d,"保存当前基线").click()
+            expect(d).to_contain_text("已保存当前基线",timeout=25000)
+            expect(d.get_by_label("选择对照").locator("option")).to_have_count(2,timeout=25000)
+            self.capture(p,"qa-before")
+        else:
+            d.get_by_label("选择对照").select_option(index=1)
+            expect(d).to_contain_text("关联记录、事件或患者归属改变", timeout=25000)
+            expect(d).to_contain_text("减少 49,843 条")
+            with p.expect_download() as dl:
+                button(d,"下载汇总 CSV").click()
+            rows=list(csv.reader(io.StringIO(dl.value.path().read_text(encoding="utf-8-sig"))))
+            lab=next(r for r in rows if len(r)>2 and r[2]=="STD-LAB")
+            assert lab[1].startswith("基线 #") and lab[4:6]==["79307","79307"] and lab[8:13]==["79307","29464","252","100","49843"]
+            self.capture(p,"qa-effects")
+            self.mobile(p,"qa-mobile-effects")
+        button(d,"关闭").click()
+
+    def compose(self,p,local):
+        button(p,"起草质控规则").click()
+        p.get_by_label("用一句话描述检查").fill("如果检验原码 50868 缺少 LOINC 编码，就提示")
+        button(p,"本机 AI 起草" if local else "用本地模板起草").click()
+        expect(p.get_by_label("检查类型")).to_have_value("STD-LAB",timeout=30000)
+        expect(p.get_by_label("限定检验原码")).to_have_value("50868")
+        self.capture(p,"qa-draft")
+        self.mobile(p,"qa-mobile-draft")
+        button(p,"试跑并核对影响").click()
+        d=p.get_by_role("dialog",name="质控规则试跑")
+        expect(d).to_contain_text("命中 2,336 / 2,336 条",timeout=25000)
+        expect(d).to_contain_text("本机模型" if local else "本地模板")
+        expect(d.get_by_label("执行级别")).to_have_count(0)
+        self.capture(p,"qa-preview")
+        d.locator(".qa-terms a").first.click()
+        expect(p.locator(".rb-table tbody tr")).to_contain_text("Anion Gap",timeout=20000)
+        link(p,"返回质控试跑 →").click()
+        expect(d).to_contain_text("STD-LAB@50868",timeout=30000)
+        expect(d).to_contain_text("仅提示，尚未生效")
+        self.mobile(p,"qa-return")
+        button(d,"关闭").click()
+
+    def batch(self,p):
+        dialog=p.get_by_role("dialog",name="检验映射批量比对")
+        button(p,"AI 批量比对").click()
+        expect(dialog).to_contain_text("本批 50 项")
+        button(dialog,"开始比对").click()
+        button(dialog,"暂停比对").click()
+        button(dialog,"继续比对").wait_for()
+        self.capture(p,"qa-paused")
+        button(dialog,"关闭").click()
+        button(p,"AI 批量比对").click()
+        history=dialog.get_by_label("本项目比对记录")
+        history.select_option(index=1)
+        button(dialog,"继续比对").wait_for()
+        progress=dialog.get_by_role("progressbar").get_attribute("value")
+        history.select_option("0")
+        button(dialog,"开始比对").wait_for()
+        history.select_option(index=1)
+        expect(dialog.get_by_role("progressbar")).to_have_attribute("value",progress)
+        button(dialog,"继续比对").click()
+        expect(dialog).to_contain_text("已处理 50 / 50 项 · 调用模型 36 项",timeout=360000)
+        expect(dialog.get_by_label("本项目比对记录").locator("option:checked")).to_contain_text("50 项完成")
+        self.capture(p,"qa-compared")
+        dialog.get_by_label("比对结果").select_option("待核实")
+        self.mobile(p,"qa-mobile-held")
+        dialog.get_by_label("比对结果").select_option("有候选")
+        select=dialog.get_by_role("button",name="勾选词典一致项")
+        n=int(select.inner_text().split("(")[1][:-1])
+        assert 0<n<=36
+        select.click()
+        button(dialog,"预览送审范围").click()
+        expect(dialog).to_contain_text(f"送审前核对 · {n} 项")
+        self.capture(p,"qa-batch-preview")
+        button(dialog,"返回选择").click()
+        button(dialog,"预览送审范围").click()
+        button(dialog,"确认提交独立复核").click()
+        dialog.wait_for(state="hidden")
+        if n<36:
+            button(p,"规则试跑").click()
+            button(p,"试跑当前规则").click()
+            button(p,f"提交全部 {36-n} 项候选，等待独立复核").click()
+
+    def mapping(self,p,review):
+        link(p,"标准映射").click()
+        button(p,"MIMIC 高频核对 · 50").click()
+        p.get_by_text("优先试跑 36 项",exact=False).wait_for()
+        self.capture(p,"05a-standards")
+        button(p,"查看建议范围").click()
+        expect(p.get_by_role("dialog")).to_contain_text("36 个词条 · 49,843 条源记录")
+        button(p,"关闭").click()
+        p.get_by_label("检索标准映射").fill("50931")
+        button(p,"映射").click()
+        dialog=p.get_by_role("dialog")
+        expect(dialog).to_contain_text("OMOP 3004501")
+        if os.getenv("CHECK_LOCAL_MODEL")=="1":
+            button(p,"AI 比对候选").click()
+            dialog.get_by_text("2345-7 候选与规则一致",exact=False).wait_for()
+        self.capture(p,"05b-compare")
+        dialog.get_by_role("link",name="查看",exact=False).first.click()
+        p.get_by_text("限定来源",exact=False).wait_for()
+        self.capture(p,"05c-origin")
+        link(p,"返回标准映射").click()
+        button(p,"MIMIC 高频核对 · 50").click()
+        button(p,"规则试跑").click()
+        if os.getenv("CHECK_LOCAL_MODEL")=="1":
+            p.get_by_label("用一句话起草条件").fill("只看葡萄糖，单位 mg/dL，找能映射的项目")
+            button(p,"AI 起草规则").click()
+            p.get_by_text("已整理为规则草案",exact=False).wait_for()
+        else:
+            expect(dialog).to_contain_text("未启用模型")
+            dialog.get_by_role("combobox",name="检验项目").select_option("葡萄糖")
+            dialog.get_by_role("combobox",name="单位写法").select_option("mg/dL")
+        button(p,"试跑当前规则").click()
+        dialog.get_by_text("全部 1 项",exact=True).wait_for(state="attached")
+        self.capture(p,"05d-rule")
+        p.set_viewport_size({"width":390,"height":844})
+        assert not dialog.evaluate("el=>[...el.querySelectorAll('fieldset,.drawer-body')].some(x=>x.scrollWidth>x.clientWidth+1)")
+        self.capture(p,"05e-mobile-rule")
+        p.set_viewport_size({"width":1450,"height":960})
+        button(p,"重置").click()
+        button(p,"试跑当前规则").click()
+        expect(dialog).to_contain_text("可送审 49,843 条")
+        expect(dialog).to_contain_text("待核实 · 16,135 条")
+        self.capture(p,"05f-trial")
+        if os.getenv("CHECK_LOCAL_MODEL")=="1":
+            button(p,"关闭").click()
+            self.batch(p)
+        else:
+            button(p,"提交全部 36 项候选，等待独立复核").click()
+        dialog.wait_for(state="hidden")
+        link(p,"返回项目工作台 →").click()
+        ready(p)
+        expect(button(p,"完成治理，进入融合")).to_be_disabled()
+        self.home(review)
+        self.row(review).get_by_role("link",name="36 条映射待审 →").click()
+        button(review,"复核映射 36 项").click()
+        if os.getenv("CHECK_LOCAL_MODEL")=="1":
+            expect(review.get_by_role("dialog")).to_contain_text("比对记录 #")
+        self.capture(review,"05g-review")
+        review.get_by_label("复核意见").fill("逐项核对高频表、标本与单位，保留其他项目待核实")
+        button(review,"通过并生效").click()
+        review.get_by_role("dialog").wait_for(state="hidden")
+        self.last=p
+        p.reload()
+        ready(p)
+        expect(button(p,"完成治理，进入融合")).to_be_enabled()
+
+    def quality(self,p,review):
+        link(p,"项目映射库").click()
+        button(p,"项目映射库 · 36").wait_for()
+        p.get_by_label("检索标准映射").fill("50931")
+        p.get_by_text("公开样本核对结果只适用于原版数据",exact=True).first.wait_for()
+        self.capture(p,"05h-project-library")
+        if os.getenv("CHECK_LOCAL_MODEL")=="1":
+            button(p,"AI 批量比对").click()
+            dialog=p.get_by_role("dialog")
+            dialog.get_by_label("本项目比对记录").select_option(index=1)
+            dialog.get_by_label("比对结果").select_option("已送审")
+            expect(dialog).to_contain_text("已通过")
+            expect(dialog).not_to_contain_text("仍需独立复核")
+            expect(button(dialog,"预览送审范围")).to_have_count(0)
+            self.capture(p,"qa-approved")
+            button(dialog,"关闭").click()
+        link(p,"返回项目工作台 →").click()
+        ready(p)
+        local=os.getenv("CHECK_LOCAL_MODEL")=="1"
+        p.locator(".qa-check").first.wait_for()
+        self.capture(p,"05i-scan")
+        self.effects(p)
+        self.compose(p,local)
+        if local:
+            p.get_by_label("治理目标").select_option("STANDARD")
+            button(p,"AI 推荐规则").click()
+        else:
+            expect(button(p,"AI 推荐规则")).to_have_count(0)
+            p.locator(".qa-check").filter(has_text="STD-LAB").click()
+        dialog=p.get_by_role("dialog",name="质控规则试跑")
+        if local:
+            expect(dialog).to_contain_text("本机 AI 推荐", timeout=35000)
+        expect(dialog).to_contain_text("事件 1")
+        button(dialog,"查看全部 459 项").click()
+        terms = dialog.locator(".qa-terms")
+        expect(terms).to_contain_text("筛选出 459 项 · 命中 29,464 条", timeout=25000)
+        expect(terms.locator("a")).to_have_count(6)
+        self.capture(p,"05q-term-list")
+        button(terms,"下一页").click()
+        expect(terms).to_contain_text("MCHC")
+        expect(terms).not_to_contain_text("Anion Gap")
+        terms.get_by_label("跳转页码").fill("77")
+        terms.get_by_label("跳转页码").press("Enter")
+        expect(terms.locator("a")).to_have_count(3)
+        p.set_viewport_size({"width":390,"height":844})
+        search=terms.get_by_label("检索命中词条")
+        search.fill("未找到的检验")
+        expect(terms).to_contain_text("筛选出 0 项")
+        search.fill("50868 meq/l")
+        expect(terms).to_contain_text("筛选出 1 项 · 命中 2,336 条")
+        expect(terms.locator("a")).to_have_count(1)
+        assert not dialog.evaluate("el=>[...el.querySelectorAll('.drawer-body')].some(x=>x.scrollWidth>x.clientWidth+1)")
+        self.capture(p,"05r-term-mobile")
+        p.set_viewport_size({"width":1450,"height":960})
+        terms.locator("a").first.click()
+        p.locator(".rb-table tbody tr").first.wait_for()
+        expect(p.locator(".rb-table tbody tr")).to_have_count(1)
+        self.capture(p,"05p-term")
+        link(p,"返回质控试跑 →").click()
+        if local:
+            expect(dialog).to_contain_text("本机 AI 推荐", timeout=25000)
+        dialog.get_by_text("查看命中的接入批次").click()
+        p.get_by_label("送审依据").fill("核实公开样本的编码与单位，仅启用提示")
+        self.capture(p,"05j-proposal")
+        p.set_viewport_size({"width":390,"height":844})
+        assert not dialog.evaluate("el=>[...el.querySelectorAll('.drawer-body')].some(x=>x.scrollWidth>x.clientWidth+1)")
+        self.capture(p,"05k-mobile-proposal")
+        button(p,"申请启用提示").click()
+        dialog.wait_for(state="hidden")
+        p.locator(".qa-check").filter(has_text="待复核").first.wait_for()
+        expect(button(p,"完成治理，进入融合")).to_be_disabled()
+        p.locator(".qa-list").scroll_into_view_if_needed()
+        self.capture(p,"05l-mobile-scan")
+        self.home(review)
+        self.row(review).get_by_role("link",name="1 条质控规则待审 →").click()
+        review.locator(".qa-check").filter(has_text="待复核").first.click()
+        review.get_by_label("审核意见").fill("已按接入批次和试跑结果复核")
+        self.capture(review,"05m-quality-review")
+        button(review,"通过并启用提示").click()
+        review.get_by_role("dialog").wait_for(state="hidden")
+        ready(review)
+        if not review.locator(".qa-check").filter(has_text="已启用").count():
+            button(review,"全部检查与历史").click()
+        review.locator(".qa-check").filter(has_text="已启用").first.wait_for()
+        p.set_viewport_size({"width":1450,"height":960})
+        self.last=p
+        p.reload()
+        ready(p)
+        if button(p,"重新核验批次").is_visible():
+            button(p,"重新核验批次").click()
+            ready(p)
+        if not p.locator(".qa-check").filter(has_text="已启用").count():
+            button(p,"全部检查与历史").click()
+        p.locator(".qa-check").filter(has_text="已启用").first.click()
+        p.get_by_text("变更历史",exact=False).first.click()
+        expect(p.get_by_role("dialog")).to_contain_text("已通过")
+        self.capture(p,"05n-quality-history")
+        link(p,"处理本规则的质控工单 →").click()
+        p.get_by_role("heading",name="质量校验").wait_for()
+        self.capture(p,"05o-issues")
+        link(p,"质控试跑与复核").click()
+        ready(p)
+        expect(button(p,"完成治理，进入融合")).to_be_enabled()
+
+    def work(self,p,review):
+        self.home(p)
+        p.get_by_role("heading",name="我的任务").wait_for()
+        self.row(p).get_by_role("link",name="待治理 →").click()
+        button(p,"开始治理").click()
+        ready(p)
+        button(p,"核对事件清单").click()
+        button(p,"查看档案").first.wait_for()
+        self.capture(p, "05-governance")
+        self.effects(p,before=True)
+        self.mapping(p, review)
+        self.quality(p, review)
+        button(p,"完成治理，进入融合").click()
+        ready(p)
+        p.get_by_text("79,307", exact=True).wait_for()
+        self.capture(p, "06-fusion")
+        p.get_by_label("融合说明").fill("共 275 次住院，252 次含有关联检验")
+        button(p,"提交统一复核").click()
+        ready(p)
+
+    def review(self,p):
+        self.home(p)
+        self.row(p).get_by_role("link", name="统一复核 →").click()
+        p.get_by_label("复核意见").fill("复核检验与住院关联数量通过")
+        button(p,"统一复核通过").click()
+        ready(p)
+        self.capture(p, "07-reviewed")
+
+    def extract(self,p):
+        self.home(p)
+        self.row(p).get_by_role("link",name="科研取数 →").click()
+        p.get_by_label("项目编码",exact=True).fill("50931")
+        p.get_by_label("单位",exact=True).fill("mg/dL")
+        p.get_by_label("数值下限（含）").fill("120")
+        button(p,"预览入组").click()
+        p.get_by_text("87 人 · 192 次事件 · 1,209 条命中记录").wait_for()
+        p.get_by_label("名单名称",exact=True).fill("葡萄糖达标事件 · 软件验收")
+        button(p,"保存入组名单").click()
+        ready(p)
+        button(p,"查看名单").click()
+        p.get_by_text("名单明细", exact=False).wait_for()
+        button(p,"收起名单").click()
+        p.get_by_label("记录范围").select_option("hit")
+        p.get_by_label("时间范围").select_option("event")
+        for field in ("项目编码","数值结果","单位","事件代号"):
+            p.get_by_role("checkbox",name=field,exact=True).check()
+        button(p,"预览取数").click()
+        ready(p)
+        p.get_by_text("1,209 行",exact=True).wait_for()
+        p.get_by_label("数据集名称").fill("住院检验明细")
+        p.get_by_label("版本号").fill("v1")
+        self.capture(p, "08-preview")
+        button(p,"确认并冻结版本").click()
+        ready(p)
+        button(p,"查看数据").click()
+        p.get_by_text("版本内容 · 1,209 行").wait_for()
+        button(p,"下一页").click()
+        p.get_by_text("2 / 81",exact=False).wait_for()
+        self.capture(p,"09-data")
+        p.set_viewport_size({"width":390,"height":844})
+        self.capture(p,"10-mobile")
+        nav(p,"科研取数")
+        self.capture(p,"11-mobile-extraction")
+
+    def publish(self,p):
+        self.home(p)
+        self.row(p).get_by_role("link", name="版本待审 →").click()
+        p.get_by_label("发布意见").fill("已核对字段和受控范围")
+        button(p,"发布本版").click()
+        ready(p)
+        button(p,"撤回本版").wait_for()
+        self.capture(p, "12-published")
+
+    def request(self,p):
+        self.home(p)
+        self.row(p).get_by_role("link",name="查看已发布版本 →").click()
+        button(p,"查看数据").click()
+        p.get_by_text("版本内容 · 1,209 行").wait_for()
+        link(p,"申请导出").click()
+        p.get_by_label("导出用途").fill("公开样本数据核对")
+        button(p,"提交双审").click()
+        ready(p)
+        p.get_by_text("待初审",exact=False).wait_for()
+        self.capture(p, "13-requested")
+
+    def approve(self,p,stage):
+        self.home(p)
+        self.row(p).get_by_role("link",name="导出待审 →").click()
+        p.get_by_label("操作意见").fill("审核通过")
+        button(p, stage+"通过").click()
+        ready(p)
+        self.capture(p,"14-"+stage)
+
+    def aliases(self,p,review):
+        from mapping_cases import ingest
+        a=self.audit
+        a.login()
+        a.tid=a.query("POST","/projects",dict(title="院内检验别名 · 合成测试",goal="验证人工复核",scope=SCOPE))["tenantId"]
+        authorize(a,{"review_a":"REVIEW"})
+        ingest(a)
+        for action in ("退回","通过并生效"):
+            self.go(p,self.base+"/research/governance?tenantId="+a.tid)
+            p.get_by_label("检索标准映射").fill("葡萄糖测定")
+            p.get_by_text("建议核对别名",exact=False).wait_for()
+            basis="合成目录第一版，名称及标本核对一致"
+            if action=="退回":
+                button(p,"AI 批量比对").click()
+                d=p.get_by_role("dialog")
+                d.get_by_role("checkbox",name="允许本机核对院内别名").check()
+                button(d,"开始比对").click()
+                d.get_by_role("checkbox",name="S2 · 葡萄糖测定").check()
+                expect(button(d,"预览送审范围")).to_be_disabled()
+                d.get_by_label("别名独立依据").fill(basis)
+                self.capture(p,"16-alias-"+action)
+                button(d,"预览送审范围").click()
+                expect(d).to_contain_text(basis)
+                button(d,"确认提交独立复核").click()
+            else:
+                button(p,"查看这项").click()
+                button(p,"用本机模型查找别名").click()
+                p.get_by_label("独立核对依据").fill(basis)
+                self.capture(p,"16-alias-"+action)
+                button(p,"预览别名映射").click()
+                button(p,"提交复核").click()
+            p.get_by_role("dialog").wait_for(state="hidden")
+            self.home(review)
+            review.locator(".sp-list-row").filter(has_text="院内检验别名").get_by_role("link",name="1 条映射待审 →").click()
+            button(review,"复核").click()
+            expect(review.get_by_role("dialog")).to_contain_text("来自本机别名建议")
+            review.get_by_label("复核意见").fill("回查合成检验字典和单位")
+            button(review,action).click()
+            review.get_by_role("dialog").wait_for(state="hidden")
+            self.capture(review,"17-"+action)
+        t=next(t for t in a.query("GET","/standards/catalog")["items"] if t["localCode"]=="S2")
+        assert [v["status"] for v in t["history"]]==["REJECTED","APPROVED"]
+        assert t["active"]["stdCode"]=="2345-7"
+        self.knowledge(p,review,t)
+        assert a.query("GET","/audit/verify",client=a.review_a)["valid"]
+
+    def knowledge(self,p,review,seed):
+        a=self.audit
+        q=a.query
+        start=next(s["watermark"] for s in q("GET","/feeds")["sources"] if s["name"]=="CSV")
+        for i,unit in enumerate(("mg/dL","mmol/L"),start+1):
+            header=",".join(q("GET","/feeds")["extended"])
+            row=f"{i},LIS,UPSERT,L{i},H1,P1,2026-04-04,,S2,葡萄糖测定,10,{unit},2026-04-04T08:30:00Z,血清,,,,,,"
+            body=dict(source="CSV",csv=header+"\n"+row)
+            check=q("POST","/feeds/preview",body)
+            q("POST","/feeds/run",dict(body,token=check["token"]))
+        self.go(p,self.base+"/research/governance?scope=knowledge&tenantId="+a.tid)
+        expect(p.locator(".rb-table")).to_contain_text("单位不同")
+        self.capture(p,"18-library")
+        button(p,"跨批试跑").click()
+        button(p,"试跑当前规则").click()
+        dialog=p.get_by_role("dialog")
+        expect(dialog).to_contain_text("可送审 1 条")
+        expect(dialog).to_contain_text("单位不同")
+        self.capture(p,"19-library-trial")
+        button(p,"提交全部 1 项候选，等待独立复核").click()
+        dialog.wait_for(state="hidden")
+        self.home(review)
+        review.locator(".sp-list-row").filter(has_text="院内检验别名").get_by_role("link",name="1 条映射待审 →").click()
+        button(review,"复核").click()
+        review.get_by_text("查看原审核记录").click()
+        expect(review.get_by_role("dialog")).to_contain_text("合成目录第一版")
+        review.get_by_label("复核意见").fill("复查标本、方法、来源和原审核记录")
+        self.capture(review,"20-library-review")
+        button(review,"通过并生效").click()
+        review.get_by_role("dialog").wait_for(state="hidden")
+        p.reload()
+        p.set_viewport_size({"width":390,"height":844})
+        p.get_by_text("引用项目映射并经复核",exact=False).first.wait_for()
+        p.locator(".rb-table").scroll_into_view_if_needed()
+        self.capture(p,"21-library-mobile")
+        terms=[t for t in q("GET","/standards/catalog")["items"] if t["localCode"]=="S2"]
+        assert len(terms)==3 and sum(bool(t.get("active")) for t in terms)==2
+        active=next(t["active"] for t in terms if t["knowledge"]["state"]=="LINKED")
+        assert active["priorId"]==seed["active"]["id"] and "adviceId" not in active
+
+    def scenario(self,folder):
+        owner,a,b,viewer,worker,doctor=[self.login(k) for k in ("operator","review_a","review_b","viewer","steward","doctor")]
+        self.configure(owner)
+        self.permit(a)
+        self.ingest(owner,folder)
+        self.work(worker,b)
+        self.review(a)
+        self.extract(doctor)
+        self.publish(a)
+        self.request(viewer)
+        self.approve(a,"初审")
+        self.approve(b,"复审")
+        self.last=viewer
+        viewer.reload()
+        with viewer.expect_download() as download:
+            button(viewer,"下载文件").click()
+        data=download.value.path().read_bytes()
+        with pc.ZipFile(pc.io.BytesIO(data)) as z:
+            manifest=json.loads(z.read("manifest.json"))
+            assert manifest["records"]==1209 and len(manifest["fields"])==4
+            assert hashlib.sha256(z.read("records.jsonl")).hexdigest()==manifest["jsonl"]
+        ready(viewer)
+        self.capture(viewer,"15-downloaded")
+        if os.getenv("CHECK_LOCAL_MODEL")=="1":
+            self.aliases(owner,a)
+        assert not self.errors,self.errors[:4]
+        print("分角色浏览器验收通过",len(self.pictures),flush=True)
+
+
+def main():
+    os.umask(0o077)
+    out=OUT/("isolated-browser" if os.getenv("CHECK_LOCAL_MODEL")=="1" else "offline-browser")
+    with tempfile.TemporaryDirectory(prefix="spaces-browser-") as tmp, sync_playwright() as pw:
+        folder=Path(tmp)
+        prepare(folder)
+        server=pc.smoke.Server(shutil.which("java"),os.getenv("PILOT_QA_JAR") or pc.JAR,folder)
+        browser=pw.chromium.launch(channel="chrome",headless=True)
+        try:
+            server.start(folder/"data")
+            audit=pc.Audit(server)
+            admin=pc.smoke.Client(server.base)
+            admin.call("POST","/auth/login",dict(username="bootstrap",password=audit.password))
+            for username in ("doctor","steward"):
+                new_account(audit,admin,username)
+            ui=Workflow(audit,browser,out)
+            try:
+                ui.scenario(folder)
+            except Exception:
+                if ui.last:
+                    ui.last.screenshot(path=out/"failure.png")
+                    print(ui.last.url,ui.last.locator("body").inner_text()[:650],ui.errors[:4])
+                raise
+        finally:
+            browser.close()
+            server.stop()
+
+
+if __name__=="__main__":
+    main()

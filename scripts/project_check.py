@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import sys
 
 from oncology_check import pc
 import public_workflow as workflow
@@ -17,6 +18,33 @@ REASON = "公开数据流程验收，仅核对软件流转与原件及融合结�
 
 def pointer(item):
     return {k: item[k] for k in ("id", "signature", "revision")}
+
+
+def old_project(audit, dataset, title, due=""):
+    """Restore a pre-upgrade fixture offline. New project APIs never attach a historic data source."""
+    sys.path.insert(0, str(pc.ROOT / "backend-python"))
+    from app.db import ResearchDatabase
+    from app.governance import Actor, Controls
+    from app.project_scope import ProjectIndex
+    from app.project_service import Projects
+    app = audit.server
+    root = app.folder / "data"
+    assert app.folder.name.startswith("project-") and root.resolve() != pc.ROOT/".data"
+    user = next(u for u in audit.query("GET", "/projects/people") if u["name"] == "验收 operator")
+    actor = Actor(user["id"], "OPERATOR", user["name"])
+    app.stop()
+    try:
+        db = ResearchDatabase(root/"research/research.sqlite3", root/"research/uploads")
+        with db.request_transaction(actor) as conn:
+            idx = ProjectIndex(Controls(db, conn, audit.tid, actor))
+            ref = idx.items[dataset]
+            sources = [pointer(idx.items[s]) for s in ref["sources"]]
+            args = dict(sources=sources, reference=pointer(ref), version=idx.ctl.release["version"],
+                        title=title, due=due, goal=REASON, cohort=ref["cohort"])
+            return Projects(idx, args, ()).create()
+    finally:
+        app.start(root)
+        audit.login()
 
 
 class ProjectRun:
@@ -52,7 +80,8 @@ class ProjectRun:
         preview = self.post("preview", **args)
         assert preview["target"] == total and preview["passed"] == total and not preview["errors"], preview
         self.post("create", expected=403, actor=a.viewer, **args)
-        created = self.post("create", title=self.title, goal=REASON, **args)
+        self.post("create", expected=400, title=self.title, goal=REASON, **args)
+        created = old_project(a, source["id"], self.title)
         self.pid, gov = created["projectId"], created["taskId"]
         self.refresh()
         assert self.project["stage"] == "GOVERN"

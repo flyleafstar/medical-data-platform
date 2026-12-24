@@ -6,7 +6,7 @@ import { ScopeFields, type ScopeInput } from "./ScopeFields";
 import { useCenter } from "./shared";
 
 const labels={
-  create:"新建项目",edit:"编辑项目",bind:"关联数据范围",freeze:"冻结交付版本",
+  edit:"编辑项目",bind:"关联数据范围",freeze:"冻结交付版本",
   assign:"调整分工",submit:"提交复核",return:"退回修改",approve:"复核通过",
   archive:"归档项目",restore:"恢复项目",pause:"暂停项目",resume:"继续项目",
 };
@@ -30,7 +30,7 @@ export function ProjectDialog({spec,close}:{spec:FormSpec;close:()=>void}){
   const title=replacing?"调整项目范围":labels[action];
   const [error,setError]=useState("");
   const [scope,setScope]=useState<ScopeInput>();
-  const attach=action==="create"||action==="bind";
+  const attach=action==="bind";
   useEffect(()=>{
     const node=panel.current!;
     node.showModal();
@@ -73,7 +73,7 @@ export function ProjectDialog({spec,close}:{spec:FormSpec;close:()=>void}){
         <button className="btn btn-sm" type="button" aria-label="关闭对话框" disabled={busy} onClick={close}>关闭</button></header>
       <div className="pc-dialog-body">
         {p&&action!=="edit"&&<p className="pc-help">{p.title}{job&&" · "+titles[job.kind]+" · "+job.title}</p>}
-        {(action==="edit"||action==="create")&&<>
+        {action==="edit"&&<>
           <label className="pc-field">项目名称<input name="title" required maxLength={80} defaultValue={p?.title}
             placeholder="例如 肺癌全病程随访队列"/></label>
           <label className="pc-field">项目目标<textarea name="goal" required rows={2} maxLength={500}
@@ -87,7 +87,7 @@ export function ProjectDialog({spec,close}:{spec:FormSpec;close:()=>void}){
           </div>
           {p&&<p className="pc-help">修改负责人后，已分派的任务仍由原执行人负责。可在任务中心单独调整。</p>}
         </>}
-        {attach&&<ScopeFields source={spec.type==="create"?spec.source:undefined} project={p} onReady={setScope}/>}
+        {attach&&<ScopeFields project={p} onReady={setScope}/>}
         {replacing&&<label className="pc-confirm"><input type="checkbox" required name="replace"/>
           将关闭原有任务并保留历史。新范围需要重新核验和复核。</label>}
         {action==="assign"&&<div className="pc-two">

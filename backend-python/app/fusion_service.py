@@ -13,7 +13,7 @@ from typing import Any
 
 from app.crypto_utils import patient_offset, deidentify_clinical_text, now_str, shift_date_str, sm3_hex
 from app.db import ResearchDatabase, has_legacy_tasks
-from app.quality_checks import CHECKS, inspect
+from app.quality_checks import IDENTIFIER, definition, inspect, source_item, supported
 
 DIAG_STD_MAP = [
     ("左上肺", "C34.102", "左肺上叶恶性肿瘤"),
@@ -67,6 +67,7 @@ def compute_tenant_multimodal_state(
     conn: sqlite3.Connection,
     tenant_id: str,
     window_override: tuple[int, int] | None = None,
+    *, apply_mappings: bool = True,
 ) -> dict[str, Any]:
     """根据当前科研库 SQLite 贴源表、融合策略、人工挂接、质控修复和归档台账，构建一致性全景视图."""
     visits = conn.execute("SELECT * FROM raw_visits WHERE tenant_id = ? ORDER BY admit_date DESC, id DESC", (tenant_id,)).fetchall()
@@ -89,7 +90,7 @@ def compute_tenant_multimodal_state(
     from app.standards import approved, term_key
     from app.incremental import lab_context
     lab_info = lab_context(conn, tenant_id)
-    mappings = approved(conn, tenant_id)
+    mappings = approved(conn, tenant_id) if apply_mappings else {}
     concepts = conn.execute("""SELECT * FROM concept_mappings WHERE tenant_id=?
         AND (map_id NOT IN ('MAP_'||tenant_id||'_001','MAP_'||tenant_id||'_002','MAP_'||tenant_id||'_003')
              OR tenant_id IN (SELECT tenant_id FROM workspaces WHERE is_sample=1))""", (tenant_id,)).fetchall()
@@ -112,7 +113,7 @@ def compute_tenant_multimodal_state(
 
     enabled_rules = {r["rule_code"] for r in rules if r["enabled"] == 1}
     checks = {r["rule_code"]: r["severity"] for r in rules if r["enabled"] and
-              r["engine_expr_type"] == "LOCAL" and r["rule_code"] in CHECKS}
+              r["engine_expr_type"] == "LOCAL" and supported(r["rule_code"])}
     link_map: dict[tuple[str, str], dict[str, Any]] = {
         (lk["modality"], lk["record_id"]): dict(lk) for lk in links
     }
@@ -532,21 +533,16 @@ def compute_tenant_multimodal_state(
         hba1c_val = next((lb["valueAsNumber"] for lb in matched_labs if lb["localCode"] == "JY_HBA1C" and lb["valueAsNumber"] is not None), None)
         arc_row = active_archive_by_ep.get(episode_id)
         if checks:
-            inputs = {"episodeId": episode_id, "primaryIcd10Code": diagnosis.get("stdCode") or std_code, "modalitiesBitmap": modalities,
+            inputs = {"episodeId": episode_id, "batchId": v["batch_id"], "localDiagCode": v["local_diag_code"],
+                      "localDiagName": v["local_diag_name"], "primaryIcd10Code": diagnosis.get("stdCode") or std_code, "modalitiesBitmap": modalities,
                       "lisDetails": matched_labs, "emrNotes": emr_notes, "pacsSeriesList": matched_pacs_list}
             for code, severity in checks.items():
                 total, hits, first = inspect(code, inputs)
                 if hits:
-                    domain, label, _ = CHECKS[code]
-                    identifier = {"LIS":"measurementId", "PACS":"imageOccurrenceId", "EMR":"noteChunkId"}.get(domain, "episodeId")
-                    term = None
-                    if code == "STD-DIAG":
-                        term = term_key(tenant_id, "CONDITION", v["batch_id"], v["local_diag_code"], v["local_diag_name"])
-                    elif code == "STD-LAB":
-                        term = term_key(tenant_id, "MEASUREMENT_LIS", first["batchId"], first["localCode"],
-                                        first["localItemName"], first["unitStd"])
-                    elif code == "STD-PACS":
-                        term = term_key(tenant_id, "PACS_PROTOCOL", first["batchId"], first["modalityCode"], first["rawSeriesDesc"])
+                    domain, label = definition(code)
+                    identifier = IDENTIFIER[domain]
+                    source = source_item(domain, first)
+                    term = term_key(tenant_id, *source) if source else None
                     _register_issue(f"QC_{episode_id}_{code}", code, first[identifier], domain, severity,
                                     label, f"命中 {hits} / {total} 条", "CHECK_SOURCE", term)
         qc_pass = len(ep_open_blockers) == 0

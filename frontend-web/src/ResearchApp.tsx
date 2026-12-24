@@ -11,6 +11,8 @@ import "./styles/research.css";
 import "./styles/batches.css";
 import "./styles/records.css";
 
+const ProjectHome = lazy(() => import("./spaces/Home"));
+const ProjectFlow = lazy(() => import("./spaces/Flow"));
 const BatchesPage = lazy(() => import("./pages/BatchesPage"));
 const Center = lazy(() => import("./projects/Center"));
 const OncologyPage = lazy(() => import("./pages/OncologyPage").then(module => ({ default: module.OncologyPage })));
@@ -23,9 +25,10 @@ const QualityPage = lazy(() => import("./pages/QualityPage").then(module => ({ d
 const SystemPage = lazy(() => import("./pages/SystemPage").then(module => ({ default: module.SystemPage })));
 
 function ResearchRoutes() {
-  const { canEdit, session, activeTenant } = usePlatform();
+  const { canEdit, session, activeTenant, board } = usePlatform();
   const study = activeTenant.oncologyStudy;
   const studyKey = new URLSearchParams(useLocation().search).get("datasetId") || "timeline";
+  if(board?.space)return <Suspense fallback={<p role="status">正在打开项目…</p>}><ProjectFlow/></Suspense>;
   const home = session.user.role !== "VIEWER" ? "/projects" : study ? "/oncology" : "/search";
   return (
     <Layout>
@@ -67,7 +70,8 @@ function ResearchRoutes() {
 function ResearchWorkspace(props: ResearchProps) {
   const { pathname, search } = useLocation();
   const path = pathname.replace(/^\/|\/$/g, "");
-  const directory = props.session.user.role !== "VIEWER" && (!path || path.split("/")[0]==="annotation" || Object.keys(centers).includes(path));
+  if(!path || path==="home")return <Suspense fallback={<p role="status">正在读取项目…</p>}><ProjectHome {...props}/></Suspense>;
+  const directory = path==="flow" || props.session.user.role !== "VIEWER" && (!path || path.split("/")[0]==="annotation" || Object.keys(centers).includes(path));
   const mode = directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity"].includes(path) ? "catalog" : "tools";
   const tenant = new URLSearchParams(search).get("tenantId");
   return <PlatformProvider {...props} key={mode + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>

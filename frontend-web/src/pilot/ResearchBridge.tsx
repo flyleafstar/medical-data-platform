@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Domain, Session } from "./api";
 import { Notice, Panel } from "./ui";
 
-type Workspace = { tenantId: string; hospitalName: string; isSample: boolean; activeStatus: string; sourceUnavailable?: boolean };
+type Workspace = { tenantId: string; hospitalName: string; isSample: boolean; activeStatus: string; projectId?:string; projectDuty?:string; available?:boolean; sourceUnavailable?: boolean };
 type Transfer = { importedRows: number; duplicate: boolean; version: number };
 type Props = { batchId: string; domain: Domain; session: Session };
 
@@ -33,7 +33,8 @@ export function ResearchBridge({ batchId, domain, session }: Props) {
     try {
       if (loadOnly) {
         const workspaces = await research<Workspace[]>("/workspaces");
-        setTargets(workspaces.filter(w => w.isSample === false && w.activeStatus === "ACTIVE" && !w.sourceUnavailable));
+        setTargets(workspaces.filter(w => w.isSample === false && w.activeStatus === "ACTIVE" && !w.sourceUnavailable &&
+          (!w.projectId || w.available && ["OWNER","GOVERN"].includes(w.projectDuty||""))));
       } else if (selected) {
         const data = await research<Transfer>("/bridge/import-published", {
           method: "POST",

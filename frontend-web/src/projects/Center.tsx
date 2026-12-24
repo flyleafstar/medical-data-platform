@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
@@ -20,7 +20,6 @@ export default function Center(){
   const reviewer=["ADMIN","REVIEWER"].includes(session.user.role);
   const {params}=useQuery();
   const projectId=params.get("projectId");
-  const navigate=useNavigate();
   const [people,setPeople]=useState<Person[]>([]);
   const [modal,open]=useState<FormSpec>();
   const [busy,setBusy]=useState(false);
@@ -54,7 +53,6 @@ export default function Center(){
       notify(success,"success");
       open(undefined);
       await refresh();
-      if(path==="create")navigate(link("projects",tid,result.projectId));
       return result;
     }finally{pending.current=false;setBusy(false);}
   };
@@ -79,7 +77,7 @@ export default function Center(){
         <div className="pc-actions">
           {name!=="projects"&&<ProjectPicker/>}
           <button className="btn" disabled={busy} onClick={()=>void refresh()}>{busy?"正在更新…":"刷新"}</button>
-          {canEdit&&name==="projects"&&!project&&<button className="btn btn-primary" onClick={()=>open({type:"create"})}>新建项目</button>}
+          {canEdit&&name==="projects"&&!project&&<Link className="btn btn-primary" to="/?tab=new">独立立项</Link>}
           {canEdit&&name==="assets"&&!study&&<Link className="btn btn-primary" to={link("ingestion",tid,projectId||"")}>接入数据</Link>}
         </div>
       </header>

@@ -1,0 +1,110 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { governanceClient as api } from "../api/governanceClient";
+import type { ResearchProps } from "../context/PlatformContext";
+import { errorMessage } from "../pilot/api";
+import { count } from "../types/batches";
+import { Frame } from "./Frame";
+import { ScopeEditor, empty } from "./Scope";
+import { auth, duties, path, type Entry, type Home, type Schema, type Step } from "./model";
+
+function NewProject({schema}:{schema:Schema}){
+  const navigate=useNavigate();
+  const [scope,set]=useState(empty);
+  const [error,warn]=useState("");
+  const [busy,wait]=useState(false);
+  const selected=Object.values(scope.fields).flat().length;
+  async function create(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(busy||!selected)return;
+    wait(true);warn("");
+    const form=Object.fromEntries(new FormData(e.currentTarget));
+    try {
+      const result=await api.projects<{tenantId:string}>("",{...form,scope});
+      navigate(path(result.tenantId,"manage"),{replace:true});
+    }catch(err){warn(errorMessage(err));wait(false);}
+  }
+  return <form className="sp-box sp-stack" onSubmit={create}>
+    <h2>项目申请</h2>
+    <div className="sp-grid">
+      <label className="sp-wide">项目名称<input name="title" required maxLength={80} placeholder="例如，住院患者检验随访研究"/></label>
+      <label>项目截止日<input name="due" type="date"/></label>
+    </div>
+    <label>研究目的<textarea name="goal" required maxLength={500} placeholder="说明研究对象和拟解决的问题"/></label>
+    <ScopeEditor value={scope} onChange={set} schema={schema}/>
+    <div className="sp-between sp-divider"><span>已选 {selected} 个字段 · 立项后添加审核人，范围获批后独立接入。</span>
+      <button className="btn btn-primary" disabled={!selected||busy}>创建独立项目</button></div>
+    {error&&<div role="alert">{error}</div>}
+  </form>;
+}
+
+function next(w:Entry):[Step,string] {
+  if(w.projectStatus!=="ACTIVE")return ["manage",auth[w.projectStatus]];
+  if(w.authorization!=="APPROVED")return ["manage",auth[w.authorization]];
+  if(!w.available)return ["manage","已到期或来源失效"];
+  if(w.projectDuty==="READ")return ["versions","查看已发布版本"];
+  if(w.mappingReviews)return ["govern",w.mappingReviews+" 条映射待审"];
+  if(w.qualityReviews)return ["govern",w.qualityReviews+" 条质控规则待审"];
+  if(w.exportReviews)return ["delivery","导出待审"];
+  if(w.projectDuty==="RESEARCH")return ["extract","科研取数"];
+  if(w.jobState==="SUBMITTED")return ["fusion","统一复核"];
+  if(w.projectDuty==="REVIEW"&&w.draftCount)return ["versions","版本待审"];
+  if(!w.job)return ["intake",w.batchCount?"选择治理范围":"待接入"];
+  if(w.jobState!=="APPROVED")return w.jobPhase==="FUSION"?["fusion","待融合"]:["govern",w.jobState==="RETURNED"?"退回处理":"待治理"];
+  if(w.publishedCount||w.draftCount)return ["versions","查看版本"];
+  return w.projectDuty==="OWNER"?["extract","待取数"]:["fusion","已复核"];
+}
+
+const tabs:Record<string,string>={projects:"我的项目",tasks:"我的任务",history:"历史科研库",new:"新建项目"};
+
+export default function ProjectHome(props:ResearchProps){
+  const [data,load]=useState<Home>();
+  const [error,warn]=useState("");
+  const [query,search]=useState("");
+  const [params]=useSearchParams();
+  const role=props.session.user.role;
+  const editor=["ADMIN","OPERATOR"].includes(role);
+  useEffect(()=>{
+    api.reset();
+    api.projects<Home>("home").then(load).catch(e=>{if(e.name!=="AbortError")warn(errorMessage(e));});
+    return ()=>api.reset();
+  },[]);
+  const all=data?.workspaces||[];
+  const projects=all.filter(w=>w.projectId);
+  const tasks=projects.filter(w=>w.myTaskCount||w.reviewCount||w.authorization==="RETURNED"&&w.projectDuty==="OWNER");
+  const first=role==="REVIEWER"||projects.some(w=>w.projectDuty==="GOVERN")&&!projects.some(w=>w.projectDuty==="RESEARCH")?"tasks":"projects";
+  const keys=Object.keys(tabs).filter(k=>editor||k!=="new");
+  const tab=keys.includes(params.get("tab")||"")?params.get("tab")!:first;
+  const history=tab==="history";
+  const list=history?all.filter(w=>!w.projectId):tab==="tasks"?tasks:projects;
+  const shown=list.filter(w=>[w.hospitalName,w.ownerName,w.tenantCode].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  return <Frame {...props} current={tabs[tab]} title={tabs[tab]} menu={keys.map(k=>[tabs[k],"/?tab="+k])}>
+    <div className="sp-between">
+      <div><h1>{tabs[tab]}</h1><p>{history?"原有数据、发布状态和导出凭据在原库保留。":
+        tab==="new"?"每个项目有独立成员、接入批次和数据集版本。":
+        `${projects.length} 个项目 · ${tasks.length} 个项目有待办`}</p></div>
+      {editor&&tab!=="new"&&<Link to="/?tab=new" className="btn btn-primary">＋ 新建项目</Link>}
+    </div>
+    {error?<div role="alert">{error} <button className="btn" onClick={()=>location.reload()}>重试</button></div>:
+    !data?<p role="status">读取项目目录…</p>:tab==="new"?<NewProject schema={data.schema}/>:
+    <section className="sp-box">
+      <div className="sp-between"><strong>{history?"历史科研库":tab==="tasks"?"待我处理":"项目列表"} · {shown.length}</strong>
+        <input type="search" aria-label="搜索列表" placeholder="名称、负责人或编号" value={query} onChange={e=>search(e.target.value)}/></div>
+      {shown.map(w=>{
+        const [step,label]=next(w);
+        const legacy=role==="VIEWER"?(w.oncologyStudy?"oncology":"search"):"projects";
+        const url=history?"/"+legacy+"?tenantId="+encodeURIComponent(w.tenantId):w.mappingReviews?"/governance?"+new URLSearchParams({tenantId:w.tenantId,pending:"1"}):path(w.tenantId,step);
+        return <div className="sp-list-row" key={w.tenantId}>
+          <div><Link className="sp-name" to={history?url:path(w.tenantId,w.projectDuty==="READ"?"versions":"manage")}>{w.hospitalName}</Link>
+            <p>{w.tenantCode}　{history?w.isSample?"示例库":"历史库":duties[w.projectDuty]}{w.due?" · 截至 "+w.due:""}</p></div>
+          <div>{history?count(w.caseCount)+(w.oncologyStudy?" 人":" 次事件"):w.projectDuty==="READ"||w.projectDuty==="RESEARCH"?
+            count(w.publishedCount)+" 个发布版":count(w.batchCount)+" 个接入批次"}
+            <p>{history?count(w.datasetCount)+" 个数据集":w.reviewCount? w.reviewCount+" 项待审核":w.ownerName||"独立项目"}</p></div>
+          {w.sourceUnavailable?<span>来源已失效</span>:<Link className="btn" to={url}>{history?"打开原库":label} →</Link>}
+        </div>;
+      })}
+      {!shown.length&&<div className="sp-empty">{query?"没有符合条件的结果":tab==="tasks"?"暂无待办":
+        history?"没有历史库":"你还未加入独立项目"} {!history&&<Link to="/?tab=history">查看历史科研库</Link>}</div>}
+    </section>}
+  </Frame>;
+}

@@ -6,7 +6,7 @@ import io
 import json
 import re
 
-from app import mimic_loinc, terminology
+from app import mapping_knowledge, mapping_library, mimic_loinc, terminology
 from app.governance import RequestError, required_text, utc_now
 from app.lab_reference import references, valid_loinc
 
@@ -88,7 +88,7 @@ def suggest(terms):
             groups[tuple(t.get(k) for k in fields)].append(t)
     for group in groups.values():
         approved = {(a["stdCode"], a["editionId"]): a for t in group
-                    if (a := t.get("active")) and a.get("editionId") and a["editionId"] != mimic_loinc.EDITION}
+                    if (a := t.get("active")) and a.get("editionId") and a["editionId"] not in (mimic_loinc.EDITION, mapping_library.EDITION)}
         if len(approved) == 1:
             value = next(iter(approved.values()))
             for t in group:
@@ -96,7 +96,7 @@ def suggest(terms):
                     t["prior"] = {k: value[k] for k in ("stdCode", "stdName", "version", "editionId", "id")}
 
 
-def inventory(ctl):
+def inventory(ctl, features=None):
     refs, source = references()
     terms, batches = {}, defaultdict(dict)
     for *identity, count, code, name, mimic in ctl.conn.execute(INVENTORY, (ctl.tid,) * 4):
@@ -109,6 +109,7 @@ def inventory(ctl):
         if code:
             item["native"] = {"stdCode": code, "stdName": name or raw}
         if mimic:
+            item["mimic"] = True
             item.update(refs.get((local, raw, unit), {}))
             batches[batch][local, raw, unit] = item
         terms[key] = item
@@ -127,15 +128,24 @@ def inventory(ctl):
         if reasons:
             for item in group:
                 item["warning"] = " · ".join(filter(None, [item.get("warning"), *reasons]))
+    retired = {}
     for row in ctl.conn.execute("SELECT * FROM standard_changes WHERE tenant_id=? ORDER BY id", (ctl.tid,)):
-        item = terms.get(row["term_key"])
-        if not item:
+        key = row["term_key"]
+        item = terms.get(key)
+        if not item and (features is None or not ctl.space):
             continue
         proposal = json.loads(row["proposal"])
         change = {**{k: v for k, v in proposal.items() if k not in FIELDS},
                   "id": row["id"], "status": row["status"], "submitted": row["submitted"],
                   "author": row["author_name"], "reviewer": row["reviewer_name"],
                   "reviewed": row["reviewed"], "reason": row["reason"]}
+        if not item:
+            hidden = retired.setdefault(key, {**{k: proposal[k] for k in FIELDS}, "system": proposal["system"],
+                "key": key, "retired": True, "count": 0, "history": [], "knowledge": {
+                    "state": "INACTIVE", "reason": "增量更正后原批次已无此项，只保留历史"}})
+            hidden["revision"] = change["id"]
+            hidden["history"].append(change)
+            continue
         item["revision"] = change["id"]
         item["history"].append(change)
         if row["status"] == "APPROVED":
@@ -143,11 +153,26 @@ def inventory(ctl):
         elif row["status"] == "PENDING":
             item["pending"] = change
             item["canReview"] = ctl.actor.reviewer and row["author"] != ctl.actor.id
-    suggest(terms)
+    capacities = mapping_library.annotate(terms)
+    if features is not None:
+        features.update(capacities)
+        if retired:
+            features["retired"] = list(retired.values())
+    if ctl.space:
+        mapping_knowledge.annotate(ctl, terms, verify, features)
+        linked = [t["pending"] for t in terms.values() if t.get("pending", {}).get("presetId")]
+        if linked:
+            from app.mapping_rules import presets
+            active = {p["id"] for p in presets(ctl)}
+            for change in linked:
+                if change["presetId"] not in active:
+                    change["stalePreset"] = True
+    else:
+        suggest(terms)
     return terms, source
 
 
-def proposal(term, entry):
+def proposal(term, entry, ctl=None):
     if not term or type(entry.get("revision")) is not int or entry["revision"] != term["revision"]:
         raise RequestError(409, "源词条或版本已变化，请刷新页面并重新下载模板")
     if term.get("pending"):
@@ -161,10 +186,19 @@ def proposal(term, entry):
         raise RequestError(400, "只能撤回当前生效的人工映射")
     if term.get("mixed"):
         raise RequestError(409, "同批存在不同标本或方法，不能共用一项映射")
+    if "priorId" in entry:
+        mapping_knowledge.check(term, entry)
+        result.update(priorId=entry["priorId"], priorBatch=term["prior"]["batchId"])
+        if "learnProof" in entry:
+            result.update(learnProof=entry["learnProof"], priorCode=term["prior"]["localCode"])
     if entry.get("editionId") == mimic_loinc.EDITION:
         result.update(mimic_loinc.lookup(term, entry))
         if term.get("active"):
             raise RequestError(409, "已生效的词条请单独核实后修订")
+    elif entry.get("editionId") == mapping_library.EDITION:
+        if term.get("active"):
+            raise RequestError(409, "已有生效版本，请单独核实后修订")
+        result.update(mapping_library.lookup(term, entry, ctl))
     elif "editionId" in entry:
         result.update(terminology.lookup(term["domain"], entry))
         for source, key, label in (("sourceSpecimen", "specimen", "标本"), ("sourceMethod", "method", "方法")):
@@ -229,6 +263,7 @@ def read_template(terms, raw):
     entries = []
     books = {b["id"]: b["sha256"] for b in terminology.editions()} if "@" in raw else {}
     books[mimic_loinc.EDITION] = mimic_loinc.TERMS
+    books[mapping_library.EDITION] = mapping_library.DIGEST
     try:
         rows = csv.reader(io.StringIO(raw.lstrip("\ufeff")), strict=True)
         if next(rows, None) != COLUMNS:
@@ -258,8 +293,9 @@ def read_template(terms, raw):
 
 
 def verify(term, change):
-    if change.get("editionId") == mimic_loinc.EDITION:
-        expected = mimic_loinc.lookup(term, change)
+    if change.get("editionId") in (mimic_loinc.EDITION, mapping_library.EDITION):
+        table = mapping_library if change["editionId"] == mapping_library.EDITION else mimic_loinc
+        expected = table.lookup(term, change)
         if any(change.get(k) != v for k, v in expected.items()):
             raise RequestError(409, "核对依据已变化，请退回后重新提交")
     else:
@@ -315,6 +351,20 @@ def report(ctl, terms, keys):
     return {"text": text.getvalue()}
 
 
+def retire_missing(ctl):
+    rows = list(ctl.conn.execute("""SELECT id,term_key FROM standard_changes WHERE tenant_id=?
+                                  AND status='PENDING'""", (ctl.tid,)))
+    if not rows:
+        return
+    terms = inventory(ctl)[0]
+    missing = [rid for rid, key in rows if key not in terms]
+    if missing:
+        ctl.conn.executemany("""UPDATE standard_changes SET status='REJECTED',reviewer_name='系统',
+            reviewed=?,reason='增量更正后原批次已无此词条' WHERE tenant_id=? AND id=? AND status='PENDING'""",
+            [(utc_now().isoformat(), ctl.tid, rid) for rid in missing])
+        ctl.audit("MAPPING_SOURCE_RETIRED", ctl.tid, {"revisions": missing})
+
+
 def handle(ctl, route, body):
     if route == "GET /standards/editions":
         return terminology.editions()
@@ -322,10 +372,26 @@ def handle(ctl, route, body):
         return terminology.search(body)
     if route == "POST /standards/report":
         return report(ctl, inventory(ctl)[0], body.get("keys"))
+    from app import mapping_runs
+    if route == "POST /standards/batch":
+        return mapping_runs.create(ctl, body)
+    if route == "POST /standards/batch/view":
+        return mapping_runs.read(ctl, body)
+    if route == "POST /standards/presets":
+        from app.mapping_rules import manage
+        return manage(ctl, body)
+    if route == "POST /standards/learning":
+        features = {}
+        inventory(ctl, features)
+        return mapping_knowledge.configure(ctl, features.get("vocabulary", []), body)
     if route == "GET /standards/catalog":
-        terms, reference = inventory(ctl)
-        return {"items": list(terms.values()), "reference": reference}
-    if route not in ("POST /standards/template", "POST /standards/preview", "POST /standards/submit", "POST /standards/review"):
+        from app import mapping_rules
+        features = mapping_rules.menu(ctl) if ctl.actor.editor else {}
+        if ctl.space:
+            features["runs"] = mapping_runs.summaries(ctl)
+        terms, reference = inventory(ctl, features)
+        return {"items": list(terms.values()), "reference": reference, "features": features}
+    if route not in ("POST /standards/trial", "POST /standards/template", "POST /standards/preview", "POST /standards/submit", "POST /standards/review"):
         raise RequestError(404, "未知的标准映射操作")
     review = route.endswith("/review")
     if not (ctl.actor.reviewer if review else ctl.actor.editor):
@@ -333,7 +399,21 @@ def handle(ctl, route, body):
     terms, _ = inventory(ctl)
     if route.endswith("/template"):
         return template(ctl, terms, body.get("keys"), prepared=body.get("prepared") is True)
-    entries = read_template(terms, body["csv"]) if "csv" in body else body.get("entries")
+    plan = body.get("plan")
+    batch = body.get("batch")
+    if batch is not None:
+        if set(body)!={"batch"} or not route.endswith(("/submit", "/preview")):
+            raise RequestError(400, "请只提交本次批量比对的选择")
+        entries = mapping_runs.entries(ctl, batch, terms)
+    elif route.endswith("/trial") or plan is not None:
+        from app import mapping_rules
+        if route.endswith("/trial"):
+            return mapping_rules.trial(ctl, body, terms)
+        if not route.endswith("/submit") or not isinstance(plan, dict) or "entries" in body or "csv" in body:
+            raise RequestError(400, "请选择一份独立的试跑结果")
+        entries = mapping_rules.trial(ctl, plan, terms, submit=True)
+    else:
+        entries = read_template(terms, body["csv"]) if "csv" in body else body.get("entries")
     if not isinstance(entries, list) or not 1 <= len(entries) <= 1000:
         raise RequestError(400, "请选择 1 至 1000 条映射")
     changes = {}
@@ -351,7 +431,17 @@ def handle(ctl, route, body):
             changes[key] = term["pending"]
         else:
             try:
-                changes[key] = proposal(term, entry)
+                if not batch and {"mappingRunId","comparisonId","sourceProof"}.intersection(entry):
+                    raise RequestError(400, "请通过批量比对结果提交")
+                if "priorId" in entry and not plan:
+                    raise RequestError(400, "请先试跑项目映射，确认范围后再送审")
+                changes[key] = proposal(term, entry, ctl)
+                if batch:
+                    changes[key].update({k:entry[k] for k in ("mappingRunId","comparisonId","sourceProof")})
+                if plan:
+                    changes[key]["trial"] = plan["proof"]
+                    if "presetId" in plan:
+                        changes[key].update(presetId=plan["presetId"], presetName=entry["presetName"])
                 if "csv" in body and entry.get("editionId"):
                     if entry["stdName"] and entry["stdName"] != changes[key]["stdName"]:
                         raise RequestError(400, "显示名称与词典原名不一致")
@@ -360,7 +450,7 @@ def handle(ctl, route, body):
                 raise RequestError(exc.status, f"第 {index} 项 · {exc}") from exc
     impact = {"terms": len(changes), "rows": sum(terms[key]["count"] for key in changes)}
     if route.endswith("/preview"):
-        return {**impact, "entries": entries} if "csv" in body else impact
+        return {**impact, "entries": entries} if "csv" in body or batch else impact
 
     now = utc_now().isoformat()
     user = ctl.actor
@@ -370,7 +460,14 @@ def handle(ctl, route, body):
             raise RequestError(400, "请选择通过或退回")
         reason = required_text(body, "reason", 2)
         for key, change in changes.items():
+            if status == "APPROVED" and change.get("stalePreset"):
+                raise RequestError(409, "送审所用的项目规则已停用，请退回后重新试跑")
             if status == "APPROVED" and change.get("editionId"):
+                if change.get("mappingRunId") and (change["sourceProof"] != mapping_runs.source(terms[key])
+                        or terms[key].get("knowledge",{}).get("state")=="CONFLICT"):
+                    raise RequestError(409, "批量比对后来源或核对依据发生了变化，请退回重新核对")
+                if "priorId" in change:
+                    mapping_knowledge.check(terms[key], change)
                 verify(terms[key], change)
             updated = ctl.conn.execute("""
                 UPDATE standard_changes SET status=?,reviewer=?,reviewer_name=?,reviewed=?,reason=?
@@ -385,9 +482,13 @@ def handle(ctl, route, body):
             ctl.changed("/standards/review")
     else:
         status = "PENDING"
+        if batch:
+            ctl.conn.execute("UPDATE mapping_runs SET submitted=? WHERE tenant_id=? AND id=?", (now,ctl.tid,batch["id"]))
+            impact["mappingRunId"] = batch["id"]
         for key, change in changes.items():
             change["id"] = ctl.conn.execute("""INSERT INTO standard_changes
                 (tenant_id,term_key,proposal,status,author,author_name,submitted) VALUES (?,?,?,?,?,?,?)""",
                 (ctl.tid, key, json.dumps(change, ensure_ascii=False), status, user.id, user.name, now)).lastrowid
-    ctl.audit("MAPPING_" + status, ctl.tid, {**impact, "revisions": [c["id"] for c in changes.values()]})
+    ctl.audit("MAPPING_" + status, ctl.tid, {**impact, "revisions": [c["id"] for c in changes.values()],
+                                           **({"trial": plan["proof"]} if plan else {})})
     return impact

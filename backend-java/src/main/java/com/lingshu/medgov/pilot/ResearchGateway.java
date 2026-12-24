@@ -53,12 +53,13 @@ public class ResearchGateway {
       throw PilotException.bad("科研库请求路径无效");
     // Only enabled editors may own projects or receive assignments. Never forward a
     // display name, role or directory supplied by the browser to the research service.
-    if (route.equals("projects/people") && method.equals("GET")) {
+    boolean directory = route.equals("projects/directory");
+    if ((directory || route.equals("projects/people")) && method.equals("GET")) {
       PilotAuth.require(actor, "ADMIN", "OPERATOR");
       res.setContentType("application/json;charset=UTF-8");
       res.setHeader("Cache-Control", "no-store");
       res.getOutputStream().write(mapper.writeValueAsBytes(Map.of(
-          "code", 200, "message", "OK", "data", projectEditors(null))));
+          "code", 200, "message", "OK", "data", projectPeople(null, directory))));
       return;
     }
     String tenant = req.getHeader("X-LingShu-Tenant");
@@ -106,9 +107,10 @@ public class ResearchGateway {
         if (target != null && !target.isBlank()) {
           PilotAuth.require(actor, "ADMIN", "OPERATOR");
           if (!target.matches("[0-9a-f-]{36}")) throw PilotException.bad("请选择有效的分工账号");
-          var users = projectEditors(target);
-          if (users.size() != 1) throw PilotException.conflict("分工账号已停用或无编辑权限，请重新选择");
+          var users = projectPeople(target, route.equals("projects/member"));
+          if (users.size() != 1) throw PilotException.conflict("分工账号已停用或不符合岗位要求，请重新选择");
           request.header("X-Project-User", users.get(0).get("id"))
+              .header("X-Project-Role", users.get(0).get("role"))
               .header("X-Project-Name", URLEncoder.encode(users.get(0).get("name"),
                   StandardCharsets.UTF_8).replace("+", "%20"));
         }
@@ -139,10 +141,12 @@ public class ResearchGateway {
     }
   }
 
-  private List<Map<String, String>> projectEditors(String id) {
-    String sql = "SELECT id,display_name FROM pilot_users WHERE enabled=TRUE "
-        + "AND role IN ('ADMIN','OPERATOR')" + (id == null ? " ORDER BY display_name,id" : " AND id=?");
-    return db.jdbc().query(sql, (rs, n) -> Map.of("id", rs.getString(1), "name", rs.getString(2)),
+  private List<Map<String, String>> projectPeople(String id, boolean allRoles) {
+    String sql = "SELECT id,display_name,role FROM pilot_users WHERE enabled=TRUE "
+        + (allRoles ? "" : "AND role IN ('ADMIN','OPERATOR')")
+        + (id == null ? " ORDER BY display_name,id" : " AND id=?");
+    return db.jdbc().query(sql, (rs, n) -> Map.of("id", rs.getString(1),
+        "name", rs.getString(2), "role", rs.getString(3)),
         id == null ? new Object[0] : new Object[] {id});
   }
 

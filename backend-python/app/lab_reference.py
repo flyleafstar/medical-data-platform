@@ -9,6 +9,8 @@ from pathlib import Path
 FOLDER = Path(__file__).resolve().parents[2] / "output" / "standards"
 COMMIT = "ce13daa43868abe47202168072c609c1c93960e7"
 TABLE = "mimic-iv/mapping/lab_itemid_to_loinc.csv"
+OMOP = "mimic-iv/mapping/d_labitems_to_loinc.csv"
+OMOP_DIGEST = "0c7741d7a1808ec3eb77c9bebe8ebc9494cc5934bbee5f50a3c0d988d0ad4d0f"
 DIGEST = "2e4994fa858b55cae48286728fb6ba8dde019716080e34759fbde3d604d8ce64"
 
 
@@ -22,6 +24,27 @@ def valid_loinc(code):
         value = digits[i] * 2
         digits[i] = value if value < 10 else value - 9
     return sum(digits) % 10 == 0
+
+
+def omop():
+    """Historical crosswalk only. A newer LOINC decision may use a different code."""
+    try:
+        raw = (FOLDER / Path(OMOP).name).read_bytes()
+    except OSError:
+        return {}
+    if hashlib.sha256(raw).hexdigest() != OMOP_DIGEST:
+        return {}
+    result = {}
+    for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))):
+        if (row["omop_vocabulary_id"] != "LOINC" or row["omop_standard_concept"] != "S"
+                or not row["omop_concept_id"].isdigit() or not valid_loinc(row["omop_concept_code"])):
+            continue
+        key = row["itemid (omop_source_code)"], row["label"], row["valueuom"]
+        result[key] = None if key in result else {
+            "id": row["omop_concept_id"], "loinc": row["omop_concept_code"],
+            "version": row["common_vocabulary_version"], "source": row["sssom_subject_source_version"],
+        }
+    return {k: v for k, v in result.items() if v}
 
 
 def references():
@@ -54,7 +77,7 @@ if __name__ == "__main__":
 
     FOLDER.mkdir(parents=True, exist_ok=True)
     for name, digest in [("LICENSE", "fa5b4187cc5da20dc4f27d76d59c8507d1389a76559b5f56ab48a222d1eb3bb5"),
-                         (TABLE, DIGEST)]:
+                         (TABLE, DIGEST), (OMOP, OMOP_DIGEST)]:
         dest = FOLDER / Path(name).name
         if not dest.is_file() or hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
             temp = dest.with_suffix(".tmp")

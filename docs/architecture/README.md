@@ -1,5 +1,7 @@
 # 灵枢 · 平台架构与数据链路
 
+> 本文及原配图、PDF 记录历史基线。当前新项目各自接入，按数据集版本发布。请先看[项目隔离、统一复核与 AI 辅助映射](../project-governance-ai.md)。
+
 [仓库首页](../../README.md) · [数据流与异常处理](data-flow.md) · [接口与数据表](reference.md) · [部署和验收](operations.md) · [图解手册 PDF](platform-and-data-flow.pdf)
 
 本文记录[应用基线 5eb693d](https://github.com/flyleafstar/medical-data-platform/commit/5eb693de40bea7cb60d6ec256f56d61e7f6494d1)的单院本机实现。**院内按批次发布，科研按库发布，交付按数据集版本和导出申请授权。** 每个科研库可容纳多个项目。项目决定谁治理哪批资料，库版本决定哪些内容可以对查询人员开放。

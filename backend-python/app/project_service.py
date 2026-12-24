@@ -221,13 +221,15 @@ class Projects:
         previous, target, detail = states[action]
         if state not in previous:
             conflict("当前项目状态不允许此操作")
+        if self.ctl.space and target != "ACTIVE":
+            self.ctl._revoke_exports()
         self.conn.execute("UPDATE research_projects SET state=? WHERE tenant_id=? AND project_id=?",
                           (target, self.tid, self.pid))
         return self.record(action.upper(), detail, comment=required_text(self.b, "comment", 1, 300))
 
     def bind(self):
         p = self.p
-        if self.plan.datasets:
+        if self.plan.datasets and not self.ctl.space:
             conflict("已冻结过交付版本，请新建项目变更范围")
         mode, kinds = criteria(self.b)
         gid, ref = self.scope(p["title"], p["owner_name"])
@@ -277,10 +279,10 @@ class Projects:
         task = self.plan.by_task.get(key)
         if not task:
             raise RequestError(404, "项目中未找到此任务")
-        action = option(self.b, "action", ("claim", "start", "submit", "approve", "return", "assign"))
+        action = option(self.b, "action", ("claim", "start", "govern", "submit", "approve", "return", "assign"))
         state = task["state"]
         permitted = {"claim": ("OPEN",), "start": ("ASSIGNED", "RETURNED", "OUTDATED"),
-                     "submit": ("WORKING",), "approve": ("SUBMITTED",), "return": ("SUBMITTED",),
+                     "govern": ("WORKING",), "submit": ("WORKING",), "approve": ("SUBMITTED",), "return": ("SUBMITTED",),
                      "assign": ("OPEN", "ASSIGNED", "WORKING", "RETURNED", "OUTDATED")}
         if state not in permitted[action]:
             conflict("任务状态已变化或不允许此操作")
@@ -313,7 +315,17 @@ class Projects:
             if action == "start":
                 values.update(state="WORKING", evidence="", submitted_by="", reviewed_by="")
                 verb = "开始" if state == "ASSIGNED" else "重新处理"
+            elif action == "govern":
+                if self.plan.errors:
+                    conflict(self.plan.errors[0])
+                if not self.ctl.space or task["phase"] != "GOVERN" or task["risk"]:
+                    conflict("请核对治理任务和批次")
+                # Keep the pre-fusion fingerprint for the same task until joint submission.
+                values.update(evidence=task["signature"])
+                verb = "完成治理，进入融合"
             else:
+                if self.ctl.space and task["phase"] != "FUSION":
+                    conflict("请完成治理，再到融合工作台提交统一复核")
                 values.update(state="SUBMITTED", submitted_by=self.actor.id, evidence=task["signature"])
                 verb = "提交"
         if action in ("submit", "approve"):
@@ -327,7 +339,7 @@ class Projects:
         return self.record(action.upper(), f"{verb} · {task['title']}", taskId=key, batchId=task["batchId"],
                            previous=state, comment=comment, due=values.get("due", task["due"]),
                            assigneeId=values.get("assignee_id", task["assigneeId"]),
-                           evidence=task["signature"] if action in ("approve","submit") else "")
+                           evidence=task["signature"] if action in ("govern","approve","submit") else "")
 
     def freeze(self):
         plan, cat = self.plan, self.idx.catalog
@@ -353,14 +365,14 @@ def route_project(ctl, route, body, delegate):
     idx = ProjectIndex(ctl)
     if route == "GET /projects":
         return idx.board()
-    actions = ("create", "preview", "bind", "change", "task", "freeze", "inspect")
+    actions = ("preview", "bind", "change", "task", "freeze", "inspect")
     if route not in {"POST /projects/" + k for k in actions}:
         raise RequestError(404, "项目操作不存在")
     service = Projects(idx, body, delegate)
     name = route.split("/")[-1]
     if name not in ("task", "inspect"):
         allow(ctl.actor.editor, "请由科研编辑人员操作")
-    if name not in ("create", "preview"):
+    if name != "preview":
         service.load()
         if name == "inspect":
             return service.inspect()

@@ -25,6 +25,15 @@ fi
 if [ "${1:-}" = "records" ]; then
   exec "$py" -u scripts/records_browser.py
 fi
+if [ "${1:-}" = "api-check" ]; then
+  exec "$py" -u scripts/mapping_api_check.py
+fi
+if [ "${1:-}" = "learning" ]; then
+  exec "$py" -B -u scripts/learning_check.py
+fi
+if [ "${1:-}" = "spaces" ]; then
+  exec "$py" -u scripts/project_spaces_browser.py
+fi
 if [ "${1:-}" = "projects" ]; then
   exec "$py" -u scripts/project_browser.py
 fi

@@ -2,24 +2,24 @@ import { useEffect, useMemo, useState } from "react";
 import { governanceClient as api } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import { count, revision } from "../types/batches";
-import { type Asset, type Preview, type Project } from "./model";
+import { type Preview, type Project } from "./model";
 import { useCenter } from "./shared";
 
 export type ScopeInput = {sources:ReturnType<typeof revision>[];
   govern?:ReturnType<typeof revision>; reference?:ReturnType<typeof revision>; cohort:string};
 
-export function ScopeFields({source,project,onReady}:{source?:Asset;project?:Project;onReady:(v?:ScopeInput)=>void}){
+export function ScopeFields({project,onReady}:{project?:Project;onReady:(v?:ScopeInput)=>void}){
   const {board,unit}=useCenter();
   const usable=board.assets.filter(a=>!a.inactive&&!a.stale);
   const inputs=usable.filter(a=>a.step==="ingest"&&a.origin!=="PENDING_MAPPING");
   const groups=usable.filter(a=>a.step==="govern");
   const datasets=usable.filter(a=>a.step==="dataset");
-  const initial=source?.step==="govern"?source:groups.find(g=>g.id===project?.governanceId);
-  const [method,choose]=useState(initial?"govern":source||project?"sources":"later");
+  const initial=groups.find(g=>g.id===project?.governanceId);
+  const [method,choose]=useState(initial?"govern":"sources");
   const [batch,setBatch]=useState(initial?.id||"");
-  const [selected,select]=useState<string[]>(()=>inputs.filter(i=>source?.sources.includes(i.id)).map(i=>i.id));
-  const [cohort,setCohort]=useState(source?.cohort||initial?.cohort||board.defaultCohort);
-  const [reference,setReference]=useState(source?.step==="dataset"?source.id:project?.referenceId||"");
+  const [selected,select]=useState<string[]>([]);
+  const [cohort,setCohort]=useState(initial?.cohort||board.defaultCohort);
+  const [reference,setReference]=useState(project?.referenceId||"");
   const [preview,setPreview]=useState<Preview>();
   const [loading,loadingPreview]=useState(false);
   const [issue,setIssue]=useState("");
@@ -29,13 +29,12 @@ export function ScopeFields({source,project,onReady}:{source?:Asset;project?:Pro
   const ref=datasets.find(a=>a.id===reference);
   const sources=method==="sources"?inputs.filter(a=>selected.includes(a.id)):[];
   const selection:ScopeInput={sources:sources.map(revision),cohort,
-    govern:method==="govern"&&group?revision(group):undefined,reference:method!=="later"&&ref?revision(ref):undefined};
+    govern:method==="govern"&&group?revision(group):undefined,reference:ref?revision(ref):undefined};
   const key=JSON.stringify(selection);
   const request=useMemo(()=>JSON.parse(key) as ScopeInput,[key]);
   useEffect(()=>{
     onReady(undefined);
     setPreview(undefined);setIssue("");loadingPreview(false);
-    if(method==="later"){onReady(request);return;}
     if(!request.govern&&!request.sources.length)return;
     let current=true;
     loadingPreview(true);
@@ -62,11 +61,9 @@ export function ScopeFields({source,project,onReady}:{source?:Asset;project?:Pro
       <legend>数据范围</legend>
       <p className="pc-help">按关联批次汇总数据。质控通过的成员经独立复核后，可冻结为科研数据集。</p>
       <div className="pc-radio">
-        {!project&&<label><input type="radio" name="scope" checked={method==="later"} onChange={()=>choose("later")}/>稍后接入</label>}
         <label><input type="radio" name="scope" checked={method==="sources"} onChange={()=>choose("sources")}/>选择接入批次</label>
         <label><input type="radio" name="scope" checked={method==="govern"} onChange={()=>choose("govern")}/>沿用治理批次</label>
       </div>
-      {method==="later"?<p className="pc-help">先保存项目。关联批次后会自动给负责人派发治理核验任务。</p>:<>
         {!!datasets.length&&<label className="pc-field">按已有科研集限定成员（可选）
           <select value={reference} onChange={e=>selectVersion(e.target.value)}>
             <option value="">不限制，使用批次全部成员</option>
@@ -107,7 +104,6 @@ export function ScopeFields({source,project,onReady}:{source?:Asset;project?:Pro
           <p>待关联 {count(preview.inventory.unlinked)} 项 · 有质控提示 {count(preview.inventory.flagged)} {unit}</p>
           {preview.errors.length>0&&<p className="pc-warn">{preview.errors.join("。")}。保存后需处理才能提交复核。</p>}
         </div>}
-      </>}
     </fieldset>
   </>;
 }

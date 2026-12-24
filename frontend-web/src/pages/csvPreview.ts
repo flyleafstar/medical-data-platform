@@ -1,5 +1,5 @@
 // Read only the header and first data record. A prefix at EOF may be an incomplete field.
-export function parseCsvPreview(text: string, truncated = false) {
+export function parseCsvPreview(text: string, truncated = false, delimiter = ",") {
   const records: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -22,7 +22,7 @@ export function parseCsvPreview(text: string, truncated = false) {
       if (c !== '"') field += c;
       else if (text[i + 1] === '"') { field += '"'; i++; }
       else { quoted = false; closed = true; }
-    } else if (c === ",") {
+    } else if (c === delimiter) {
       finishField();
     } else if (c === "\n" || c === "\r") {
       finishRecord();

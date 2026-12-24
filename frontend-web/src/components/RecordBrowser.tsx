@@ -91,7 +91,7 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
   const [busy, setBusy] = useState(false);
   const version = release.version;
   const datasetId = dataset?.datasetId;
-  const selectable = canEdit && !dataset;
+  const selectable = canEdit && !dataset && !activeTenant.projectId;
   const focus = useRef(0);
   useEffect(()=>{
     let active = true;

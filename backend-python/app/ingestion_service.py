@@ -116,7 +116,7 @@ def canonical(domain, field):
 
 
 def validated_mapping(domain, columns):
-    if domain not in FIELD_MAPS or not isinstance(columns, list) or not 1 <= len(columns) <= 512:
+    if not isinstance(domain, str) or domain not in FIELD_MAPS or not isinstance(columns, list) or not 1 <= len(columns) <= 512:
         raise ValueError("请选择有效的数据域和字段")
     mapped, targets = {}, set()
     for item in columns:
@@ -380,14 +380,16 @@ def ingest_uploaded_files(
             raise ValueError("手工字段映射格式不正确")
         resolved_tpl_name = template_name
         template_domain = ""
-        applied = False
+        strict = applied = False
         if template_id:
             tpl = conn.execute("SELECT * FROM mapping_templates WHERE template_id=? AND tenant_id=?",
                                (template_id, tenant_id)).fetchone()
             if not tpl or custom_map:
                 raise ValueError("字段模板不存在于当前科研库，或与手工覆盖冲突")
             template_domain, resolved_tpl_name = tpl["source_domain"], tpl["template_name"]
-            custom_map = validated_mapping(template_domain, json.loads(tpl["mappings_json"]))
+            columns = json.loads(tpl["mappings_json"])
+            custom_map = validated_mapping(template_domain, columns)
+            strict = columns[0].get("strict") is True
 
         dest_dir = db.uploads_root / tenant_id / batch_id
         dest_dir.mkdir(parents=True, mode=0o700, exist_ok=False)
@@ -430,6 +432,8 @@ def ingest_uploaded_files(
                 headers, rows = sf.get("table") or file_inputs.parse_csv(raw_bytes, ext)
                 name = sf.get("sheet", Path(rel).name)
                 use = bool(custom_map) and all(c in headers for c, target in custom_map.items() if target)
+                if use and strict and set(headers) != set(custom_map):
+                    raise ValueError("表头与所选模板不一致，未导入。请核对新增或缺失的列")
                 domain, col_map, unmapped, ai_suggest = _detect_csv_domain(
                     headers, rows, name, custom_map if use else None, template_domain if use else "")
                 applied |= use and domain != "UNMAPPED_TABLE"

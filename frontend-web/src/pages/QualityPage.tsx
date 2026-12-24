@@ -5,6 +5,7 @@ import { governanceClient } from "../api/governanceClient";
 import { StatusDot } from "../components/StatusDot";
 import { usePlatform } from "../context/PlatformContext";
 import { Link } from "react-router-dom";
+import { path } from "../spaces/model";
 import { useLedger } from "../components/Ledger";
 import type { QcIssueRecord, QcRule, MultimodalEpisode, EmrStructuredNote } from "../types/cdm";
 
@@ -28,7 +29,7 @@ export const QualityPage: React.FC = () => {
 
   const [preview, setPreview] = useState<Preview>();
   const [selected, setSelected] = useState("");
-  const [ruleFilter, setRuleFilter] = useState("");
+  const [ruleFilter, setRuleFilter] = useState(()=>new URLSearchParams(window.location.search).get("rule")||"");
   const [block, setBlock] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -120,6 +121,7 @@ export const QualityPage: React.FC = () => {
           </p>
         </div>
         <div className="page-actions">
+          {activeTenant.projectId?<Link className="btn btn-primary" to={path(activeTenant.tenantId,"govern")}>质控试跑与复核</Link>:
           <button
             type="button"
             className="btn btn-primary"
@@ -127,7 +129,7 @@ export const QualityPage: React.FC = () => {
             onClick={() => void previewRules().catch(reportError)}
           >
             新建质控规则
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -265,6 +267,8 @@ export const QualityPage: React.FC = () => {
                       }}>{rule.hitCount}</button></td>
                       <td style={{ whiteSpace: "nowrap" }}>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: 8, whiteSpace: "nowrap" }}>
+                          {activeTenant.projectId&&rule.engineExprType==="LOCAL"?
+                          <Link to={path(activeTenant.tenantId,"govern",{rule:rule.ruleCode})}>申请变更</Link>:
                           <button
                             type="button"
                             role="switch"
@@ -275,7 +279,7 @@ export const QualityPage: React.FC = () => {
                             onClick={() => handleToggleRule(rule).catch(reportError)}
                           >
                             <span className="switch-thumb" />
-                          </button>
+                          </button>}
                           <span className="text-secondary" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
                             {!rule.executable ? "未执行" : rule.enabled ? "已启用" : "已停用"}
                           </span>

@@ -2,27 +2,35 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { governanceClient as api, saveBlob } from "../api/governanceClient";
 import { Terminology, Evidence, type DictionaryValue } from "../components/Terminology";
+import { MappingLab, NextMapping, EvidenceLinks, type Features } from "../components/MappingLab";
+import { Learning } from "../components/Learning";
+import { MappingRun } from "../components/MappingRun";
 import { WorkDrawer } from "../components/WorkDrawer";
+import { path } from "../spaces/model";
 import { Pager } from "../components/RecordBrowser";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 
+const license = <p>This material contains content from LOINC (http://loinc.org). LOINC is copyright © Regenstrief Institute, Inc. and the Logical Observation Identifiers Names and Codes (LOINC) Committee and is available at no cost under the license at http://loinc.org/license. LOINC® is a registered United States trademark of Regenstrief Institute, Inc. <a href="https://loinc.org/license/" target="_blank" rel="noreferrer">使用许可</a></p>;
 const domains = {CONDITION:"诊断", PROCEDURE:"手术", MEASUREMENT_LIS:"检验", PACS_PROTOCOL:"影像协议"};
 const states = {PENDING:"待复核", APPROVED:"已通过", REJECTED:"已退回"};
 type Mapping = Partial<DictionaryValue> & {stdCode:string; stdName:string; version:string; basis:string};
 type Change = Partial<Mapping> & {
   id:number; action:"MAP"|"CLEAR"; status:keyof typeof states; submitted:string; author:string;
-  reviewer?:string; reviewed?:string; reason?:string;
+  reviewer?:string; reviewed?:string; reason?:string; priorCode?:string; presetId?:number; presetName?:string; stalePreset?:boolean; trial?:string; adviceId?:number; priorId?:number; priorBatch?:string; mappingRunId?:number; comparisonId?:number;
 };
-type Term = {
+export type Term = {
+  alternatives?:number; ucum?:string; caution?:string; modality?:string; options?:string[];
+  omop?:{id:string; version:string; source:string; loinc:string};
   key:string; revision:number; domain:keyof typeof domains; batchId:string; localCode:string; rawName:string;
   unit:string; system:string; count:number; native?:Pick<Mapping,"stdCode"|"stdName">;
-  sourceSpecimen?:string; sourceMethod?:string; prior?:Partial<Mapping> & {id:number};
+  sourceSpecimen?:string; sourceMethod?:string; prior?:Partial<Mapping> & {id:number; batchId?:string; key?:string; support?:number; localCode?:string; learnProof?:string};
+  knowledge?:{state:string; reason:string}; retired?:boolean;
   assessment?:{rank:number; category:string; reason:string; reference:string; refName:string; refStatus:string};
   candidate?:Mapping & {notes?:string}; active?:Change; pending?:Change; warning?:string; canReview?:boolean; history:Change[];
 };
 type Entry = Partial<Mapping> & {key:string; revision:number; action?:"MAP"|"CLEAR"};
-type Catalog = {items:Term[]; reference:string};
+type Catalog = {items:Term[]; reference:string; features:Features};
 type Preview = {entries:Entry[]; rows:number; review?:boolean};
 const number = (n:number) => n.toLocaleString("zh-CN");
 const total = (items:Term[]) => items.reduce((n,t)=>n+t.count,0);
@@ -31,8 +39,15 @@ const targets:Record<string,(t:Term)=>boolean> = {
   "全部":()=>true, "未映射":t=>!t.active && !t.native, "参考候选":t=>!!t.candidate && !t.active && !t.pending,
   "跨批候选":t=>!!t.prior, "已核词库":t=>!!t.active?.editionId,
   "待复核":t=>!!t.pending, "已生效":t=>!!t.active, "已退回":t=>latest(t)?.status==="REJECTED",
-  "来源声明":t=>!!t.native && !t.active, "需核对":t=>!!t.warning,
+  "来源声明":t=>!!t.native && !t.active, "需核对":t=>!!(t.warning||t.caution),
 };
+const libraryTargets:typeof targets={
+  "全部":targets.全部, "可推荐":t=>t.knowledge?.state==="VERIFIED", "跨批候选":t=>t.knowledge?.state==="READY",
+  "已复用":t=>t.knowledge?.state==="LINKED", "需核对":t=>t.knowledge?.state==="CONFLICT",
+  "换码建议":t=>t.knowledge?.state==="LEARNED", "仅供查阅":t=>["SAMPLE","REFERENCE"].includes(t.knowledge?.state||""),
+  "待复核":targets.待复核, "已失效":t=>t.knowledge?.state==="INACTIVE",
+};
+const blocked=(t:Term)=>t.pending?.stalePreset||!!t.pending?.priorId&&t.knowledge?.state==="CONFLICT";
 const checked = (t:Term) => !!(t.assessment && t.candidate?.editionId);
 const ready = (t:Term) => checked(t) && !t.history.length;
 const missing = (t:Term) => !!t.assessment && !t.candidate && !t.active && !t.pending;
@@ -59,13 +74,17 @@ export function GovernancePage() {
   const [params, setParams] = useSearchParams();
   const term = params.get("term");
   const focus = params.get("scope")==="loinc" && !term;
-  const filters = focus ? labTargets : targets;
+  const library=!!activeTenant.projectId&&params.get("scope")==="knowledge"&&!term;
+  const filters = library?libraryTargets:focus?labTargets:targets;
   const [catalog, setCatalog] = useState<Catalog>();
   const [error, setError] = useState("");
   const [browse,setBrowse] = useState(false);
+  const [learning,learn]=useState(false);
+  const [planning,plan]=useState<Term[]>();
+  const [batchOpen,openRun]=useState(false);
   const [domain, setDomain] = useState("");
   const [batch, setBatch] = useState("");
-  const [status, setStatus] = useState("全部");
+  const [status, setStatus] = useState(params.has("pending")?"待复核":"全部");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Term>();
@@ -81,14 +100,19 @@ export function GovernancePage() {
 
   const all = catalog?.items ?? [];
   const reviewed = all.filter(t=>t.assessment);
+  const known=all.filter(t=>t.knowledge).concat(catalog?.features.retired||[]);
   const words = query.trim().toLowerCase().split(/\s+/);
-  const scope = (focus?reviewed:all).filter(t=>(!term || term===t.key) && (!domain || t.domain===domain) && (!batch || batch===t.batchId) &&
-    words.every(w=>[source(t),t.system,description(t.active||t.native),description(t.candidate),description(t.pending),t.batchId,t.assessment?.reference,t.assessment?.reason]
+  const scope = (library?known:focus?reviewed:all).filter(t=>(!term || term===t.key) && (!domain || t.domain===domain) && (!batch || batch===t.batchId) &&
+    words.every(w=>[source(t),t.system,description(t.active||t.native),description(t.candidate),description(t.pending),t.batchId,t.assessment?.reference,t.assessment?.reason,t.caution,t.ucum,t.omop?.id,t.modality,t.prior?.stdCode,t.knowledge?.reason,
+      t.active?.reviewer,t.active?.editionId,t.active?.id,t.active?.basis,
+      library?t.history.map(h=>[h.id,h.reviewer,h.basis,h.stdCode,h.stdName].join(" ")).join(" "):""]
       .join(" ").toLowerCase().includes(w)));
   const currentStatus = filters[status] ? status : "全部";
   const rows = scope.filter(filters[currentStatus]);
+  const currentRows=rows.filter(t=>!t.retired);
   const batchMap = rows.filter(ready);
-  const batchReview = rows.filter(t=>t.canReview && checked(t) && t.pending?.editionId===t.candidate?.editionId);
+  const compareRows=currentRows.filter(t=>t.domain==="MEASUREMENT_LIS");
+  const batchReview = rows.filter(t=>t.canReview && !blocked(t) && t.pending?.editionId && (focus ? checked(t) && t.pending.editionId===t.candidate?.editionId : !!(t.pending.trial||t.pending.mappingRunId&&!t.pending.adviceId)));
   const size = 15;
   const current = Math.min(page,Math.max(1,Math.ceil(rows.length/size)));
   const available = focus ? batchMap : rows.filter(t=>!t.pending);
@@ -97,13 +121,14 @@ export function GovernancePage() {
 
   function tab(key:string) {
     const next = new URLSearchParams(params);
-    if(key==="loinc") {
+    const group=key==="loinc"||key==="knowledge";
+    if(group) {
       next.delete("term");
       next.set("scope",key);
       setQuery(""); setBatch("");
     } else next.delete("scope");
     setParams(next,{replace:true});
-    setDomain(key==="loinc"?"":key);
+    setDomain(group?"":key);
     setStatus("全部"); setPage(1);
   }
   function close() {setSelected(undefined);setPreview(undefined);}
@@ -129,7 +154,7 @@ export function GovernancePage() {
       ? await api.data<Preview>("standards/review",{entries:selected?[{key:selected.key,revision:selected.revision}]:preview?.entries,decision,reason})
       : await api.data<Preview>("standards/submit",{entries:preview?.entries});
     close();
-    notify((decision==="APPROVED"?"复核通过，科研库已转回草稿":decision?"已退回":"已提交，等待其他账号复核")+" · 涉及 "+number(result.rows)+" 条源记录","success");
+    notify((decision==="APPROVED"?(activeTenant.projectId?"复核通过，已核验受影响版本":"复核通过，科研库已转回草稿"):decision?"已退回":"已提交，等待其他账号复核")+" · 涉及 "+number(result.rows)+" 条源记录","success");
     await reload();
   }
   function reviewForm() {
@@ -140,30 +165,56 @@ export function GovernancePage() {
       if(choice==="REJECTED" || choice==="APPROVED") void run(()=>commit(choice,reason));
     }}>
       <label>复核意见<textarea required minLength={2} maxLength={500} name="reason"/></label>
-      <p className="rb-warn">通过后科研库回到草稿，旧导出授权失效，须由其他审核人重新发布。</p>
+      <p className="rb-warn">{activeTenant.projectId?"通过后重新核验治理批次和发布版，受影响的版本将暂停交付。":"通过后科研库回到草稿，旧导出授权失效，须由其他审核人重新发布。"}</p>
       <div className="rb-line"><button className="btn" value="REJECTED" disabled={busy}>退回</button>
-        <button className="btn btn-primary" value="APPROVED" disabled={busy}>通过并生效</button></div>
+        <button className="btn btn-primary" value="APPROVED" disabled={busy||!!selected&&blocked(selected)}>通过并生效</button></div>
     </form>;
   }
 
   return <>
     <div className="page-header">
-      <div><h1 className="page-title">数据标准映射</h1>
-        <p className="page-desc">按接入批次、原编码、原名称和单位分别核对。通过复核后作用于当前数据，保留原值、单位和既有快照。</p></div>
+      <div><h1 className="page-title">{library?"项目映射库":"数据标准映射"}</h1>
+        <p className="page-desc">{library?"按当前项目的审核记录归集。跨批候选须经试跑和独立复核，其他项目无法使用。":"按接入批次、原编码、原名称和单位分别核对。通过复核后作用于当前数据，保留原值、单位和既有快照。"}</p></div>
       <div className="page-actions">
+        {activeTenant.projectId&&catalog&&<button className="btn" onClick={()=>learn(true)}>院内术语学习 · {catalog.features.vocabulary?.length||0}</button>}
         <button className="btn" onClick={()=>setBrowse(true)}>医学术语库</button>
         {canEdit && <Link className="btn" to={"/quality?"+new URLSearchParams({tenantId})}>质量校验</Link>}
         <button className="btn" disabled={busy} onClick={()=>void run(reload)}>刷新</button>
       </div>
     </div>
+    {batchOpen&&catalog&&<MappingRun key={tenantId} terms={keys} rows={compareRows}
+      history={catalog.features.runs||[]} local={canEdit&&catalog.features.model?.mode==="local"}
+      close={updated=>{openRun(false);if(updated)void run(reload);}}
+      submitted={n=>{openRun(false);notify("已提交独立复核 · 涉及 "+number(n)+" 条源记录","success");void run(reload);}}/>}
+    {learning&&catalog&&<Learning items={catalog.features.vocabulary||[]} terms={keys} close={()=>learn(false)}
+      inspect={t=>{learn(false);setSelected(t);}} trial={rows=>{learn(false);plan(rows);}}/>}
+    {planning&&catalog&&<MappingLab features={catalog.features} reuse={library} presets={presets=>setCatalog({...catalog,features:{...catalog.features,presets}})} rows={planning} close={()=>plan(undefined)}
+      submitted={async n=>{plan(undefined);notify("已提交，等待其他账号复核 · 涉及 "+number(n)+" 条源记录","success");await reload();}}/>}
     {browse && <WorkDrawer title="医学术语库" close={()=>setBrowse(false)}><Terminology/></WorkDrawer>}
     {error ? <p role="alert">{error}</p> : !catalog ? <p role="status">正在汇总源词条…</p> :
     <section className="panel rb">
-      {term && <div className="rb-line rb-note">已定位质控命中的首个源词条
+      <div className="rb-line mp-bar">
+        {library?<div><strong>同一接口的不同接入批次</strong><small>逐项比对原码、名称、标本、方法和单位。人工填写和公开样本仅供查阅。</small></div>:<div><strong>映射依据</strong><small>
+          LOINC · {catalog.features.aliases} 个别名　UCUM · {catalog.features.units} 个单位　
+          DICOM · {catalog.features.modalities} 种设备　OMOP · {catalog.features.omop?number(catalog.features.omop)+" 条历史参考":"未安装或校验失败"}
+        </small></div>}
+        {activeTenant.projectId&&<div className="rb-links">
+          {(!!catalog.features.runs?.length||canEdit&&catalog.features.model?.mode==="local"&&compareRows.length>0)&&
+            <button className="btn" disabled={busy} onClick={()=>openRun(true)}>{canEdit&&catalog.features.model?.mode==="local"&&compareRows.length?"AI 批量比对":"批量比对记录"}</button>}
+        </div>}
+        {canEdit&&<div className="rb-links">
+          {currentRows.length>1000?<small>筛选至 1,000 项以内即可试跑</small>:library?<small>先筛选跨批候选，再核对影响</small>:<small>{catalog.features.model?.mode==="local"?"本机 AI 可起草规则":catalog.features.model?.mode==="external"?"可按词条调用外部模型":"离线规则"}</small>}
+          <button className="btn btn-primary" disabled={busy||!currentRows.length||currentRows.length>1000} onClick={()=>plan(currentRows)}>{library?"跨批试跑":"规则试跑"}</button>
+        </div>}
+      </div>
+      {canEdit&&!term&&!library&&<NextMapping rows={rows} local={catalog.features.model?.mode==="local"} inspect={setSelected} plan={plan}/>}
+      {term && <div className="rb-line rb-note">{params.get("rule")&&activeTenant.projectId?
+        <Link to={path(tenantId,"govern",{rule:params.get("rule")!,...(params.has("trial")?{trial:params.get("trial")!}:{})})}>返回质控试跑 →</Link>:"已定位质控命中的首个源词条"}
         <button className="btn-link" onClick={()=>setParams({tenantId})}>查看全库</button></div>}
       <div className="rb-line rb-tabs">
-        {["",...Object.keys(domains)].map(key=><button key={key} aria-pressed={!focus && domain===key}
+        {["",...Object.keys(domains)].map(key=><button key={key} aria-pressed={!focus&&!library&&domain===key}
           onClick={()=>tab(key)}>{domains[key as keyof typeof domains] || "全部类型"}</button>)}
+        {activeTenant.projectId&&<button aria-pressed={library} onClick={()=>tab("knowledge")}>项目映射库 · {known.length}</button>}
         {reviewed.length>0 && <button aria-pressed={focus} onClick={()=>tab("loinc")}>MIMIC 高频核对 · {reviewed.length}</button>}
         {focus && !reviewed.length && <span className="rb-warn">没有与核对范围一致的原件和批次。</span>}
       </div>
@@ -172,14 +223,14 @@ export function GovernancePage() {
           onChange={e=>{setQuery(e.target.value);setPage(1);}}/>
         <select aria-label="接入批次" value={batch} onChange={e=>{setBatch(e.target.value);setPage(1);}}>
           <option value="">全部接入批次</option>
-          {[...new Set(all.map(t=>t.batchId))].map(b=><option key={b}>{b}</option>)}
+          {[...new Set((library?known:all).map(t=>t.batchId))].map(b=><option key={b}>{b}</option>)}
         </select>
         <select aria-label="映射状态" value={currentStatus} onChange={e=>{setStatus(e.target.value);setPage(1);}}>
           {Object.keys(filters).map(k=><option key={k} value={k}>{k}（{scope.filter(filters[k]).length}）</option>)}
         </select>
       </div>
       <div className="rb-metrics">
-        {(focus?Object.keys(labTargets).slice(0,6):["全部","未映射","参考候选","待复核","已生效","需核对"]).map(k=>{
+        {(library?Object.keys(libraryTargets).slice(0,6):focus?Object.keys(labTargets).slice(0,6):["全部","未映射","参考候选","待复核","已生效","需核对"]).map(k=>{
           const items = scope.filter(filters[k]);
           return <button key={k} aria-pressed={currentStatus===k} onClick={()=>{setStatus(k);setPage(1);}}>
             <span>{k==="全部"?"源词条":k==="待补证"?"待复核 · 缺依据":k}</span><b>{number(items.length)}</b><small>{number(total(items))} 条源记录</small>
@@ -190,20 +241,23 @@ export function GovernancePage() {
         <p>逐项比对项目编号、原名、类别、单位和来源文件。原始标本标记为 Blood，细分依据来自
           <a href="https://github.com/MIT-LCP/mimic-code/blob/ce13daa43868abe47202168072c609c1c93960e7/mimic-iv/mapping/d_labitems_to_loinc.csv" target="_blank" rel="noreferrer"> MIT-LCP 对照表</a>。
           仅补充编码，示例单位不参与换算。已提交、已退回、已撤回和已生效项目不加入批量提交。</p>
-        <p>This material contains content from LOINC (http://loinc.org). LOINC is copyright © Regenstrief Institute, Inc. and the Logical Observation Identifiers Names and Codes (LOINC) Committee and is available at no cost under the license at http://loinc.org/license. LOINC® is a registered United States trademark of Regenstrief Institute, Inc. <a href="https://loinc.org/license/" target="_blank" rel="noreferrer">使用许可</a></p>
-      </details> : <p className="rb-note">按当前类型、批次和关键词统计。候选、待复核与需核对可与未映射重叠。
+        {license}
+      </details> : library?<p className="rb-note">按批次、词条和审核历史检索。待复核和已失效记录可在状态中筛选。原批次已无来源的记录不能再次送审。</p>: <p className="rb-note">按当前类型、批次和关键词统计。候选、待复核与需核对可与未映射重叠。
         {lab && <>　检验参考表 {catalog.reference}。高频核对仅适用于已验证的公开样本。</>}</p>}
+      {!focus&&lab&&<details className="rb-note"><summary>LOINC 选编来源与许可</summary>
+        <p>Regenstrief · NLM 词条选编。中文别名为本平台检索用语，须核对适用标本、计量属性与检测方法。</p>
+        {license}</details>}
       <div className="rb-line rb-stats">
         <strong>{currentStatus} · {number(rows.length)} 项</strong>
         {focus && canEdit && batchMap.length>0 && <button className="btn btn-sm btn-primary" disabled={busy}
           onClick={()=>void run(()=>inspect({entries:batchMap.map(t=>({key:t.key,revision:t.revision,...t.candidate}))}))}>
           预览映射 {batchMap.length} 项</button>}
-        {focus && batchReview.length>0 && <button className="btn btn-sm btn-primary" disabled={busy}
+        {(focus||currentStatus==="待复核") && batchReview.length>0 && batchReview.length<=1000 && <button className="btn btn-sm btn-primary" disabled={busy}
           onClick={()=>setPreview({review:true,rows:total(batchReview),entries:batchReview.map(t=>({key:t.key,revision:t.revision,...t.pending}))})}>
           复核映射 {batchReview.length} 项</button>}
-        <button className="btn btn-sm" disabled={busy || !rows.length}
-          onClick={()=>void run(report)}>下载高频核对清单（前 50 项）</button>
-        {canEdit && <>
+        {!library&&<button className="btn btn-sm" disabled={busy || !rows.length}
+          onClick={()=>void run(report)}>下载高频核对清单（前 50 项）</button>}
+        {canEdit&&!library&&<>
           <button className="btn btn-sm" disabled={busy || !available.length || available.length>1000}
             onClick={()=>void run(template)}>{focus?"下载可导入映射":"下载映射模板"}</button>
           <label className="btn btn-sm rb-file">导入 CSV
@@ -220,34 +274,41 @@ export function GovernancePage() {
         </>}
         <Pager page={current} size={size} total={rows.length} go={setPage}/>
       </div>
-      {!rows.length ? <p className="empty-state">{all.length?"暂无匹配的源词条。":"当前科研库暂无可映射的诊断、手术、检验或影像协议。"}</p> :
+      {!rows.length ? <p className="empty-state">{library&&!known.length?"暂无项目映射。请先在数据标准中核对词条并送审。":all.length?"暂无匹配的源词条。":"当前科研库暂无可映射的诊断、手术、检验或影像协议。"}</p> :
       <div className="table-wrap"><table className={"data-table rb-table"+(focus?" rb-loinc":"")}>
-        <thead><tr><th>原名称 / 编码 · 单位</th><th>{focus?"拟用 LOINC":"来源"}</th><th>源记录</th><th>当前编码</th><th>{focus?"核对依据":"待办与候选"}</th><th>操作</th></tr></thead>
+        <thead><tr><th>原名称 / 编码 · 单位</th><th>{focus?"拟用 LOINC":"来源"}</th><th>源记录</th><th>当前编码</th><th>{library?"项目依据":focus?"核对依据":"待办与候选"}</th><th>操作</th></tr></thead>
         <tbody>{rows.slice((current-1)*size,current*size).map(t=><tr key={t.key}>
           <td data-field="原词条">{focus && <small>#{t.assessment?.rank} · {t.assessment?.category}</small>}<strong>{t.rawName || "未提供名称"}</strong><small>{t.localCode} {t.unit} {t.sourceSpecimen} {t.sourceMethod}</small></td>
           {focus ? <td data-field="拟用编码">{t.candidate ?
             <><strong className="mono">{t.candidate.stdCode}</strong><small>{t.candidate.stdName}</small></> :
             <span className="rb-warn">待复核 · 缺依据</span>}</td> :
             <td data-field="来源">{domains[t.domain]} · {t.system}<small>{t.batchId}</small></td>}
-          <td data-field="源记录"><Link to={link(tenantId,t)}>{number(t.count)} 条</Link></td>
-          <td data-field="当前编码">{t.active?.stdCode || t.native?.stdCode || "未映射"}
+          <td data-field="源记录">{t.retired?"原项已移除":<Link to={link(tenantId,t)}>{number(t.count)} 条</Link>}</td>
+          <td data-field="当前编码">{t.retired?"已失效":t.active?.stdCode || t.native?.stdCode || "未映射"}
             <small>{t.active?focus?"已生效":"已生效 · "+(t.active.editionId||"人工填写")+" · "+t.active.stdName:t.native?"来源声明":""}</small></td>
-          <td data-field={focus?"核对依据":"待办"}>{t.pending ? "待复核 · "+(t.pending.stdCode||"撤回") :
+          <td data-field={library?"项目依据":focus?"核对依据":"待办"}>{library?<>{t.prior&&<strong>#{t.prior.id} · {t.prior.stdCode}</strong>}
+            {t.active&&<strong>#{t.active.id} · {t.active.reviewer}</strong>}<small>{t.knowledge?.reason}</small></>:t.pending ? "待复核 · "+(t.pending.stdCode||"撤回") :
             latest(t)?.status==="REJECTED"?"已退回":focus?null:missing(t)?"待复核 · 缺依据":
             checked(t) && !t.active?"已核对 · "+t.candidate?.stdCode:t.prior?"跨批候选 "+t.prior.stdCode:!t.active && t.candidate?"候选 "+t.candidate.stdCode:"—"}
             {focus && <small>{t.assessment?.reason}</small>}
-            {t.warning && <small className="rb-warn">{t.warning}</small>}</td>
+            {(t.warning||t.caution) && <small className="rb-warn">{t.warning||t.caution}</small>}</td>
           <td data-field="操作"><button className="btn-link" onClick={()=>setSelected(t)}>
-            {t.canReview?"复核":t.pending || !canEdit?"详情":t.active?"修订":missing(t)?"核对依据":"映射"}</button></td>
+            {t.canReview?"复核":t.retired?"查看历史":t.pending || !canEdit?"详情":t.active?"修订":missing(t)?"核对依据":"映射"}</button></td>
         </tr>)}</tbody>
       </table></div>}
     </section>}
     {(selected || preview) && <WorkDrawer title={preview?(preview.review?"复核映射":"核对并提交"):selected?.system+" 映射"} close={close} busy={busy}>
       {selected && <>
         <strong>{source(selected)}</strong>
-        <p><Link to={link(tenantId,selected)}>查看 {number(selected.count)} 条源记录</Link><small className="rb-batch">{selected.batchId}</small></p>
-        <p>当前值　{description(selected.active || selected.native)}</p>
+        <p>{!selected.retired&&<Link to={link(tenantId,selected)}>查看 {number(selected.count)} 条源记录</Link>}<small className="rb-batch">{selected.batchId}</small></p>
+        {!selected.retired&&<p>当前值　{description(selected.active || selected.native)}</p>}
         {selected.active && <Evidence value={selected.active}/>}
+        {!preview&&!selected.retired&&<EvidenceLinks key={selected.key} term={selected} model={catalog?.features.model}
+          budget={remaining=>setCatalog(c=>c?.features.model?{...c,features:{...c.features,model:{...c.features.model,remaining}}}:c)}
+          preview={entry=>void run(()=>inspect({entries:[{...entry,key:selected.key,revision:selected.revision}]}))}/>}
+        {selected.pending?.presetId&&<p>复用映射规则 #{selected.pending.presetId} {selected.pending.presetName}{selected.pending.stalePreset&&<strong className="rb-warn"> · 规则已停用，请退回并重新试跑</strong>}</p>}
+        {selected.pending?.mappingRunId&&<p>来自批量比对 #{selected.pending.mappingRunId} · 比对记录 #{selected.pending.comparisonId}</p>}
+        {selected.pending?.adviceId&&<p className="rb-warn">来自本机别名建议，须核实提交人的独立依据。建议记录 #{selected.pending.adviceId}</p>}
         {selected.assessment && !preview && <Assessment t={selected}/>}
         {selected.warning && <p className="rb-warn">{selected.warning}</p>}
       </>}
@@ -256,16 +317,23 @@ export function GovernancePage() {
         <div className="rb-preview">{preview.entries.map(e=>{
           const t = keys.get(e.key);
           return <p key={e.key}>{t ? source(t)+" · "+number(t.count)+" 条" : "源词条已变化，请刷新"} → <strong>{description(e)}</strong>
+            {preview.review&&t?.pending?.mappingRunId&&<small>批量比对 #{t.pending.mappingRunId} · 比对记录 #{t.pending.comparisonId}</small>}
             <small>{preview.review && t?.pending && t.pending.author+" · "}{e.editionId || (e.action!=="CLEAR"?"人工填写 · 未核词库":"")}　{e.basis}</small></p>;
         })}</div>
         {preview.review ? reviewForm() : <div className="rb-line"><button className="btn btn-primary" disabled={busy} onClick={()=>void run(()=>commit())}>提交复核</button>
           <button className="btn" disabled={busy} onClick={()=>setPreview(undefined)}>取消</button></div>}
       </> : null}
       {selected && <div hidden={!!preview}>
+        {selected.knowledge&&<p className={blocked(selected)?"rb-warn":""}>{selected.knowledge.reason}
+          {!selected.pending?.stalePreset&&blocked(selected)&&"。请退回此项，再核对最新依据。"}</p>}
         {selected.prior && <div className="rb-box">
-          其他批次曾核对 · {description(selected.prior)}<p>#{selected.prior.id} · {selected.prior.editionId}。请从词库重新核对本批适用性。</p>
+          {selected.prior.learnProof&&<p>院内换码 · {selected.prior.localCode} → {selected.localCode}</p>}
+          其他批次曾核对 · {description(selected.prior)}<p>#{selected.prior.id} · {selected.prior.editionId}</p>
+          {selected.prior.key&&<><p>{selected.prior.support} 个批次有相同依据 · {selected.prior.batchId}</p>
+            <details><summary>查看原审核记录</summary>{keys.get(selected.prior.key)?.history.filter(h=>h.id===selected.prior?.id).map(h=>
+              <p key={h.id}>{h.author} · {h.basis}<br/>{h.reviewer} · {h.reviewed?.slice(0,10)} · {h.reason}</p>)}</details></>}
         </div>}
-        {selected.candidate && !selected.assessment && <div className="rb-box">
+        {selected.candidate && !selected.assessment && !selected.candidate.editionId && <div className="rb-box">
           <strong>参考候选 · {description(selected.candidate)}</strong>
           <p>{selected.candidate.basis}</p><p>{selected.candidate.notes}</p>
           <p>参考表可能过期。请核对标本、方法、单位和当前编码状态。显示名称可自行修订。</p>
@@ -274,14 +342,20 @@ export function GovernancePage() {
           <p>待复核　<strong>{description(selected.pending)}</strong></p>
           <Evidence value={selected.pending}/>
           <p>提交人　{selected.pending.author} · {selected.pending.basis}</p>
+          {selected.pending.trial&&<p>规则试跑记录　{selected.pending.trial.slice(0,12)}</p>}
           {selected.canReview ? reviewForm() : <p>等待其他有审核权限的账号复核。</p>}
-        </> : canEdit && <Editor term={selected} busy={busy} preview={entry=>void run(()=>inspect({entries:[entry]}))}/>}
+        </> : canEdit && !selected.retired && <Editor term={selected} busy={busy} preview={entry=>void run(()=>inspect({entries:[entry]}))}/>}
         <h3>修订记录</h3>
         {!selected.history.length && <p>暂无人工修订。</p>}
         {selected.history.slice().reverse().map(h=><div key={h.id} className="rb-history">
           <strong>#{h.id} · {states[h.status]}　{description(h)}</strong>
           <Evidence value={h}/>
           <p>{h.author} · {new Date(h.submitted).toLocaleString()} · {h.basis}</p>
+          {h.mappingRunId&&<small>批量比对 #{h.mappingRunId} · 比对记录 #{h.comparisonId}</small>}
+          {h.presetId&&<small>项目映射规则 #{h.presetId} {h.presetName}</small>}
+          {h.priorCode&&<small>院内换码 · {h.priorCode} → {selected.localCode}</small>}
+          {h.priorId&&<small>来自项目映射 #{h.priorId} · {h.priorBatch}</small>}
+          {h.adviceId&&<small>本机别名建议 #{h.adviceId}</small>}
           {h.reviewed && <p>{h.reviewer} · {new Date(h.reviewed).toLocaleString()} · {h.reason}</p>}
         </div>)}
       </div>}
@@ -305,7 +379,7 @@ function Assessment({t}:{t:Term}) {
 function Editor({term:t,busy,preview}:{term:Term;busy:boolean;preview:(e:Entry)=>void}) {
   const [clear, setClear] = useState(false);
   const [choosing,setChoosing] = useState(false);
-  const initial = !t.active && checked(t) ? t.candidate as DictionaryValue : undefined;
+  const initial = !t.active && t.candidate?.editionId ? t.candidate as DictionaryValue : undefined;
   const [picked,setPicked] = useState<DictionaryValue|undefined>(initial);
   const [manual,setManual] = useState(!t.assessment);
   const defaults = t.assessment ? undefined : t.active || t.candidate;

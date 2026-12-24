@@ -7,6 +7,11 @@ from test_batches import ref
 import test_oncology
 from test_research_governance import A, B, ADMIN, OP, VIEW, EMPTY
 
+from app.governance import Actor, Controls, RequestError
+from app.project_scope import ProjectIndex
+from app.project_service import Projects as ProjectService
+from app.seed import DEFAULT_TENANT_ID
+
 EDITOR = ("local-editor", "OPERATOR")
 
 
@@ -16,6 +21,13 @@ class Projects(unittest.TestCase):
     call = test_oncology.OncologyHttpTests.call
     load = test_oncology.OncologyHttpTests.load
     version = test_oncology.OncologyHttpTests.version
+
+    def historical(self, tid, body):
+        """Seed a pre-migration project. The public create endpoint always starts an empty space."""
+        actor = Actor(*OP, "验收 op")
+        with self.svc.db.request_transaction(actor) as conn:
+            ctl = Controls(self.svc.db, conn, tid, actor)
+            return ProjectService(ProjectIndex(ctl), body, ()).create()
 
     def board(self):
         return self.call(OP, "/projects")
@@ -36,7 +48,7 @@ class Projects(unittest.TestCase):
 
     def new(self, mode="quality", kinds=()):
         self.load()
-        created = self.call(OP, "/projects/create", {"title": "测试派工", "goal": "示例数据", "version": self.version(),
+        created = self.historical(self.tid, {"title": "测试派工", "goal": "示例数据", "version": self.version(),
                   "sources": [self.source()], "mode": mode, "kinds": list(kinds)})
         self.pid, self.gov = created["projectId"], created["taskId"]
 
@@ -58,8 +70,11 @@ class Projects(unittest.TestCase):
         for wrong in ({"due": "2026-02-30"}, {"due": []}, {"mode": "joint", "kinds": ["text"]},
                       {"kinds": ["text"]}, {"mode": "available", "kinds": ["image", "image"]}):
             self.call(OP, "/projects/create", {**meta, **wrong}, status=400)
-        self.pid = self.call(OP, "/projects/create", meta)["projectId"]
-        self.call(OP, "/projects/create", meta, status=409)
+        self.call(OP, "/projects/create", meta, status=400)
+        self.pid = self.historical(self.tid, meta)["projectId"]
+        with self.assertRaises(RequestError) as dup:
+            self.historical(self.tid, meta)
+        self.assertEqual(dup.exception.status, 409)
         self.assertEqual(self.project()["stage"], "INTAKE")
         self.assertEqual(self.project()["tasks"], [])
         self.api(OP, "/projects/change", {"projectId": self.pid, "token": self.project()["token"]}, tid=EMPTY, status=404)
@@ -91,7 +106,7 @@ class Projects(unittest.TestCase):
 
     def test_equal_member_counts_do_not_hide_a_change_in_governed_data(self):
         data = self.api(OP, "/projects")
-        self.api(OP, "/projects/create", {"title": "质控结果复核", "goal": "测试", "mode": "quality",
+        self.historical(DEFAULT_TENANT_ID, {"title": "质控结果复核", "goal": "测试", "mode": "quality",
                  "version": data["version"], "sources": [ref(data["assets"][0])]})
         before, = self.api(OP, "/projects")["projects"]
         with self.svc.db.session() as conn:
@@ -105,7 +120,7 @@ class Projects(unittest.TestCase):
         first = self.api(OP, "/projects")
         data = {"title": "有待关联资料的项目", "goal": "测试", "mode": "quality",
                 "version": first["version"], "sources": [ref(first["assets"][0])]}
-        created = self.api(OP, "/projects/create", data)
+        created = self.historical(DEFAULT_TENANT_ID, data)
         scope = self.api(OP, "/batches/scope", {"projectId": created["projectId"]})
         self.assertEqual(len(scope["refs"]), 6)
         same = self.api(OP, "/batches/scope", {"projectId": created["projectId"], "id": scope["id"]})
@@ -174,7 +189,7 @@ class Projects(unittest.TestCase):
         auto = next(a for a in board["assets"] if a["step"] == "govern")
         for choice in ({"sources": [self.source()]}, {"govern": ref(auto)}):
             name = "按" + next(iter(choice)) + "立项"
-            created = self.call(OP, "/projects/create", {
+            created = self.historical(self.tid, {
                 "title": name, "goal": "覆盖成员限定", **choice, "reference": ref(saved),
                 "mode": "quality", "version": self.version()})
             self.pid = created["projectId"]

@@ -112,16 +112,24 @@ try {
     await op.locator('input[type=file][accept*=".csv"]').setInputFiles({
       name, mimeType:'text/csv', buffer:Buffer.from(csv),
     });
-    assert.equal((await preview).status(), 200);
+    const response = await preview;
+    assert.equal(response.status(), 200);
+    assert.ok(!response.request().postData().includes('2026-01-01'));
     await btn(op,'打开字段映射向导').click();
-    const modal = op.locator('[aria-label="CSV 字段映射向导"]');
+    const modal = op.getByRole('dialog', {name:'字段映射向导'});
+    await modal.waitFor();
+    assert.equal(await modal.getByText(sample, {exact:true}).count(), 0);
+    await btn(modal,'查看首行样例（仅本机显示）').click();
     await modal.getByText(sample, {exact:true}).waitFor();
     await modal.getByText('2026-01-01', {exact:true}).waitFor();
-    assert.equal(await modal.locator('tbody tr').count(), 3);
+    assert.equal(await modal.getByRole('combobox', {name:/^映射列 /}).count(), 3);
+    assert.equal(await modal.getByLabel('映射列 dept_name').inputValue(), 'dept_name');
+    await btn(modal,'隐藏样例').click();
+    assert.equal(await modal.getByText(sample, {exact:true}).count(), 0);
     await btn(modal, '关闭').click();
     await btn(op, '清空清单').click();
     await btn(op, '打开字段映射向导').click();
-    await op.getByText('请先选择待映射的 CSV 文件。', {exact:true}).first().waitFor();
+    await op.getByText('请先选择 CSV 或 TSV 文件。', {exact:true}).first().waitFor();
     assert.equal(await modal.count(), 0);
   }
   ok('手机端带逗号和引号的 CSV 预览对齐，清空后无残留');

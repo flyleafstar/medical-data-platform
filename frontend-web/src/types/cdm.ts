@@ -228,6 +228,8 @@ export interface ColumnMappingItem {
   sampleValue: string;
   targetField: string;
   autoMatched: boolean;
+  adviceId?: number;
+  strict?: boolean;
 }
 
 export interface MappingTemplate {
@@ -437,6 +439,8 @@ export interface ArchiveRevokeRequest {
 /* ==================== 8. 系统管理 ==================== */
 
 export interface WorkspaceTenant {
+  projectId?: string;
+  projectDuty?: string;
   oncologyStudy?: "msk" | "ispy";
   isSample?: boolean;
   sourceUnavailable?: boolean;

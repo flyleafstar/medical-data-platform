@@ -77,7 +77,7 @@ public class ResearchWorker implements ApplicationRunner {
     var env = builder.environment();
     // Do not pass unrelated environment credentials (e.g. hospital DB credentials) to Python.
     env.keySet().retainAll(Set.of("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "SYSTEMROOT",
-        "PILOT_FEED_DIR"));
+        "PILOT_FEED_DIR", "PILOT_MAPPING_CONFIG"));
     env.put("RESEARCH_GATEWAY_TOKEN", token);
     env.put("RESEARCH_PILOT_BINDING", files.fingerprint());
     env.put("RESEARCH_PARENT_PID", Long.toString(ProcessHandle.current().pid()));

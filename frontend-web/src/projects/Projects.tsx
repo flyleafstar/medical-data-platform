@@ -11,12 +11,12 @@ function Libraries(){
   const {tenants}=usePlatform();
   const {tid,board,editor}=useCenter();
   const [all,showAll]=useState(false);
-  const rows=[...tenants].sort((a,b)=>Number(b.tenantId===tid)-Number(a.tenantId===tid)||
+  const rows=tenants.filter(t=>!t.projectId).sort((a,b)=>Number(b.tenantId===tid)-Number(a.tenantId===tid)||
     Number(!!a.isSample)-Number(!!b.isSample)||(b.projectCount||0)-(a.projectCount||0)||(b.caseCount||0)-(a.caseCount||0));
   const visible=rows.filter(w=>all||w.tenantId===tid||w.caseCount||w.projectCount||w.datasetCount||w.sourceUnavailable);
   return <section className="pc-card">
     <div className="pc-heading"><div><h2>科研库与历史资产</h2>
-      <p>同一个库可以开展多个项目。切换科研库后再选取资料，各库独立管理。</p></div>
+      <p>此处保留历史科研库和原有记录。新项目独立立项、接入和交付。</p></div>
       {editor&&<NewWorkspaceButton/>}
     </div>
     <div className="pc-libraries">{visible.map(w=>{
@@ -47,14 +47,14 @@ function Libraries(){
 }
 
 function ExistingVersions({items}:{items:Asset[]}){
-  const {tid,editor,open,unit}=useCenter();
+  const {tid,unit}=useCenter();
   const {activeTenant}=usePlatform();
   if(!items.length)return null;
   const all=link("assets",tid,"",{step:"dataset",filter:"all"});
   return <section className="pc-card">
-    <div className="pc-heading"><div><h2>从已有科研集继续</h2>
+    <div className="pc-heading"><div><h2>历史科研数据集</h2>
       <p>{activeTenant.oncologyStudy==="msk"?"全库含多个癌种。请按研究队列选择肺癌成员。":
-        "立项时沿用所选版本的成员，保留原版、分组和历次交付记录。"}</p></div>
+        "保留原版、分组和历次交付记录。"}</p></div>
       <Link to={all}>全部版本 →</Link>
     </div>
     {items.slice(0,3).map(a=><div key={a.id} className="pc-kind">
@@ -63,15 +63,13 @@ function ExistingVersions({items}:{items:Asset[]}){
           {" "}{a.deliveries.reduce((n,d)=>n+d.downloads,0)} 次下载{a.inactive?" · 已归档":""}</small></div>
       <div className="pc-actions">
         <Link className="btn btn-sm" to={link("assets",tid,"",{step:"dataset",id:a.id})}>查看版本</Link>
-        {editor&&!a.inactive&&!!a.sources.length&&<button className="btn btn-sm" onClick={()=>open({type:"create",source:a})}>
-          用此版本立项</button>}
       </div>
     </div>)}
   </section>;
 }
 
 export function Portfolio(){
-  const {board,tid,user,reviewer,editor,open,unit}=useCenter();
+  const {board,tid,user,reviewer,editor,unit}=useCenter();
   const {projects,inventory:inv}=board;
   const [which,tab]=useState("active");
   const [term,search]=useState("");
@@ -130,9 +128,9 @@ export function Portfolio(){
       <Pager total={result.length} page={page} onPage={move}/>
     </section>:<section className="pc-card pc-start">
       <div><h2>{inv.sources?"用已有资料启动第一个项目":"当前库暂未建立项目"}</h2>
-        <p>{editor?"选取数据范围，分派治理核验任务。复核通过后即可冻结版本。":"项目建立后，您可以在任务中心复核提交的任务。"}</p>
+        <p>{editor?"新项目将单独申请范围，不会自动使用旧库资料。":"项目建立后，您可以在任务中心复核提交的任务。"}</p>
         <div className="pc-actions">
-          {editor&&<button className="btn btn-primary" onClick={()=>open({type:"create"})}>开始立项</button>}
+          {editor&&<Link className="btn btn-primary" to="/?tab=new">独立立项</Link>}
           <Link className="btn" to={link("assets",tid)}>浏览已有资产</Link>
           {editor&&!inv.sources&&<Link className="btn" to={link("ingestion",tid)}>接入资料</Link>}
         </div>

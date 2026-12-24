@@ -165,7 +165,8 @@ export class GovernanceApiClient {
       const lostSource = response.status === 409 && /来源批次|关联的单院批次/.test(body?.message || "");
       const lostPublication = response.status === 403 && init.method !== "DELETE" &&
         (path === "/cdr/multimodal-search" || path.startsWith("/records") || path.startsWith("/oncology/") || (path.startsWith("/datasets") && init.method === "GET"));
-      if (lostSource || lostPublication) {
+      const lostProject = response.status === 403 && /不是此项目成员|项目未获批/.test(body?.message || "");
+      if (lostSource || lostPublication || lostProject) {
         this.reset();
         window.dispatchEvent(new CustomEvent("research-access-lost", { detail: body?.message }));
       }
@@ -215,9 +216,11 @@ export class GovernanceApiClient {
   }
 
   async data<T>(path: "records" | "records/episode" | "standards/catalog" | "standards/preview" |
-    "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" |
+    "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" | "standards/assist" | "standards/trial" |
+    "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
     "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
-    "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview", body?: object) {
+    "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview" | "qc/scan" | "qc/draft" | "qc/trial" | "qc/effects" | "qc/baseline" |
+    "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object) {
     return (await this.requestOnlineOnly<T>("/" + path, {
       method: body ? "POST" : "GET", headers: this.headers(!!body), body: body && JSON.stringify(body),
     })).data;
@@ -273,13 +276,19 @@ export class GovernanceApiClient {
     })).data;
   }
 
+  async versionRelease(action: "publish" | "revoke", datasetId:string, revision:number, comment:string) {
+    return (await this.requestOnlineOnly(`/release/${action}`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({datasetId,revision,comment}),
+    })).data;
+  }
+
   async exportRequests() {
     return (await this.requestOnlineOnly<ResearchExport[]>("/exports", {
       method: "GET", headers: this.headers(false),
     })).data;
   }
 
-  async applyForExport(payload: Pick<ResearchExport, "datasetId" | "format" | "purpose" | "maxDownloads"> & { expiresInHours: number }) {
+  async applyForExport(payload: Pick<ResearchExport, "datasetId" | "format" | "purpose" | "maxDownloads"> & { expiresInHours: number; revision?: number }) {
     await this.requestOnlineOnly<ResearchExport>("/exports", {
       method: "POST", headers: this.headers(), body: JSON.stringify(payload),
     });
@@ -330,6 +339,8 @@ export class GovernanceApiClient {
       this.cache.tenants = (payload.workspaces as Array<Record<string, unknown>>).map((w) => ({
         tenantId: String(w.tenantId ?? ""),
         tenantCode: String(w.tenantCode ?? ""),
+        projectId: w.projectId ? String(w.projectId) : undefined,
+        projectDuty: w.projectDuty ? String(w.projectDuty) : undefined,
         sourceUnavailable: w.sourceUnavailable === true,
         isSample: w.isSample === true,
         oncologyStudy: w.oncologyStudy === "msk" || w.oncologyStudy === "ispy" ? w.oncologyStudy : undefined,
@@ -428,19 +439,19 @@ export class GovernanceApiClient {
 
   async previewCsvHeaders(
     headers: string[],
-    sampleRows: Array<Record<string, string>>,
     domainHint?: string
   ): Promise<ApiEnvelope<HeaderPreviewResult>> {
     return this.requestOnlineOnly<HeaderPreviewResult>("/ingestion/preview-headers", {
         method: "POST",
         headers: this.headers(),
-        body: JSON.stringify({ headers, sampleRows, domainHint }),
+        body: JSON.stringify({ headers, domainHint }),
       });
   }
 
   async uploadIngestionPackage(
     files: File[],
-    metadata: UploadIngestionMetadata & { customMapping?: Record<string, string> }
+    metadata: Pick<UploadIngestionMetadata, "packageName" | "sourceDept"> & Partial<UploadIngestionMetadata> & { customMapping?: Record<string, string> },
+    refresh = true
   ): Promise<ApiEnvelope<ImportBatchRecord>> {
     const formData = new FormData();
     files.forEach((file) => {
@@ -453,7 +464,7 @@ export class GovernanceApiClient {
         headers: this.headers(false),
         body: formData,
       });
-    await this.bootstrapFromBackend();
+    if (refresh) await this.bootstrapFromBackend();
     return res;
   }
 

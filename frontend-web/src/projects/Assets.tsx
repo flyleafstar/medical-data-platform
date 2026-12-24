@@ -57,10 +57,9 @@ function Versions({row}:{row:Asset}){
 }
 
 function Detail({row,edit,onCheck}:{row:Asset;edit:(spec:BatchFormSpec)=>void;onCheck:()=>void}){
-  const {tid,project,board,editor,open,study,busy}=useCenter();
+  const {tid,project,board,editor,study,busy}=useCenter();
   const related=board.projects.filter(p=>mineAssets(p,board.assets).has(row.id));
   const parents=row.parents.map(key=>board.assets.find(a=>a.id===key)).filter((a):a is Asset=>!!a);
-  const ready=!row.inactive&&!row.stale;
   const pid=project?.id;
   const step=row.step;
   return <aside className="pc-card pc-inspector" aria-label="资产详情">
@@ -70,8 +69,6 @@ function Detail({row,edit,onCheck}:{row:Asset;edit:(spec:BatchFormSpec)=>void;on
     {row.note&&<p>{row.note}</p>}
     <div className="pc-actions">
       <Link className="btn" to={batchLink(row,tid,pid)}>查看成员与流转</Link>
-      {editor&&ready&&row.origin!=="PENDING_MAPPING"&&
-        <button className="btn btn-primary" onClick={()=>open({type:"create",source:row})}>用此{step==="dataset"?"版本":"批次"}立项</button>}
       {step==="govern"&&editor&&!row.inactive&&<button className="btn" disabled={busy} onClick={onCheck}>重新核验</button>}
       {step==="ingest"&&(editor||study)&&<Link className="btn" to={link("ingestion",tid,pid,{batchId:row.id})}>接入清单</Link>}
     </div>

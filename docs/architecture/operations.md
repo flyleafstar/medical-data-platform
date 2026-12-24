@@ -1,5 +1,7 @@
 # 部署、核对与恢复
 
+> 本文及原配图、PDF 记录历史基线。当前新项目各自接入，按数据集版本发布。请先看[项目隔离、统一复核与 AI 辅助映射](../project-governance-ai.md)。
+
 [架构总览](README.md) · [数据链路](data-flow.md) · [接口与表](reference.md) · [已有运行指南](../local-development.md)
 
 ## 当前运行方式

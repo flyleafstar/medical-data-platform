@@ -5,13 +5,13 @@ import { Link, useSearchParams } from "react-router-dom";
 import { catalogLink } from "../types/batches";
 import React, { useEffect, useRef, useState } from "react";
 import { ImportStudy } from "../components/oncology/ImportStudy";
+import { FieldWizard, fields, type Preview } from "../components/FieldWizard";
 import { parseCsvPreview } from "./csvPreview";
 import { governanceClient, saveBlob } from "../api/governanceClient";
 import { IconClose, IconUploadCloud } from "../components/Icons";
 import { StatusDot } from "../components/StatusDot";
 import { usePlatform } from "../context/PlatformContext";
 import type {
-  ColumnMappingItem,
   ImportBatchRecord,
   MappingTemplate,
   ModalityDomain,
@@ -54,7 +54,7 @@ function formatBytes(bytes: number): string {
 
 export const IngestionPage: React.FC = () => {
   const [preview, showPreview] = useState(false);
-  const { notify, reportError, refreshTrigger, bumpRefresh, activeTenant, release } = usePlatform();
+  const { notify, reportError, refreshTrigger, bumpRefresh, activeTenant, release, canEdit } = usePlatform();
   const [params] = useSearchParams();
   const requested = params.get("batchId");
   const [activeTab, setActiveTab] = useState<IngestionTab>(requested?"batches":params.get("tab")==="incremental"?"connectors":"offline");
@@ -80,13 +80,17 @@ export const IngestionPage: React.FC = () => {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [uploading, setUploading] = useState(false);
 
-  // 字段映射向导状态
-  const [wizardOpen, setWizardOpen] = useState(false);
-  const [wizardColumns, setWizardColumns] = useState<ColumnMappingItem[]>([]);
-  const [wizardTplName, setWizardTplName] = useState("院内自定义多模态CSV映射模板");
-  const [wizardDomain, setWizardDomain] = useState<ModalityDomain>("HIS");
-  const [wizardVendor, setWizardVendor] = useState("WINNING_HEALTH");
-  const [savingTpl, setSavingTpl] = useState(false);
+  const [fileId,pickFile] = useState("");
+  const [previewFields,setPreview] = useState<Preview>();
+  const [wizard,open] = useState<{initial:Preview;file:string;template?:MappingTemplate}>();
+  const project = !!activeTenant.projectId;
+  const tables = pendingFiles.filter(f=>/\.(csv|tsv)$/i.test(f.name));
+  const current = tables.find(t=>t.id===fileId) || tables.at(-1);
+  const file = current?.fileObj;
+  function showWizard(){
+    if(previewFields&&file)open({initial:previewFields,file:file.name});
+    else notify(file?"正在核对表头或未能识别，请检查文件。":"请先选择 CSV 或 TSV 文件。","warning");
+  }
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const dirInputRef = useRef<HTMLInputElement | null>(null);
@@ -111,50 +115,26 @@ export const IngestionPage: React.FC = () => {
     };
   }, [refreshTrigger, reportError]);
 
-  const previewRevision = useRef(0);
-  const [previewName, setPreviewName] = useState("");
-  useEffect(() => {
-    // 最新加入的 CSV 优先。移除时重新读取仍在清单内的文件，忽略过期的异步结果。
-    const revision = ++previewRevision.current;
-    const current = () => revision === previewRevision.current;
-    const file = [...pendingFiles].reverse().find(item => /\.csv$/i.test(item.name))?.fileObj;
-    setWizardColumns([]);
-    setWizardOpen(false);
+  useEffect(()=>{
+    let live=true;
+    setPreview(undefined);
+    open(undefined);
     setSelectedTemplateId("");
-    setPreviewName(file?.name ?? "");
-    if (!pendingFiles.length) setPackageName("");
-    if (!file) return;
-
-    async function inspect(csv: File) {
-      const limit = 64 * 1024;
-      const truncated = csv.size > limit;
-      const bytes = await csv.slice(0, limit).arrayBuffer();
-      if (!current()) return;
-      const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: truncated });
-      const { headers, samples } = parseCsvPreview(content, truncated);
-      const sampleRows = samples.length ? [Object.fromEntries(headers.map((name, i) => [name, samples[i]]))] : [];
-      const manual = headers.map((sourceColumn, i) => ({
-        sourceColumn, sampleValue: samples[i] ?? "", targetField: "", autoMatched: false,
-      }));
-      try {
-        const { data } = await governanceClient.previewCsvHeaders(headers, sampleRows);
-        if (!current()) return;
-        setWizardDomain((data.detectedDomain as ModalityDomain) || "HIS");
-        const suggestions = new Map(data.mappings.map(m => [m.sourceColumn, m]));
-        setWizardColumns(manual.map(column => {
-          const match = suggestions.get(column.sourceColumn);
-          return match ? { ...column, targetField: match.targetField, autoMatched: match.autoMatched } : column;
-        }));
-      } catch (error) {
-        if (!current()) return;
-        setWizardColumns(manual);
-        reportError(error);
-      }
+    if(!pendingFiles.length)setPackageName("");
+    if(!file)return;
+    async function inspect(f:File){
+      const limit=64*1024;
+      const truncated=f.size>limit;
+      const bytes=await f.slice(0,limit).arrayBuffer();
+      if(!live)return;
+      const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes,{stream:truncated});
+      const {headers,samples}=parseCsvPreview(text,truncated,/\.tsv$/i.test(f.name)?"\t":",");
+      const result=await fields(headers,samples,project&&canEdit);
+      if(live)setPreview(result);
     }
-
-    void inspect(file).catch(error => { if (current()) reportError(error); });
-    return () => { previewRevision.current++; };
-  }, [pendingFiles, reportError]);
+    void inspect(file).catch(err=>{if(live)reportError(err);});
+    return ()=>{live=false;};
+  },[pendingFiles,file,project,canEdit,reportError]);
 
   const enqueueBrowserFiles = (fileList: FileList | File[]) => {
     const arr = Array.from(fileList);
@@ -253,37 +233,7 @@ export const IngestionPage: React.FC = () => {
     }
   };
 
-  const handleSaveTemplate = async () => {
-    if (!wizardTplName.trim()) {
-      notify("请输入映射模板名称", "warning");
-      return;
-    }
-    const mappedCount = wizardColumns.filter((c) => Boolean(c.targetField)).length;
-    if (mappedCount === 0) {
-      notify("请至少为一列源字段选择标准目标字段", "warning");
-      return;
-    }
-    const chosen = wizardColumns.map(c=>c.targetField).filter(Boolean);
-    if (new Set(chosen).size !== chosen.length) return notify("多个源列指向同一字段，请只保留一列","warning");
-    setSavingTpl(true);
-    try {
-      const res = await governanceClient.saveMappingTemplate({
-        templateName: wizardTplName.trim(),
-        sourceDomain: wizardDomain,
-        vendorTag: wizardVendor.trim() || "CUSTOM_HOSP",
-        mappings: wizardColumns.map(m=>({...m,sampleValue:""})),
-      });
-      const listRes = await governanceClient.listMappingTemplates();
-      setTemplates(listRes.data);
-      setSelectedTemplateId(res.data.templateId);
-      setWizardOpen(false);
-      notify(`映射模板已保存：${res.data.templateName}（已映射 ${mappedCount} 列）`, "success");
-    } finally {
-      setSavingTpl(false);
-    }
-  };
-
-  const unmappedCount = wizardColumns.filter((c) => !c.targetField).length;
+  const unmappedCount = previewFields?.columns.filter(c=>!c.targetField).length||0;
   const increments = batches.filter(b=>b.sourceType==="INCREMENTAL").length;
   const totalStagedRecords = batches.reduce((acc, b) => acc + b.parsedRecordCnt, 0);
 
@@ -296,7 +246,7 @@ export const IngestionPage: React.FC = () => {
         <div>
           <h1 className="page-title">数据接入 · {activeTenant?.hospitalName || "科研数据库"}</h1>
           <p className="page-desc">
-            本地保存就诊、检验、病历和影像数据。上传后科研库将进入待审核状态，原导出授权随之失效。
+            {project?"数据只接入当前项目。选择表格可核对字段，导入后再选择治理范围。":"本地保存就诊、检验、病历和影像数据。上传后科研库将进入待审核状态，原导出授权随之失效。"}
           </p>
         </div>
         <div className="page-actions">
@@ -308,7 +258,7 @@ export const IngestionPage: React.FC = () => {
           <button
             type="button"
             className="btn"
-            onClick={() => wizardColumns.length ? setWizardOpen(true) : notify("请先选择待映射的 CSV 文件。", "warning")}
+            onClick={showWizard}
           >
             字段映射向导 {unmappedCount > 0 ? `(待映射 ${unmappedCount})` : ""}
           </button>
@@ -414,7 +364,7 @@ export const IngestionPage: React.FC = () => {
                 <p className="dropzone-hint">
                   表格支持 CSV、TSV、GZIP 压缩表、XLS 和 XLSX。可直接导入 MIMIC-IV 的 admissions 与 labevents 原表。<br />
                   文书支持 TXT、XML、JSON 和 PDF。扫描页会在本机识别，需对照原页复核。影像与切片支持 DCM、DICOM、IMA、SVS、NDPI、TIF、TIFF、PNG、JPG、JPEG 和 SVG。<br />
-                  选择 UTF-8 CSV 后，将发送最近一个 CSV 的表头和首条样本到院内服务端预览字段映射。
+                  选择 UTF-8 CSV 或 TSV 即可核对表头，导入前首行样例仅留在浏览器。
                 </p>
 
                 <input
@@ -457,7 +407,7 @@ export const IngestionPage: React.FC = () => {
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => wizardColumns.length ? setWizardOpen(true) : notify("请先选择待映射的 CSV 文件。", "warning")}
+                    onClick={showWizard}
                   >
                     打开字段映射向导
                   </button>
@@ -513,9 +463,14 @@ export const IngestionPage: React.FC = () => {
                   </select>
                 </div>
                 <div className="field-group">
-                  <label className="field-label">应用字段映射模板</label>
+                  {tables.length>1&&<label>待核对的表格
+                    <select aria-label="待核对的表格" value={current?.id} onChange={e=>pickFile(e.target.value)}>
+                      {tables.map(t=><option key={t.id} value={t.id}>{t.relativePath}</option>)}
+                    </select>
+                  </label>}
+                  <label className="field-label" htmlFor="intake-template">应用字段映射模板</label>
                   <select
-                    value={selectedTemplateId}
+                    id="intake-template" value={selectedTemplateId}
                     onChange={(e) => setSelectedTemplateId(e.target.value)}
                   >
                     <option value="">-- 使用默认自动识别 --</option>
@@ -624,9 +579,9 @@ export const IngestionPage: React.FC = () => {
             <div className="panel-header">
               <div>
                 <h2 className="panel-title">已保存字段映射模板</h2>
-                <span className="panel-subtitle">用于复用不同医院厂商导出表的列映射方案</span>
+                <span className="panel-subtitle">使用已有模板可查看各列的映射并另存新版本</span>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => wizardColumns.length ? setWizardOpen(true) : notify("请先选择待映射的 CSV 文件。", "warning")}>
+              <button type="button" className="btn btn-sm" onClick={showWizard}>
                 新建 / 调整映射模板
               </button>
             </div>
@@ -663,14 +618,10 @@ export const IngestionPage: React.FC = () => {
                             type="button"
                             className="btn-link"
                             onClick={() => {
-                              previewRevision.current++;
-                              setPreviewName("");
-                              setWizardTplName(tpl.templateName);
-                              setWizardDomain(tpl.sourceDomain);
-                              setWizardVendor(tpl.vendorTag);
-                              const fields = governanceClient.targetFields(tpl.sourceDomain);
-                              setWizardColumns(tpl.mappings.map(m=>m.targetField in fields ? m : {...m,targetField:"",autoMatched:false}));
-                              setWizardOpen(true);
+                              const targets=governanceClient.targetFields(tpl.sourceDomain);
+                              const columns=tpl.mappings.map(m=>({sourceColumn:m.sourceColumn,sampleValue:"",
+                                targetField:m.targetField in targets?m.targetField:"",autoMatched:false,originalAdvice:m.adviceId}));
+                              open({template:tpl,file:"",initial:{domain:tpl.sourceDomain,columns}});
                             }}
                           >
                             在向导中查看
@@ -767,149 +718,12 @@ export const IngestionPage: React.FC = () => {
         </div>
       )}
 
-      {/* 字段映射向导 Modal */}
-      {wizardOpen && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="CSV 字段映射向导"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setWizardOpen(false);
-          }}
-        >
-          <div className="modal-box modal-box-lg">
-            <div className="modal-header">
-              <h3 className="modal-title">字段映射向导（未映射 CSV 列标准对齐）</h3>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setWizardOpen(false)}
-              >
-                关闭
-              </button>
-            </div>
-
-            <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div className="inline-banner info" style={{ marginBottom: 0 }}>
-                <span>
-                  {previewName && <strong>{previewName} · </strong>}共检测到 {wizardColumns.length} 列源字段，当前未映射 {unmappedCount} 列。请选择实际入库字段。需指定日期和业务列，跳过的列不参与映射。模板不保存样例值。
-                </span>
-              </div>
-
-              <div className="form-grid form-grid-3">
-                <div className="field-group">
-                  <label className="field-label">模板名称</label>
-                  <input
-                    type="text"
-                    aria-label="字段模板名称" value={wizardTplName}
-                    onChange={(e) => setWizardTplName(e.target.value)}
-                    placeholder="输入模板名称"
-                  />
-                </div>
-                <div className="field-group">
-                  <label className="field-label">适用数据域</label>
-                  <select
-                    value={wizardDomain}
-                    aria-label="映射数据域"
-                    onChange={e=>{
-                      const domain=e.target.value as ModalityDomain;
-                      const fields=governanceClient.targetFields(domain);
-                      setWizardDomain(domain);
-                      setWizardColumns(prev=>prev.map(m=>m.targetField in fields ? m : {...m,targetField:"",autoMatched:false}));
-                    }}
-                  >
-                    <option value="HIS">HIS</option>
-                    <option value="LIS">LIS</option>
-                    <option value="EMR">EMR</option>
-                    <option value="PACS">PACS</option>
-                  </select>
-                </div>
-                <div className="field-group">
-                  <label className="field-label">院内系统厂商标签</label>
-                  <input
-                    type="text"
-                    value={wizardVendor}
-                    onChange={(e) => setWizardVendor(e.target.value)}
-                    placeholder="如 WINNING_HEALTH"
-                  />
-                </div>
-              </div>
-
-              <div className="table-wrap" style={{ border: "1px solid var(--border-default)", borderRadius: 4 }}>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>源 CSV 列名</th>
-                      <th>样例值</th>
-                      <th>匹配状态</th>
-                      <th style={{ width: 290 }}>目标平台标准字段</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {wizardColumns.map((col, idx) => (
-                      <tr key={`${col.sourceColumn}-${idx}`}>
-                        <td className="mono">{col.sourceColumn}</td>
-                        <td className="mono text-secondary">{col.sampleValue}</td>
-                        <td>
-                          {col.targetField ? (
-                            <StatusDot
-                              tone="success"
-                              label={col.autoMatched ? "自动匹配" : "已手工映射"}
-                            />
-                          ) : (
-                            <StatusDot tone="warning" label="待映射" />
-                          )}
-                        </td>
-                        <td>
-                          <select
-                            className="field-control"
-                            aria-label={"映射列 "+col.sourceColumn}
-                            value={col.targetField}
-                            onChange={(e) => {
-                              const nextVal = e.target.value;
-                              setWizardColumns((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx
-                                    ? { ...item, targetField: nextVal, autoMatched: false }
-                                    : item
-                                )
-                              );
-                            }}
-                          >
-                            <option value="">跳过此列</option>
-                            {Object.entries(governanceClient.targetFields(wizardDomain)).map(([key,label])=>(
-                              <option key={key} value={key}>{label} · {key}</option>
-                            ))}
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setWizardOpen(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={savingTpl}
-                onClick={handleSaveTemplate}
-              >
-                {savingTpl ? "保存中..." : "保存映射模板"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {wizard&&<FieldWizard {...wizard} close={()=>open(undefined)} saved={tpl=>{
+        setTemplates(prev=>[tpl,...prev.filter(t=>t.templateId!==tpl.templateId)]);
+        setSelectedTemplateId(tpl.templateId);
+        open(undefined);
+        notify("已保存并选中模板「"+tpl.templateName+"」","success");
+      }}/>}
 
       {/* 批次逐文件解析清单抽屉 */}
       {inspectBatch && (

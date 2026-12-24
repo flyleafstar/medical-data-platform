@@ -1,5 +1,5 @@
 import React from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { usePlatform } from "../context/PlatformContext";
 import { Episode360Drawer } from "./Episode360Drawer";
 import {
@@ -13,6 +13,8 @@ import {
   IconSearch,
   IconSystem,
 } from "./Icons";
+import { ProjectFrame } from "../spaces/Flow";
+import { path } from "../spaces/model";
 import { roleNames } from "../pilot/ui";
 
 interface NavItemConfig {
@@ -127,6 +129,20 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     </React.Fragment>
   );
 
+  if(activeTenant.projectId){
+    const tid=activeTenant.tenantId;
+    const step=location.pathname==="/release"?"delivery":location.pathname==="/datasets"?"versions":
+      location.pathname==="/search"&&!params.has("term")?"extract":null;
+    if(step)return <Navigate to={path(tid,step)} replace/>;
+    const page=location.pathname==="/ingestion"||location.pathname==="/batches"?"intake":
+      ["/identity","/fusion","/oncology"].includes(location.pathname)?"fusion":"govern";
+    return <ProjectFrame step={page}>
+      <div className="sp-between"><strong>{currentNav.label}</strong>
+        <Link to={path(tid,page)}>返回项目工作台 →</Link></div>
+      {children}
+    </ProjectFrame>;
+  }
+
   return (
     <div className="app-shell">
       <aside className="app-sidebar">
@@ -159,7 +175,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="topbar-right">
-            <a className="btn btn-sm research-home" href="/">院内工作台</a>
+            <a className="btn btn-sm research-home" href="/research/">项目与任务</a>
             <label className="topbar-db-picker" title={`当前科研库 ID: ${activeTenant?.tenantId ?? ""}`}>
               <select
                 className="topbar-db-select"
@@ -169,7 +185,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   void switchTenant(e.target.value);
                 }}
               >
-                {tenants.map((t) => (
+                {tenants.filter(t=>!t.projectId).map((t) => (
                   <option key={t.tenantId} value={t.tenantId} disabled={t.sourceUnavailable}>
                     {t.sourceUnavailable ? "来源已失效 · " : t.isSample ? "示例库 · " : ""}
                     {t.tenantCode} · {t.hospitalName}

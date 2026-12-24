@@ -19,6 +19,9 @@ fi
 PILOT_PORT="${PILOT_PORT:-8087}"
 export PILOT_DATA_DIR="${PILOT_DATA_DIR:-$PILOT_ROOT/.data}"
 export PILOT_RESEARCH_ENABLED=true
+if [ -f "$PILOT_ROOT/.runtime/governance-model/local.json" ]; then
+  export PILOT_MAPPING_CONFIG="${PILOT_MAPPING_CONFIG-$PILOT_ROOT/.runtime/governance-model/local.json}"
+fi
 export PILOT_PYTHON="${PILOT_PYTHON:-$PILOT_ROOT/ai-ascend-qwen/.venv/bin/python}"
 PILOT_PYTHON="$(command -v "$PILOT_PYTHON" || true)"
 [ -x "$PILOT_PYTHON" ] || { echo '科研库需要项目 Python 环境，请先执行 make setup。'; exit 1; }
@@ -47,8 +50,14 @@ if [ "${PILOT_FOREGROUND:-0}" = "1" ]; then
   echo '可在另一个终端执行 make stop，或按 Ctrl+C 停止。'
   exec java -jar "$PILOT_JAR" --server.address=127.0.0.1 --server.port="$PILOT_PORT" > .runtime/server.log 2>&1
 fi
-nohup java -jar "$PILOT_JAR" --server.address=127.0.0.1 --server.port="$PILOT_PORT" > .runtime/server.log 2>&1 < /dev/null &
-PILOT_PID=$!
+# A terminal or desktop command runner may end the launching process group when it exits.
+PILOT_PID="$("$PILOT_PYTHON" - "$PILOT_JAR" "$PILOT_PORT" <<'PY'
+import subprocess, sys
+with open(".runtime/server.log", "wb") as log:
+    print(subprocess.Popen(["java", "-jar", sys.argv[1], "--server.address=127.0.0.1", "--server.port="+sys.argv[2]],
+          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True).pid)
+PY
+)"
 echo "$PILOT_PID" > .runtime/server.pid
 echo "$PILOT_PORT" > .runtime/server.port
 for attempt in $(seq 1 60); do

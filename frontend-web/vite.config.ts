@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -5,8 +6,8 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      events: "/src/shims/events.ts",
-      url: "/src/shims/url.ts",
+      events: fileURLToPath(new URL("./src/shims/events.ts", import.meta.url)),
+      url: fileURLToPath(new URL("./src/shims/url.ts", import.meta.url)),
     },
   },
   assetsInclude: ["**/*.wasm"],

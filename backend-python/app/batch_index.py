@@ -61,7 +61,11 @@ class Index:
             "SELECT ref,count(*) FROM oncology_series WHERE tenant_id=? AND checksum<>'' GROUP BY ref"))
         for ref, cohort in self.rows("SELECT ref,cohort FROM oncology_members WHERE tenant_id=?"):
             self.cohorts[cohort].add(ref)
-        for r in self.rows("SELECT ref,event_count,labels,partition,issues,has_path FROM oncology_patients WHERE tenant_id=? ORDER BY ref"):
+        for r in self.rows(
+            "SELECT ref,event_count,labels,partition,issues,sex,age_band,stage,outcome,followups,"
+            "has_diagnosis,has_drug,has_surgery,has_radiation,has_path "
+            "FROM oncology_patients WHERE tenant_id=? ORDER BY ref"
+        ):
             ref = r["ref"]
             self.cases[ref] = r
             self.link(source, ref)
@@ -117,6 +121,7 @@ class Index:
                 self.add(src, ref, "image", "dicom", [key])
                 self.metrics[src]["pixelReview"] += int(not series["pixelDeidVerified"])
         # Count a multipage file once in the material inventory.
+        self.slide_sources = {}
         books = defaultdict(list)
         for s in self.rows("SELECT * FROM pathology_slides WHERE tenant_id=? ORDER BY rowid"):
             ref, src = s["episode_id"], s["batch_id"]
@@ -129,6 +134,7 @@ class Index:
             if not sample and not resolve_uploaded_series_file(self.ctl.db.upload_store, self.tid, src, file, 1):
                 self.metrics[src]["missing"] += 1
                 continue
+            self.slide_sources[s["slide_id"]] = src
             kind = "pathology" if s["tiled"] or sample else "image"
             books[src, ref, kind, file or s["slide_id"]].append(s["slide_id"])
         for (src, ref, kind, path), ids in books.items():

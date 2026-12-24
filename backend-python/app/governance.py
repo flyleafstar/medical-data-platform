@@ -67,6 +67,12 @@ class Controls:
         workspace = conn.execute("SELECT is_sample FROM workspaces WHERE tenant_id=?", (tid,)).fetchone()
         if workspace is None:
             raise RequestError(404, "科研工作空间不存在，请重新选择")
+        from app.project_access import membership
+        self.space = membership(conn, tid, actor)
+        if self.space:
+            # A project appointment narrows a hospital role, including administrators.
+            role = {"REVIEW": "REVIEWER", "READ": "VIEWER"}.get(self.space["duty"], "OPERATOR")
+            self.actor = Actor(actor.id, role, actor.name)
         self.sample = bool(workspace[0])
         self.oncology = source_for(conn, tid)
         conn.execute("INSERT OR IGNORE INTO workspace_releases(tenant_id) VALUES (?)", (tid,))
@@ -78,7 +84,7 @@ class Controls:
         ).fetchone()
 
     def audit(self, action, target, summary):
-        self.db.append_audit(self.conn, self.tid, "RESEARCH", action, target, self.actor.name, summary)
+        return self.db.append_audit(self.conn, self.tid, "RESEARCH", action, target, self.actor.name, summary)
 
     @property
     def published(self):
@@ -92,17 +98,24 @@ class Controls:
         )
 
     def changed(self, path: str):
-        self._revoke_exports()
+        if not self.space:
+            self._revoke_exports()
         self.conn.execute(
             """UPDATE workspace_releases SET version=version+1,status='DRAFT',reviewer_name=NULL,comment=NULL
                WHERE tenant_id=?""", (self.tid,)
         )
         self.conn.execute("INSERT OR IGNORE INTO workspace_editors VALUES (?,?)", (self.tid, self.actor.id))
         self.release = self._release()
+        if self.space:
+            from app.version_release import recheck
+            recheck(self)
         self.audit("WORKSPACE_CHANGED", self.tid, {"version": self.release["version"], "action": path})
 
     def summary(self, *, computed_state=None):
         release = self.release
+        if self.space:
+            return {"status": "VERSIONED", "version": release["version"], "canPublish": False, "canRevoke": False,
+                    "isSample": False, "validRows": 0, "blockedRows": 0, "openBlockers": 0}
         public = self.actor.role == "VIEWER"
         counts = {"validRows": 0, "blockedRows": 0, "openBlockers": 0}
         if self.oncology and (self.published or not public):
@@ -170,8 +183,23 @@ class Controls:
         ids = dataset["episodeIds"]
         return bool(ids) and set(ids) <= valid_ids
 
+    def published_revision(self, key):
+        if self.space:
+            from app.version_release import state
+            release = state(self, key)
+            return release["revision"] if release and release["status"] == "PUBLISHED" else None
+        return self.release["version"] if self.published else None
+
+    def verify_export(self, key):
+        if self.space:
+            from app.version_release import load
+            load(self,key)
+        else:
+            from app.project_service import check_delivery
+            check_delivery(self,key)
+
     def create(self, body):
-        if not self.published:
+        if not self.space and not self.published:
             raise RequestError(409, "请先发布当前科研库版本")
         fmt = required_text(body, "format")
         if fmt not in {"csv", "jsonl", "zip"}:
@@ -183,11 +211,20 @@ class Controls:
         purpose = required_text(body, "purpose", 4)
         hours = positive_int(body, "expiresInHours", 72)
         maximum = positive_int(body, "maxDownloads", 5)
-        ds = self.check_dataset(ds_id)
-        if self.oncology:
-            raw = oncology_export.artifact(self, ds, fmt)
+        version = self.published_revision(ds_id)
+        if not version or self.space and body.get("revision") != version:
+            raise RequestError(409, "申请与当前发布版本不符，请刷新")
+        if self.space:
+            from app.version_release import artifact, load
+            raw = artifact(*load(self,ds_id), fmt)
+            ds = self.conn.execute("SELECT name,version_tag AS versionTag FROM research_datasets WHERE tenant_id=? AND dataset_id=?",
+                                   (self.tid,ds_id)).fetchone()
         else:
-            raw, _, _ = export_dataset_artifact(self.db, self.tid, ds_id, fmt, detail=ds)
+            ds = self.check_dataset(ds_id)
+            if self.oncology:
+                raw = oncology_export.artifact(self, ds, fmt)
+            else:
+                raw, _, _ = export_dataset_artifact(self.db, self.tid, ds_id, fmt, detail=ds)
         if len(raw) > 128 * 1024 * 1024:
             raise RequestError(413, "单份导出文件上限 128 MiB，请缩小数据范围")
         file_hash = hashlib.sha256(raw).hexdigest()
@@ -197,11 +234,11 @@ class Controls:
             """INSERT INTO controlled_exports (id,tenant_id,version,dataset_id,dataset_name,version_tag,
                format,purpose,requested_by,requested_by_name,status,created_at,expires_at,max_downloads,file_hash,artifact)
                VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING_FIRST',?,?,?,?,?)""",
-            (eid, self.tid, self.release["version"], ds_id, ds["name"], ds["versionTag"], fmt, purpose,
+            (eid, self.tid, version, ds_id, ds["name"], ds["versionTag"], fmt, purpose,
              self.actor.id, self.actor.name, now.isoformat(), (now + dt.timedelta(hours=hours)).isoformat(),
              maximum, file_hash, raw),
         )
-        self.audit("EXPORT_REQUEST", eid, {"datasetId": ds_id, "version": self.release["version"],
+        self.audit("EXPORT_REQUEST", eid, {"datasetId": ds_id, "version": version,
                                           "format": fmt, "fileHash": file_hash, "schema": EXPORT_SCHEMA})
         return self._dto(self._find(eid))
 
@@ -228,7 +265,7 @@ class Controls:
 
     def _dto(self, row, current=None):
         mine = self.actor.id == row["requested_by"]
-        authorized = self.published and self.release["version"] == row["version"] and active(row)
+        authorized = active(row) and self.published_revision(row["dataset_id"]) == row["version"]
         legacy = row["id"] not in (self.current_export_ids() if current is None else current)
         return {
             "id": row["id"], "datasetId": row["dataset_id"], "datasetName": row["dataset_name"],
@@ -253,7 +290,7 @@ class Controls:
             """SELECT id,version,dataset_id,dataset_name,version_tag,format,purpose,requested_by,requested_by_name,
                status,created_at,expires_at,max_downloads,download_count,file_hash,first_reviewer,second_reviewer,
                review_comments FROM controlled_exports WHERE tenant_id=? AND (? OR requested_by=?) ORDER BY created_at DESC""",
-            (self.tid, self.actor.reviewer, self.actor.id),
+            (self.tid, self.actor.reviewer or bool(self.space and self.space["duty"] == "OWNER"), self.actor.id),
         )
         current = self.current_export_ids()
         return [self._dto(row, current) for row in rows]
@@ -262,15 +299,14 @@ class Controls:
         self.expire()
         row = self._find(eid)
         dto = self._dto(row)
-        if not active(row) or not self.published or row["version"] != self.release["version"]:
+        if not active(row) or row["version"] != self.published_revision(row["dataset_id"]):
             raise RequestError(409, "授权已失效，请重新申请")
         if operation != "revoke" and dto["legacyFormat"]:
             raise RequestError(409, "旧版文件仅保留历史记录，请重新申请治理版导出")
         if operation == "download":
             if not dto["canDownload"]:
                 raise RequestError(403, "仅申请人可在双人审批通过后、有效期与下载额度内下载")
-            from app.project_service import check_delivery
-            check_delivery(self, row["dataset_id"])
+            self.verify_export(row["dataset_id"])
             artifact = row["artifact"]
             if not artifact or hashlib.sha256(artifact).hexdigest() != row["file_hash"]:
                 raise RequestError(409, "申请时的文件校验失败，请重新申请")
@@ -296,8 +332,7 @@ class Controls:
             if decision not in ("APPROVE", "REJECT"):
                 raise RequestError(400, "请选择批准或驳回")
             if decision == "APPROVE":
-                from app.project_service import check_delivery
-                check_delivery(self, row["dataset_id"])
+                self.verify_export(row["dataset_id"])
             first = row["status"] == "PENDING_FIRST"
             status = "REJECTED" if decision == "REJECT" else ("PENDING_SECOND" if first else "APPROVED")
             col = "first_reviewer" if first else "second_reviewer"

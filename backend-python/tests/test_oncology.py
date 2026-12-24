@@ -159,6 +159,9 @@ class OncologyHttpTests(unittest.TestCase):
     def setUp(self):
         gov.ResearchApiTests.setUp(self)
         self.tid = self.api(OP, "/workspaces", {"hospitalName": "离线合成肿瘤测试", "withSampleCases": False})["tenantId"]
+        OncologyHttpTests.prepare_study(self)
+
+    def prepare_study(self):
         folder = self.svc.db.uploads_root.parent / "test-cache"
         self.file = folder / "sources/msk/fixture.txt"
         self.file.parent.mkdir(parents=True)

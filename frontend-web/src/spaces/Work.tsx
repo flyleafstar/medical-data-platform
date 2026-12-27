@@ -7,16 +7,20 @@ import { History } from "../projects/shared";
 import { InspectionList } from "../projects/TaskDetail";
 import { link, taskNames } from "../projects/model";
 import { count, revision } from "../types/batches";
-import { path } from "./model";
+import { overview, path } from "./model";
 import { toggle } from "./Scope";
 import { useFlow } from "./Flow";
 import { QualityAdvisor } from "./QualityAdvisor";
+import { BatchPreview } from "./Dashboard";
+import { IntakeFiles } from "./IntakeFiles";
+import { IntakeReview } from "./IntakeReview";
+import { PixelReview } from "./PixelReview";
 
 export function Intake(){
-  const {p,s,tid,board,run,post}=useFlow();
-  const [ids,pick]=useState<string[]>([]);
-  const [files,upload]=useState<File[]>([]);
-  const [name,title]=useState("");
+  const {p,s,tid,board,post}=useFlow();
+  const prior=board.assets.find(a=>a.id===p.governanceId);
+  const [ids,pick]=useState<string[]>(()=>prior?.stale?prior.sources:[]);
+  const [preview,show]=useState<{id:string;name:string}>();
   const [reason,explain]=useState("");
   const incoming=board.assets.filter(a=>a.step==="ingest");
   const selected=incoming.filter(a=>ids.includes(a.id)&&!a.inactive);
@@ -27,32 +31,24 @@ export function Intake(){
     <section className="sp-box sp-stack">
       <div className="sp-between"><h2>接入本项目的数据</h2>
         <Link to={link("ingestion",tid,p.id)}>院内增量、AI 字段映射与文件夹接入 →</Link></div>
-      <form className="sp-row" onSubmit={e=>{
-        e.preventDefault();
-        const form=e.currentTarget;
-        void run(async()=>{
-          await api.uploadIngestionPackage(files,{packageName:name,sourceDept:"项目文件接入"},false);
-          form.reset();upload([]);title("");
-        },"批次接入完成");
-      }}>
-        <label className="sp-grow">本地文件或 ZIP
-          <input type="file" multiple required onChange={e=>{
-            const list=Array.from(e.target.files||[]);upload(list);title(list[0]?.name||"");
-          }}/></label>
-        <label>批次名称<input value={name} required onChange={e=>title(e.target.value)} maxLength={100}/></label>
-        <button className="btn btn-primary" disabled={!files.length||!name.trim()}>导入批次</button>
-      </form>
+      <IntakeFiles onImport={(id,name)=>show({id,name})}/>
     </section>}
+    {preview&&<section className="sp-box"><BatchPreview key={preview.id} tid={tid} batchId={preview.id} name={preview.name}/></section>}
+    {!s.scope?.fields.study&&incoming.length>0&&<IntakeReview/>}
     <section className="sp-box">
       <div className="sp-between"><h2>接入批次 · {incoming.length}</h2>
         <Link to={link("batches",tid,p.id,{step:"ingest"})}>批次管理 →</Link></div>
+      {prior?.stale&&owner&&<p className="sp-warn">来源内容发生变化，已勾选原治理范围内的可用批次。请核对后填写变更原因，再建立新任务。</p>}
       {!incoming.length&&<p className="sp-empty">本项目尚未接入数据。已发布的其他课题不会自动加入。</p>}
       {incoming.map(a=><div className="sp-list-row" key={a.id}>
         <div><label className="sp-check">{owner&&<input type="checkbox" disabled={a.inactive} checked={ids.includes(a.id)}
           onChange={()=>pick(toggle(ids,a.id))}/>}{a.name} {a.inactive&&" · 已停用"}</label>
           <p>{a.created} · {a.owner}</p></div>
         <div>{count(a.counts.records)} 条记录<p>{count(a.counts.cases)} 次关联事件</p></div>
-        <Link to={link("batches",tid,p.id,{step:"ingest",id:a.id})}>查看明细</Link>
+        <div className="sp-row">
+          <button type="button" className="btn-link" onClick={()=>show(a)}>预览数据</button>
+          <Link to={link("batches",tid,p.id,{step:"ingest",id:a.id})}>查看明细</Link>
+        </div>
       </div>)}
       {owner&&incoming.length>0&&<div className="sp-stack sp-divider">
         {change&&<p>更换范围会关闭当前任务并保留历史。旧版本的内容与发布状态单独管理。</p>}
@@ -69,10 +65,12 @@ export function Intake(){
 }
 
 function Actions({fusion}:{fusion:boolean}){
-  const {task:t,p,s,user,post,tid}=useFlow();
+  const {task:t,p,s,user,post,tid,board}=useFlow();
   const [comment,note]=useState("");
   const [who,pick]=useState(t?.assigneeId||"");
   if(!t)return null;
+  const source=board.assets.find(a=>a.id===t.batchId);
+  const invalid=source?.stale||source?.inactive;
   const mine=t.assigneeId===user;
   const active=t.state==="WORKING";
   const reviewing=t.state==="SUBMITTED";
@@ -84,7 +82,11 @@ function Actions({fusion}:{fusion:boolean}){
       <span>同一治理批次，融合后统一复核</span></div>
     {t.feedback&&<p>上次复核　{t.feedback}</p>}
     {p.errors.map(msg=><p className="sp-warn" key={msg}>{msg}</p>)}
-    {s.duty==="OWNER"&&!reviewing&&!p.ready&&<div className="sp-row">
+    {invalid&&<div className="sp-row">
+      <span>{source.inactive?"批次已暂停，先在批次管理中核对来源。":"来源已变化，需由负责人重新确认批次，旧任务会留档。"}</span>
+      {s.duty==="OWNER"&&<Link className="btn btn-primary" to={path(tid,"intake")}>核对原接入批次 →</Link>}
+    </div>}
+    {s.duty==="OWNER"&&!invalid&&!reviewing&&!p.ready&&<div className="sp-row">
       <label>治理负责人<select value={who} onChange={e=>pick(e.target.value)}>
         <option value="">待领取</option>
         {s.members.filter(m=>m.duty==="OWNER"||m.duty==="GOVERN").map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
@@ -96,7 +98,7 @@ function Actions({fusion}:{fusion:boolean}){
       <input value={comment} maxLength={500} onChange={e=>note(e.target.value)} placeholder="说明异常、处理依据或排除范围"/></label>}
     <div className="sp-row">
       {t.state==="OPEN"&&s.duty!=="REVIEW"&&<button className="btn" onClick={()=>send("claim","已领取任务","govern")}>领取任务</button>}
-      {mine&&["ASSIGNED","RETURNED","OUTDATED"].includes(t.state)&&<button className="btn btn-primary"
+      {mine&&!invalid&&["ASSIGNED","RETURNED","OUTDATED"].includes(t.state)&&<button className="btn btn-primary"
         onClick={()=>send("start","已开始治理","govern")}>{t.state==="ASSIGNED"?"开始治理":"重新治理"}</button>}
       {active&&mine&&t.phase==="GOVERN"&&!fusion&&<button className="btn btn-primary" disabled={!!t.risk||!!p.errors.length}
         onClick={()=>send("govern","治理完成，继续核对同批次融合结果","fusion")}>完成治理，进入融合</button>}
@@ -117,7 +119,10 @@ export function Work({fusion}:{fusion:boolean}){
   const {task,p,tid,s,board,run}=useFlow();
   const {activeTenant}=usePlatform();
   const [details,show]=useState(false);
-  const advisor=!fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study&&board.assets.some(a=>a.step==="ingest")&&<QualityAdvisor key={tid}/>;
+  const [historyOpen,setHistoryOpen]=useState(false);
+  const advisor=!fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study&&board.assets.some(a=>a.step==="ingest")&&<>
+    <IntakeReview/><PixelReview/><QualityAdvisor key={tid}/>
+  </>;
   if(!task)return <>{advisor}<div className="sp-box">还没有治理批次。{s.duty==="OWNER"?<Link to={path(tid,"intake")}>请选择接入批次 →</Link>:"请等待负责人分配任务。"}</div></>;
   const gov=board.assets.find(a=>a.id===p.governanceId);
   const params={batchId:p.governanceId,jobId:task.id};
@@ -134,6 +139,7 @@ export function Work({fusion}:{fusion:boolean}){
       {fusion&&!study&&<p>共 {count(p.total)} 次事件，其中 {count(i.linked)} 次关联到其他资料。同一事件可对应多条记录。</p>}
       <div className="sp-row">
         {tools.filter(([k])=>s.duty!=="REVIEW"||k==="governance").map(([k,label])=><Link key={k} className="btn" to={link(k,tid,p.id,params)}>{label}</Link>)}
+        {!study&&!!i.documents&&<Link className="btn" to={overview(tid,"browse")+"&view=notes"}>文书证据核验</Link>}
         {!study&&!fusion&&<Link className="btn" to={link("governance",tid,p.id,{...params,scope:"knowledge"})}>项目映射库</Link>}
         <button className="btn" aria-expanded={details} onClick={()=>show(!details)}>{details?"收起清单":"核对事件清单"}</button>
       </div>
@@ -146,9 +152,10 @@ export function Work({fusion}:{fusion:boolean}){
     </section>
     {advisor}
     <Actions fusion={fusion}/>
-    <details className="sp-box"><summary>来源批次和处理记录</summary>
+    <details className="sp-box" onToggle={e=>setHistoryOpen(e.currentTarget.open)}>
+      <summary>来源批次和处理记录</summary>
       {board.assets.filter(a=>gov?.sources.includes(a.id)).map(a=><p key={a.id}>{a.name} · {a.created}</p>)}
-      <History project={p} taskId={task.id}/>
+      {historyOpen&&<History project={p} taskId={task.id}/>}
     </details>
   </>;
 }

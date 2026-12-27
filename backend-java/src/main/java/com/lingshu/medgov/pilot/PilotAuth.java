@@ -29,18 +29,21 @@ public class PilotAuth {
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
   private final String hospitalId, mode;
+  private final boolean researchEnabled;
 
   public PilotAuth(
       PilotStore db,
       @Value("${pilot.hospital-id}") String hospitalId,
-      @Value("${pilot.mode}") String mode) {
+      @Value("${pilot.mode}") String mode,
+      @Value("${pilot.research-enabled}") boolean researchEnabled) {
     this.db = db;
     this.hospitalId = hospitalId;
     this.mode = mode;
+    this.researchEnabled = researchEnabled;
   }
 
   public Map<String, Object> status() {
-    return Map.of("setupRequired", countUsers() == 0, "mode", mode);
+    return Map.of("setupRequired", countUsers() == 0, "mode", mode, "researchEnabled", researchEnabled);
   }
 
   private int countUsers() {

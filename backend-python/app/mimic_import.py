@@ -41,7 +41,7 @@ def _reader(item):
     return csv.DictReader(io.TextIOWrapper(io.BytesIO(item["bytes"]), encoding="utf-8-sig", newline=""), strict=True)
 
 
-def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, existing_mimic):
+def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, existing_mimic, holds=None):
     """Recognize a named set only with matching headers. Return the other files unchanged."""
     by_name = {}
     remaining = []
@@ -123,6 +123,7 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
             "birth_date": "", "age": -1, "phone": "", "address": "",
             "dept_name": services.get((subject, admission), ("", "未提供"))[1],
             "admit_date": admit, "discharge_date": discharge,
+            "admitted": row["admittime"], "discharged": row["dischtime"],
             "local_diag_code": icd[1] if icd and icd[0] == "10" else "",
             "local_diag_name": titles.get(icd, ""), "diag_laterality": "UNPAIRED",
             "local_proc_code": "", "local_proc_name": "",
@@ -137,31 +138,43 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
         if not row["labevent_id"] or row["labevent_id"] in seen:
             raise ValueError("MIMIC-IV 检验记录编号缺失或重复")
         seen.add(row["labevent_id"])
-        if not row["hadm_id"]:
-            counts["noAdmissionId"] += 1
-            continue
-        visit, patient = "MIMIC_H_" + row["hadm_id"], "MIMIC_P_" + row["subject_id"]
-        if visit not in existing_mimic:
-            counts["unmatchedVisit"] += 1
-            continue
-        if visit_patients[visit] != patient:
+        visit = "MIMIC_H_" + row["hadm_id"] if row["hadm_id"] else ""
+        patient = "MIMIC_P_" + row["subject_id"]
+        unmatched = visit not in existing_mimic
+        if unmatched:
+            counts["unmatchedVisit" if visit else "noAdmissionId"] += 1
+            if holds is None:
+                continue
+        conflict = not row["subject_id"] or (not unmatched and visit_patients[visit] != patient)
+        if conflict and holds is None:
             raise ValueError("MIMIC-IV 检验患者与住院记录冲突，已取消整批导入")
+        try:
+            when = _date(row["charttime"])
+        except ValueError:
+            if holds is None:
+                raise
+            when = ""
         code = row["itemid"]
         name = label.get(code) or "MIMIC 项目 " + code
-        labs.append({
+        lab = {
             "source_record_id": "MIMIC_IV:" + row["labevent_id"],
             "lab_id": f"{batch}_ML{index}", "syxh": visit, "pat_id_card": patient,
-            "exam_date": _date(row["charttime"]), "local_code": code, "local_name": name,
+            "exam_date": when, "local_code": code, "local_name": name,
             "loinc_code": "", "loinc_std_name": "", "val": _numeric(row["valuenum"]),
             "val_text": row["value"], "unit": row["valueuom"], "ref_range": "",
             "range_low": _numeric(row.get("ref_range_lower", "")),
             "range_high": _numeric(row.get("ref_range_upper", "")),
             "abnormal_flag": row.get("flag", "").strip().upper() or "UNKNOWN",
-        })
+        }
+        if unmatched or conflict or not when:
+            kind = "DATE" if not when else "CONFLICT" if conflict else "VISIT" if visit else "WINDOW"
+            holds.append((lab["source_record_id"],kind,index+2,patient,row["charttime"],lab))
+            continue
+        labs.append(lab)
         counts["linkedLabs"] += 1
     if counts["linkedLabs"]:
         modalities.add("LIS")
-    if counts["labRows"] and not counts["linkedLabs"] and not counts["admissions"]:
+    if holds is None and counts["labRows"] and not counts["linkedLabs"] and not counts["admissions"]:
         raise ValueError("没有可匹配的 MIMIC-IV 住院，请同时提供 admissions.csv 和对应检验表")
 
     for table, item in by_name.items():
@@ -172,7 +185,8 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
         if table == "labevents":
             partial = counts["linkedLabs"] < rows_count
             note += (f"，已关联 {counts['linkedLabs']} 行，缺少住院号 {counts['noAdmissionId']} 行，"
-                     f"无对应住院 {counts['unmatchedVisit']} 行。未关联行仅保留在原件中")
+                     f"无对应住院 {counts['unmatchedVisit']} 行。未关联行" +
+                     ("进入异常复核" if holds is not None else "仅保留在原件中"))
         elif table not in ("admissions",):
             note += "，仅用于匹配本批次记录"
         manifest.append({

@@ -1,4 +1,5 @@
 """Publication and grants belong to one frozen dataset, independent of the live workspace revision."""
+import base64
 import csv
 import io
 import json
@@ -9,7 +10,7 @@ from app import snapshots
 from app.batch_service import conflict, page_of
 from app.crypto_utils import now_str
 from app.dataset_service import list_research_datasets
-from app.extraction import project_rows
+from app.extraction import population, project_rows
 from app.governance import RequestError, positive_int, required_text
 
 
@@ -22,7 +23,13 @@ def visible(ctl, row):
     return row["status"] == "PUBLISHED" or ctl.space["duty"] in ("OWNER","RESEARCH","REVIEW")
 
 
+def can_publish(ctl):
+    return ctl.space["duty"] == "REVIEW" and not ctl.conn.execute(
+        "SELECT 1 FROM workspace_editors WHERE tenant_id=? AND user_id=?", (ctl.tid,ctl.actor.id)).fetchone()
+
+
 def datasets(ctl):
+    independent = can_publish(ctl)
     releases = {r["dataset_id"]:r for r in ctl.conn.execute(
         "SELECT * FROM dataset_releases WHERE tenant_id=?", (ctl.tid,))}
     result = []
@@ -33,18 +40,18 @@ def datasets(ctl):
         stats, criteria = ds["stats"], ds["filterCriteria"]
         info = {k:ds[k] for k in ("datasetId","name","versionTag","createdAt","archived")}
         info.update(status=r["status"], revision=r["revision"], records=stats["snapshot"]["records"],
-                    patients=stats["patientCount"], events=stats["episodeCount"], selection=criteria["selection"])
+                    selection=criteria["selection"], **population(ctl, ds["episodeIds"], stats["patientCount"]))
         if ctl.space["duty"] != "READ":
             info.update(cohortId=criteria["cohortId"], batchId=criteria["fromBatch"], criteria=criteria["criteria"],
                         reviewer=r["reviewer"], comment=r["comment"], sha256=r["manifest_hash"],
                         mappings=stats["snapshot"]["mappings"],
-                        canPublish=ctl.space["duty"] == "REVIEW" and r["frozen_by"] != ctl.actor.id
+                        canPublish=independent and r["frozen_by"] != ctl.actor.id
                         and r["status"] != "PUBLISHED" and not ds["archived"])
         result.append(info)
     return result
 
 
-def load(ctl, key, *, published=True, index=None):
+def load(ctl, key, *, published=True, index=None, preview=False):
     """Recheck only contributing records. An unrelated addition cannot rewrite an old snapshot."""
     from app.project_scope import ProjectIndex
     r = state(ctl,key)
@@ -64,6 +71,13 @@ def load(ctl, key, *, published=True, index=None):
         conflict("取数清单已发生变化")
     frozen = json.loads(zlib.decompress(snapshots.read(ctl.conn,ctl.tid,ds)))
     keep = {ep["episodeId"]:ep["_selected"] for ep in frozen}
+    selection = criteria["selection"]
+    if preview and selection["domain"] == "labs" and selection["rows"] in ("hit","item"):
+        from app.lab_pages import overview
+        if pages := overview(ctl):
+            rule = criteria["criteria"]
+            item = (rule["code"],rule["unit"]) if selection["rows"] == "item" else None
+            index = ProjectIndex(ctl, state=pages.selected(ctl.conn, keep, item=item))
     idx = index or ProjectIndex(ctl)
     for bid in [*criteria["sources"], criteria["fromBatch"]]:
         if not (batch := idx.items.get(bid)) or batch["inactive"]:
@@ -119,9 +133,22 @@ def handle(ctl, route, body):
     if not row or not visible(ctl,row):
         raise RequestError(404, "当前项目未找到该数据集版本")
     if route == "POST /projects/content":
-        ds, rows = load(ctl,key,published=False)
+        ds, rows = load(ctl,key,published="copyId" in body,preview=True)
+        selection = ds["filterCriteria"]["selection"]
+        fields = selection["fields"]
+        preview = row["status"]=="PUBLISHED" and selection["domain"]=="images" and "pixelCopyId" in fields
+        if "copyId" in body:
+            from app.pixel_service import approved_copy, approved_frame
+            copy = required_text(body,"copyId")
+            if not preview or not any(r["pixelCopyId"]==copy for r in rows):
+                raise RequestError(404,"当前版本未包含该脱敏副本")
+            series, records = approved_copy(ctl,copy)
+            n = positive_int(body,"frame",len(records))
+            png = approved_frame(ctl,series,records[n-1],n)
+            ctl.audit("DATASET_OPEN",key,{"revision":row["revision"],"copyId":copy,"frame":n})
+            return dict(frame=n,frames=len(records),png=base64.b64encode(png).decode("ascii"))
         ctl.audit("DATASET_OPEN",key,{"revision":row["revision"], "page":body.get("page",1)})
-        return {**page_of(rows,body),"fields":ds["filterCriteria"]["selection"]["fields"]}
+        return {**page_of(rows,body),"fields":fields,**({"previewCopies":True} if preview else {})}
     if row["revision"] != positive_int(body,"revision",2**63-1):
         conflict("此版本已处理，请刷新")
     comment = required_text(body,"comment")
@@ -132,8 +159,7 @@ def handle(ctl, route, body):
     else:
         if row["status"] == "PUBLISHED":
             conflict("该版本已发布")
-        if row["frozen_by"] == ctl.actor.id or ctl.conn.execute(
-                "SELECT 1 FROM workspace_editors WHERE tenant_id=? AND user_id=?", (ctl.tid,ctl.actor.id)).fetchone():
+        if row["frozen_by"] == ctl.actor.id or not can_publish(ctl):
             raise RequestError(403, "请由未编辑资料和冻结版本的审核人发布")
         load(ctl,key,published=False)
         ctl.conn.execute("""UPDATE dataset_releases SET status='PUBLISHED',revision=revision+1,
@@ -143,7 +169,7 @@ def handle(ctl, route, body):
     return next(d for d in datasets(ctl) if d["datasetId"]==key)
 
 
-def artifact(ds, rows, fmt):
+def artifact(ds, rows, fmt, ctl=None):
     fields = ds["filterCriteria"]["selection"]["fields"]
     if fmt in ("jsonl","zip"):
         lines = b"".join(snapshots.encoded(row)+b"\n" for row in rows)
@@ -162,7 +188,11 @@ def artifact(ds, rows, fmt):
     with zipfile.ZipFile(output,"w",zipfile.ZIP_DEFLATED) as z:
         z.writestr("records.jsonl",lines)
         z.writestr("records.csv",table)
-        z.writestr("manifest.json",snapshots.encoded({"format":"lingshu-selection-v1","datasetId":ds["datasetId"],
+        extra = {}
+        if "pixelCopyId" in fields:
+            from app.pixel_service import write_copies
+            extra = {"pixelFormat":"display-only-png-8bit", "pixels":write_copies(ctl,z,rows)}
+        z.writestr("manifest.json",snapshots.encoded({**extra,"format":"lingshu-selection-v1","datasetId":ds["datasetId"],
             "versionTag":ds["versionTag"],"fields":fields,"records":len(rows),
             "snapshot":ds["stats"]["snapshot"]["sha256"],"jsonl":snapshots.digest(lines),"csv":snapshots.digest(table)}))
     return output.getvalue()

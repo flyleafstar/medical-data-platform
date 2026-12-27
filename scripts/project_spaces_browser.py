@@ -29,7 +29,7 @@ def ready(page):
 class Workflow(ChromeCheck):
     def home(self, page):
         self.last = page
-        page.goto("/research/", wait_until="networkidle")
+        page.goto("/research/?tab=work", wait_until="networkidle")
         page.locator(".app-content").wait_for()
 
     def row(self, page):
@@ -68,16 +68,36 @@ class Workflow(ChromeCheck):
         ready(p)
         self.capture(p,"03-authorized")
 
-    def ingest(self,p,folder):
+    def ingest(self,p,folder,review):
         self.last=p
         p.reload()
         nav(p,"数据接入")
         for name in ("stays.zip","labs.zip"):
             p.locator("input[type=file]").set_input_files(folder/name)
+            button(p,"预览接入").click()
+            ready(p)
             button(p,"导入批次").click()
             ready(p)
+            preview=p.get_by_role("region",name="批次数据预览")
+            expect(preview.locator("tbody tr")).to_have_count(5,timeout=30000)
+            expect(preview).to_contain_text("关联检验 79,307" if name=="labs.zip" else "就诊次数 275")
             p.get_by_role("checkbox", name=name).check()
         self.capture(p, "04-ingest")
+        for label in ("采样时刻在住院范围外","同患者且精确时刻"):
+            p.locator("button.qa-check").filter(has_text=label).click()
+            p.get_by_label("处理理由").fill("对照队列仅纳入原表明确提供住院号的检验")
+            button(p,"申请排除并留档").click()
+            ready(p)
+        self.home(review)
+        self.row(review).get_by_role("link",name="2 张异常单待审 →").click()
+        for _ in range(2):
+            review.locator("button.qa-check").filter(has_text="复核申请").first.click()
+            review.get_by_label("异常复核意见").fill("核对原始入组条件，确认保留在异常清单")
+            button(review,"同意排除并留档").click()
+            ready(review)
+        review.get_by_text("复核历史 · 2 单").wait_for()
+        self.capture(review,"04-review")
+        self.last=p
         button(p,"建立治理批次").click()
         ready(p)
         p.get_by_label("治理负责人").select_option(label="验收 steward")
@@ -95,8 +115,9 @@ class Workflow(ChromeCheck):
         d=p.get_by_role("dialog",name="治理效果")
         expect(d).to_contain_text("0.0% → "+("0.0%" if before else "62.8%"), timeout=30000)
         if before:
+            expect(d.get_by_label("选择对照").locator("option:checked")).to_contain_text("建立治理批次")
             button(d,"保存当前基线").click()
-            expect(d).to_contain_text("已保存当前基线",timeout=25000)
+            expect(d).to_contain_text("沿用基线",timeout=25000)
             expect(d.get_by_label("选择对照").locator("option")).to_have_count(2,timeout=25000)
             self.capture(p,"qa-before")
         else:
@@ -371,6 +392,12 @@ class Workflow(ChromeCheck):
         button(p,"统一复核通过").click()
         ready(p)
         self.capture(p, "07-reviewed")
+        toggle = p.get_by_text("来源批次和处理记录",exact=True)
+        with p.expect_response(lambda r:r.url.split("?")[0].endswith("/projects/history") and r.status==200):
+            toggle.click()
+        expect(p.locator(".pc-history")).to_contain_text("复核检验与住院关联数量通过")
+        toggle.click()
+        expect(p.locator(".pc-history")).to_have_count(0)
 
     def extract(self,p):
         self.home(p)
@@ -525,9 +552,10 @@ class Workflow(ChromeCheck):
 
     def scenario(self,folder):
         owner,a,b,viewer,worker,doctor=[self.login(k) for k in ("operator","review_a","review_b","viewer","steward","doctor")]
+        owner.get_by_role("heading",name="数据总览",exact=True).wait_for()
         self.configure(owner)
         self.permit(a)
-        self.ingest(owner,folder)
+        self.ingest(owner,folder,a)
         self.work(worker,b)
         self.review(a)
         self.extract(doctor)

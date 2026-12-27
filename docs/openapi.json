@@ -2379,12 +2379,16 @@
           "setupRequired": {
             "type": "boolean"
           },
+          "researchEnabled": {
+            "type": "boolean"
+          },
           "mode": {
             "type": "string"
           }
         },
         "required": [
           "setupRequired",
+          "researchEnabled",
           "mode"
         ],
         "additionalProperties": false

@@ -105,16 +105,17 @@ class LogicTests(unittest.TestCase):
         meta.TransferSyntaxUID = ExplicitVRLittleEndian
         ds = pydicom.dataset.FileDataset(None, {}, file_meta=meta, preamble=bytes(128))
         ds.PatientID, ds.Modality = "SYNTHETIC", "MR"
+        ds.add_new((0x0011, 0x1010), "LO", "SECRET_PRIVATE")
         ds.SOPClassUID, ds.SOPInstanceUID = MRImageStorage, generate_uid()
         ds.Rows, ds.Columns, ds.SamplesPerPixel = 3, 4, 1
         ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 0
         ds.PhotometricInterpretation = "MONOCHROME2"
-        ds.PixelData = np.arange(12, dtype="<u2").tobytes()
+        ds.PixelData = (np.arange(12, dtype="<u2") * 1000).tobytes()
         buf = io.BytesIO()
         ds.save_as(buf, enforce_file_format=True)
         data = buf.getvalue()
         hashes = hashlib.sha256(data).digest()
-        row = dict(instances=1, frames=1, modality="MR", rows=3, cols=4, archive="a"*36, layout="{}",
+        row = dict(tenant_id="A", exam="study", series_key="test", instances=1, frames=1, modality="MR", rows=3, cols=4, archive="a"*36, layout="{}",
                    checksum=hashlib.sha256(hashes).hexdigest(), frame_hashes=hashes)
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -131,6 +132,17 @@ class LogicTests(unittest.TestCase):
                 self.assertNotIn(b"SYNTHETIC", png)
                 images.append(png)
             self.assertEqual(*images)
+            raw = render_frame(folder, row, 1, dicom=True)
+            received = pydicom.dcmread(io.BytesIO(raw))
+            np.testing.assert_array_equal(received.pixel_array, ds.pixel_array)
+            self.assertEqual(received.BitsAllocated, 16)
+            self.assertNotIn("PatientID", received)
+            self.assertNotIn(b"SECRET_PRIVATE", raw)
+            self.assertNotIn(ds.SOPInstanceUID.encode(), raw)
+            second = pydicom.dcmread(io.BytesIO(render_frame(folder, dict(row, series_key="other"), 1, dicom=True)))
+            self.assertEqual(second.StudyInstanceUID, received.StudyInstanceUID)
+            self.assertNotEqual(second.SeriesInstanceUID, received.SeriesInstanceUID)
+            self.assertNotEqual(raw, render_frame(folder, dict(row, tenant_id="B"), 1, dicom=True))
             for frame in (0, 2):
                 with self.assertRaises(ValueError):
                     render_frame(folder, row, frame)
@@ -138,6 +150,8 @@ class LogicTests(unittest.TestCase):
                 z.writestr("0000.dcm", data[:-1]+b"X")
             with self.assertRaisesRegex(ValueError, "实例摘要"):
                 render_frame(folder, row, 1)
+            with self.assertRaisesRegex(ValueError, "实例摘要"):
+                render_frame(folder, row, 1, dicom=True)
 
 
 def synthetic_msk(root, conn, tid, make_ref):
@@ -272,10 +286,12 @@ class OncologyHttpTests(unittest.TestCase):
                                                 "filters": {"criteria": ["repeat"]}})
         scope = {"datasetId": ds["datasetId"]}
         member = ds["episodeIds"][0]
+        self.call(OP, "/oncology/search", {**scope, "layout":"preview"}, status=400)
         self.call(VIEW, "/oncology/search", scope, status=403)
         self.call(OP, "/oncology/search", {"datasetId": "missing"}, status=404)
         self.call(OP, "/oncology/search", {**scope, "filters": {"cohort": "OTHER"}}, status=400)
         self.call(A, "/release/publish", {"comment": "验收", "version": self.version()})
+        self.call(VIEW, "/oncology/search", {**scope,"layout":"preview"}, status=403)
         for actor in (OP, VIEW):
             result = self.call(actor, "/oncology/search", scope)
             self.assertEqual([item["ref"] for item in result["patients"]], [member])

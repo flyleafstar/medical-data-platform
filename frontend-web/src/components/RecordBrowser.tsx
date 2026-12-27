@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
+import { ImageMode, ImagePanel } from "../spaces/ImageBrowser";
+import { overview } from "../spaces/model";
 import type { MultimodalEpisode, ResearchDatasetRecord } from "../types/cdm";
 import type { RecordPage, RecordSummary, View } from "../types/records";
 
@@ -78,9 +80,17 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
   const allowed = staff || release.status === "PUBLISHED";
   const tenantId = activeTenant.tenantId;
   const termKey = staff && !dataset ? params.get("term") || undefined : undefined;
+  const {state} = useLocation();
+  const target = !dataset && !termKey && state?.tenantId===tenantId ? state : null;
   const initial = params.get("view");
   const [view, setView] = useState<View>(initial && Object.keys(tabs).includes(initial) && (originals || initial!=="slides") ? initial as View : "events");
-  const [filters, setFilters] = useState<Filters>({includeBlocked:staff, mode:"LEXICAL_ONLY", excludeNegatedAndFamilyHistory:true});
+  const [table, setTable] = useState(!dataset || params.get("mode")==="table");
+  const [kind, setKind] = useState(params.get("kind") || "");
+  const duty = activeTenant.projectDuty;
+  const canRead = staff && !activeTenant.isSample && (!duty || ["OWNER","GOVERN","REVIEW"].includes(duty));
+  const imaging = canRead && !termKey && (view==="series" || view==="slides");
+  const preview = imaging && !table;
+  const [filters, setFilters] = useState<Filters>({query:target?.person||"",includeBlocked:staff, mode:"LEXICAL_ONLY", excludeNegatedAndFamilyHistory:true});
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [split, setSplit] = useState("");
@@ -97,20 +107,39 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
     let active = true;
     setResult(undefined);
     setError("");
-    if (allowed) void api.data<RecordPage>("records", {...filters, view, page, size, datasetId, split, version, termKey})
+    if (allowed) void api.data<RecordPage>("records", {...filters, view, page, size, datasetId, split, version, termKey,
+      ...(preview ? {layout:"preview", modality:view==="slides"?"slides":kind} : {})})
       .then(r=>{if (active) setResult(r);}).catch(e=>{if (active) setError(errorMessage(e));});
     return ()=>{active=false; focus.current++;};
-  }, [allowed, view, page, size, version, filters, datasetId, split, termKey]);
+  }, [allowed, view, page, size, version, filters, datasetId, split, termKey, preview, kind]);
+
+  useEffect(()=>{
+    if(!target?.episode||!allowed)return;
+    let active=true;
+    api.data<MultimodalEpisode>("records/episode",{episodeId:target.episode,version})
+      .then(ep=>{if(active)openEpisodeDrawer({...ep,focus:{tab:target.tab||"overview",id:target.item||ep.episodeId}});})
+      .catch(e=>{if(active)reportError(e);});
+    return ()=>{active=false;};
+  },[target,allowed,version]);
 
   function search(next:Filters) {
     setFilters(next); setPage(1); select([]); setSave(false);
   }
-  async function open(row:RecordSummary, original=false) {
-    const current = ++focus.current;
+  function open(row:RecordSummary, dest?:"sources"|"pacs") {
     const {id,tab} = describe(row);
+    return inspect(row.episodeId,dest||tab,id);
+  }
+  async function inspect(episodeId:string,tab:"overview"|"lis"|"emr"|"pacs"|"sources",id:string) {
+    const current = ++focus.current;
+    const source = canRead && !!dataset?.stats.snapshot;
     try {
-      const ep = await api.data<MultimodalEpisode>("records/episode",{episodeId:row.episodeId, datasetId, split, version});
-      if (current === focus.current) openEpisodeDrawer({...ep, focus:{tab:original?"sources":tab,id}});
+      const ep = await api.data<MultimodalEpisode>("records/episode",{episodeId, datasetId, split, version, source});
+      if (current !== focus.current) return;
+      if (tab==="sources" && source && !ep.pacsSeriesList.some(s=>s.hasPixels && (id===episodeId || s.imageOccurrenceId===id))) {
+        notify("快照保留了序列信息，当前来源原片不可用","warning");
+        tab="pacs";
+      }
+      openEpisodeDrawer({...ep, focus:{tab,id,sourceDataset:dataset?.stats.snapshot?datasetId:undefined}});
     } catch (e) { reportError(e); }
   }
   async function create(data:FormData) {
@@ -132,7 +161,7 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
   return <section className="panel rb" aria-label={dataset?"数据集明细":"检索明细"}>
     <div className="rb-line rb-tabs">
       {Object.entries(tabs).map(([k,label])=>(originals || k!=="slides") && <button key={k} aria-pressed={view===k}
-        disabled={!!termKey && k!==view} onClick={()=>{setView(k as View); search(fields(form.current!));}}>{label}</button>)}
+        disabled={!!termKey && k!==view} onClick={()=>{setKind(""); setView(k as View); search(fields(form.current!));}}>{label}</button>)}
       {dataset && <select aria-label="数据集分组" value={split} onChange={e=>{setSplit(e.target.value);setPage(1);}}>
         <option value="">全部分组</option>{Object.entries(splits).map(([k,v])=><option key={k} value={k}>{v}</option>)}
       </select>}
@@ -141,9 +170,10 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
     {result?.term && <p className="rb-note">限定来源　{result.term.rawName} · {result.term.localCode} {result.term.unit} · {result.term.batchId} · 共 {count(result.term.count)} 条源记录，仅展示已关联部分</p>}
     <form ref={form} onSubmit={e=>{e.preventDefault();search(fields(e.currentTarget));}}>
       <div className="rb-line rb-search">
-        <input name="query" type="search" aria-label="检索关键词" maxLength={160} placeholder={hints[view]}/>
+        {imaging && <ImageMode preview={preview} slides={view==="slides"} change={v=>{setTable(!v);setPage(1);select([]);setSave(false);}}/>}
+        <input name="query" defaultValue={target?.person||""} type="search" aria-label="检索关键词" maxLength={160} placeholder={hints[view]}/>
         <button className="btn btn-primary">检索</button>
-        <button type="button" className="btn" onClick={()=>{form.current!.reset();search(fields(form.current!));}}>重置</button>
+        <button type="button" className="btn" onClick={()=>{form.current!.reset();setKind("");search(fields(form.current!));}}>重置</button>
       </div>
       <details className="rb-options">
         <summary>更多筛选　<span>科室、诊断、日期、检验数值与影像</span></summary>
@@ -181,13 +211,22 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
     {!result && !error && <p className="empty-state" role="status">正在查询记录…</p>}
     {result && <>
       <div className="rb-line rb-stats">
-        <span role="status"><strong>{count(result.total)}</strong> 条{tabs[view]}{view!=="events" && " · "+count(result.episodes)+" 个事件"} · {count(result.patients)} 个主索引</span>
-        {selectable && <>
+        <span role="status">
+          {view!=="events"&&!preview&&<><strong>{count(result.total)}</strong> {view==="series"?"个序列":"条"+tabs[view]} · </>}
+          <strong>{count(result.episodes)}</strong> {view==="events"?"条事件":"个事件"}
+          {!!result.patients&&" · "+count(result.patients)+(result.independent?" 名关联患者":" 个主索引")}
+          {!!result.independent&&" · 独立资料 "+count(result.independent)+" 项"+(!result.patients?"（未关联患者）":"")}
+        </span>
+        {!!result.series && (canRead && view==="events" && !termKey ?
+          <button className="btn-link" onClick={()=>{setView("series");setTable(false);setKind("");search(fields(form.current!));}}>查看影像 · {count(result.series)} 个序列 · {count(result.frames)} 帧</button> :
+          <span>{count(result.frames)} 帧</span>)}
+        {!!result.series&&!!dataset?.stats.snapshot&&<small>快照只保存序列信息。{canRead&&"阅片时核对当前来源，原片不随版本导出。"}</small>}
+        {selectable && !preview && <>
           <button className="btn-link" disabled={!result.eligible.length} onClick={()=>select(selected.length===result.eligible.length?[]:result.eligible)}>
             {selected.length && selected.length===result.eligible.length?"清空选择":"全选通过质控的事件"}</button>
           <button className="btn btn-sm" disabled={!selected.length} onClick={()=>setSave(!save)}>保存为数据集（{selected.length}）</button>
         </>}
-        <Pager {...result} go={setPage}/>
+        {!result.gallery && <Pager {...result} go={setPage}/>}
       </div>
       {result.missing>0 && <p className="rb-note rb-warn">所选范围有 {result.missing} 个历史成员当前不可用。请先核对来源。</p>}
       {!!result.concepts.length && <p className="rb-note">本地词典扩展　{result.concepts.join("、")}</p>}
@@ -208,7 +247,10 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
         <div className="rb-line"><button className="btn btn-primary" disabled={busy}>确认保存数据集</button>
           <button className="btn-link" type="button" onClick={()=>setSave(false)}>取消</button></div>
       </form>}
-      {result.total===0 ? <div className="empty-state">当前范围没有匹配记录。可重置筛选或切换数据类型。</div> :
+      {result.gallery ? <ImagePanel data={result.gallery} kind={view==="slides"?"slides":kind}
+        change={(k,n)=>{setKind(k);setPage(n);}} action={(e,id)=>e.episode&&<button className="btn-link"
+          onClick={()=>void inspect(e.episode!,id?"pacs":"overview",id||e.episode!)}>查看事件明细 →</button>}/> :
+      result.total===0 ? <div className="empty-state">当前范围没有匹配记录。可重置筛选或切换数据类型。</div> :
         <div className="table-wrap"><table className="data-table rb-table"><thead><tr>
           <th>{dataset?"分组":selectable?"选事件":"状态"}</th><th>事件 / 主索引</th><th>{view==="events"?"诊断或资料":"项目与来源"}</th>
           <th>{view==="events"?"记录摘要":"内容"}</th><th>{view==="labs"?"LOINC":view==="series"?"协议":view==="events"?"关联数据":"类型"}</th>
@@ -227,19 +269,26 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
                 {row.crossModalQcStatus!=="PASS" ? <small className="rb-warn">已阻断</small> : !selectable && !dataset && "通过"}
               </td>
               <td data-field="事件"><button className="btn-link mono" onClick={()=>void open(row)}>{id}</button>
-                <small className="mono">{row.personId}</small><small>{row.patientGender} · {row.patientAgeBand}</small></td>
+                {row.independent?<small>独立资料</small>:<><small className="mono">{row.personId}</small><small>{row.patientGender} · {row.patientAgeBand}</small></>}</td>
               <td data-field="项目"><strong>{item.title}</strong><small>{item.source}</small></td>
               <td data-field="内容"><div className="rb-excerpt">{item.value}</div></td>
               <td data-field="标准或类型">{item.standard}</td>
               <td data-field="日期">{"date" in item ? item.date || "未提供" : row.anchorEventDate}</td>
               <td data-field="查看"><div className="rb-links">
                 <button className="btn-link" onClick={()=>void open(row)}>{view==="slides"?"查看图像":"查看明细"}</button>
-                {originals && !!original && <button className="btn-link" onClick={()=>void open(row,true)}>查看原件</button>}
+                {!dataset&&!row.independent&&!row.identityPending&&<Link to={overview(tenantId,"browse")}
+                  state={{tenantId,episode:id,patient:true,measurement:view==="labs"?item.id:undefined}}>患者 360°</Link>}
+                {!dataset&&staff&&view==="notes"&&<Link to={overview(tenantId,"browse")}
+                  state={{tenantId,episode:id,doc:item.id,patient:!row.independent&&!row.identityPending}}>核验证据</Link>}
+                {view==="events"&&!!row.seriesCount&&<button className="btn-link" onClick={()=>void open(row,"pacs")}>查看 {row.seriesCount} 个序列</button>}
+                {canRead&&!!row.seriesCount&&(view==="events"||(view==="series"&&!!dataset?.stats.snapshot))&&
+                  <button className="btn-link" onClick={()=>void open(row,"sources")}>{dataset?.stats.snapshot?"核对来源原片":"查看原片"}</button>}
+                {originals && !!original && <button className="btn-link" onClick={()=>void open(row,"sources")}>查看原件</button>}
               </div></td>
             </tr>;
           })}
         </tbody></table></div>}
-      {result.total>0 && <div className="rb-line rb-stats">
+      {!result.gallery && result.total>0 && <div className="rb-line rb-stats">
         <select aria-label="每页条数" value={size} onChange={e=>{setSize(Number(e.target.value));setPage(1);}}>
           {[10,20,50,100].map(n=><option key={n} value={n}>每页 {n} 条</option>)}</select>
         <span>第 {count((result.page-1)*size+1)} – {count(Math.min(result.total,result.page*size))} 条</span>

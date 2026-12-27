@@ -146,7 +146,7 @@ export const FusionPage: React.FC = () => {
     categoryFilter === "ALL" ? episodes : episodes.filter((e) => e.episodeCategory === categoryFilter);
 
   const exactCnt = episodes.filter((e) => e.alignmentMethod === "EXACT_APPLY_NO").length;
-  const windowCnt = episodes.filter((e) => ["TEMPORAL_WINDOW", "MANUAL_LINK"].includes(e.alignmentMethod)).length;
+  const windowCnt = episodes.filter((e) => !["EXACT_APPLY_NO", "VISIT_ONLY", "STANDALONE"].includes(e.alignmentMethod)).length;
   const independentCnt = episodes.length - exactCnt - windowCnt;
   const conflictCnt = episodes.filter((e) => e.crossModalQcStatus === "CONFLICT_BLOCKED").length;
 
@@ -174,7 +174,7 @@ export const FusionPage: React.FC = () => {
         <div className="kpi-card">
           <div className="kpi-label">事件包总数</div>
           <div className="kpi-value">{episodes.length}</div>
-          <div className="kpi-sub">精确主键 {exactCnt} · 时间窗或人工 {windowCnt} · 独立记录 {independentCnt}</div>
+          <div className="kpi-sub">精确主键 {exactCnt} · 时间窗、配对或复核 {windowCnt} · 独立记录 {independentCnt}</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">待人工挂接孤儿记录</div>

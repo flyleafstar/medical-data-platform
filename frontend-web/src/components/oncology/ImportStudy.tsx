@@ -38,7 +38,7 @@ export function ImportStudy() {
     setBusy(true);
     try {
       await governanceClient.oncology("import", {study});
-      window.location.replace("/research/"+(activeTenant.projectId?"flow?step=intake&":"oncology?")+"tenantId=" + encodeURIComponent(activeTenant.tenantId));
+      window.location.replace("/research/"+(activeTenant.projectId?"?tab=overview&":"oncology?")+"tenantId=" + encodeURIComponent(activeTenant.tenantId));
     } catch (err) {
       setBusy(false);
       reportError(err);

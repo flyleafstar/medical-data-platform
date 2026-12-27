@@ -245,6 +245,11 @@ class Projects:
         self.conn.execute("""UPDATE research_projects SET governance_id=?,reference_id=?,mode=?,kinds_json=?
                           WHERE tenant_id=? AND project_id=?""", (gid, ref, mode, kinds, self.tid, self.pid))
         task = self.govern(gid, (p["owner_id"], p["owner_name"]), p["due"])
+        if self.ctl.space and not self.ctl.oncology:
+            # Freeze only aggregate checks and membership digests from this transaction.
+            from app.quality_effects import snapshot
+            baseline = snapshot(self.ctl, state=self.idx.x.state)
+            self.ctl.audit("QUALITY_BASELINE", gid, dict(baseline, automatic=True))
         return self.record("BIND", ("更换" if reason else "关联") + "范围，派发治理任务给 " + p["owner_name"],
                            batchId=gid, reference=ref, mode=mode, kinds=json.loads(kinds), taskId=task,
                            previous=p["governance_id"], comment=reason)

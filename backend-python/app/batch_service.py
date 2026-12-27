@@ -25,10 +25,11 @@ def option(body, key, allowed, default=""):
 
 def page_of(items, body, focus=None):
     size = positive_int(body, "size", 100) if "size" in body else 30
-    page = positive_int(body, "page", 100000) if "page" in body else 1
+    pages = max(1, (len(items)+size-1)//size)
+    page = positive_int(body, "page", max(100000,pages)) if "page" in body else 1
     if focus is not None and focus in items:
         page = items.index(focus) // size + 1
-    page = min(page, max(1, (len(items)+size-1)//size))
+    page = min(page, pages)
     return {"page": page, "size": size, "total": len(items), "rows": items[(page-1)*size:page*size]}
 
 
@@ -59,8 +60,11 @@ class Catalog:
                 detail = json.loads(r[4])
                 self.logs[r[0]].append({"action": r[1], "operator": r[2], "date": r[3], "detail": detail.get("detail", "")})
         # Derive defaults from actual records. Never insert synthetic imports or approvals on a read.
+        linked = dict(index.rows("""SELECT batch_id,sum(count) FROM intake_decisions
+            WHERE tenant_id=? AND status='LINKED' GROUP BY batch_id"""))
         for key, r in index.imports.items():
             raw = {"files": r["file_count"], "records": r["parsed_record_cnt"], **index.metrics[key]}
+            raw["records"] += linked.get(key,0)
             self.add(key, "ingest", r["package_name"], [], [key], r["created_by"], r["created_at"],
                      extra=raw, label=r["source_dept"] + " · " + r["source_type"], origin=r["parse_status"])
             cohorts = [self.primary] + sorted(set(index.cohorts) - {self.primary})

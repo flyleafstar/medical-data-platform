@@ -3,7 +3,7 @@ import type { Domain, Session } from "./api";
 import { Notice, Panel } from "./ui";
 
 type Workspace = { tenantId: string; hospitalName: string; isSample: boolean; activeStatus: string; projectId?:string; projectDuty?:string; available?:boolean; sourceUnavailable?: boolean };
-type Transfer = { importedRows: number; duplicate: boolean; version: number };
+type Transfer = { targetBatchId: string; importedRows: number; duplicate: boolean; version: number };
 type Props = { batchId: string; domain: Domain; session: Session };
 
 async function research<T>(endpoint: string, init?: RequestInit): Promise<T> {
@@ -69,6 +69,7 @@ export function ResearchBridge({ batchId, domain, session }: Props) {
           {result ? <Notice tone="success">
             {result.duplicate ? "该版本已转入，无需重复操作。" : "已转入，科研库需独立审核后再发布。"}
             版本 {result.version}，共 {result.importedRows} 条。
+            {" "}<a className="p-link" href={"/research/?"+new URLSearchParams({tab:"browse",tenantId:selected,batchId:result.targetBatchId})}>预览本批数据 →</a>
             {" "}<a className="p-link" href={"/research/fusion?tenantId=" + encodeURIComponent(selected)}>查看融合结果 →</a>
           </Notice> : <>
             <Notice>转入会更新目标库版本，已发布的科研数据需重新审核。若来源批次撤回，整个关联科研库将暂停访问。</Notice>

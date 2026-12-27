@@ -1,5 +1,5 @@
 import type { RecordSummary } from "../types/records";
-import { getSessionToken } from "../pilot/api";
+import { ApiError, getSessionToken } from "../pilot/api";
 import type { Board } from "../projects/model";
 import type {
   ArchiveCommitRequest,
@@ -147,7 +147,7 @@ export class GovernanceApiClient {
   }
 
   private async fetchResponse(path: string, init: RequestInit): Promise<Response> {
-    const signal = this.lifetime.signal;
+    const signal = init.signal && AbortSignal.any ? AbortSignal.any([this.lifetime.signal, init.signal]) : this.lifetime.signal;
     let response: Response;
     try {
       response = await fetch(this.baseUrl + path, {
@@ -156,7 +156,7 @@ export class GovernanceApiClient {
       signal.throwIfAborted();
     } catch (err) {
       if (signal.aborted) throw err;
-      throw new Error("无法连接科研库。请检查服务并刷新，确认结果后再重试。");
+      throw new ApiError("无法连接科研库。请检查服务并刷新，确认结果后再重试。", 0);
     }
     if (!response.ok) {
       if (response.status === 401) window.dispatchEvent(new Event("pilot-session-expired"));
@@ -170,7 +170,7 @@ export class GovernanceApiClient {
         this.reset();
         window.dispatchEvent(new CustomEvent("research-access-lost", { detail: body?.message }));
       }
-      throw new Error(body?.message || `请求未完成（${response.status}），请刷新后重试。`);
+      throw new ApiError(body?.message || `请求未完成（${response.status}），请刷新后重试。`, response.status);
     }
     return response;
   }
@@ -180,6 +180,7 @@ export class GovernanceApiClient {
     const response = await this.fetchResponse(path, init);
     const body = await response.json().catch(() => null);
     signal.throwIfAborted();
+    init.signal?.throwIfAborted();
     if (body?.code !== 200 || body.data == null) {
       throw new Error(body?.message || "科研库未确认结果，请刷新后检查。");
     }
@@ -197,10 +198,12 @@ export class GovernanceApiClient {
 
   // The four project views only need the directory, release and counts. Do not
   // transfer every clinical event and laboratory result to load a to-do list.
-  async projectOverview() {
+  async projectOverview(versionsOnly = false) {
     const revision = ++this.revision;
-    const data = await this.projects<Board & {tenantId:string; workspaces:WorkspaceTenant[];
-      releaseDetails:ResearchRelease}>();
+    const { data } = await this.requestOnlineOnly<Board & {tenantId:string; workspaces:WorkspaceTenant[];
+      releaseDetails:ResearchRelease}>(versionsOnly ? "/projects?view=versions" : "/projects", {
+      method: "GET", headers: this.headers(false),
+    });
     if (revision !== this.revision) return;
     this.applyBootstrap({tenantId:data.tenantId, workspaces:data.workspaces});
     return data;
@@ -215,25 +218,27 @@ export class GovernanceApiClient {
     return data;
   }
 
-  async data<T>(path: "records" | "records/episode" | "standards/catalog" | "standards/preview" |
+  async data<T>(path: "dashboard" | "intake/issues" | "intake/inspect" | "intake/propose" | "intake/review" |
+    "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/check" | "standards/catalog" | "standards/preview" |
     "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" | "standards/assist" | "standards/trial" |
     "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
     "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
     "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview" | "qc/scan" | "qc/draft" | "qc/trial" | "qc/effects" | "qc/baseline" |
-    "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object) {
+    "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object, signal?: AbortSignal) {
     return (await this.requestOnlineOnly<T>("/" + path, {
-      method: body ? "POST" : "GET", headers: this.headers(!!body), body: body && JSON.stringify(body),
+      signal, method: body ? "POST" : "GET", headers: this.headers(!!body), body: body && JSON.stringify(body),
     })).data;
   }
 
   async bootstrapFromBackend(notify = true) {
     const revision = ++this.revision;
-    const { data } = await this.requestOnlineOnly<Record<string, unknown>>(this.qualityOnly ? "/qc/catalog" : "/bootstrap", {
+    const { data } = await this.requestOnlineOnly<Record<string, unknown> & {releaseDetails?: ResearchRelease}>(this.qualityOnly ? "/qc/catalog?compact=1" : "/bootstrap?compact=1", {
       method: "GET", headers: this.headers(false),
     });
     if (revision !== this.revision) return;
     this.applyBootstrap(data);
     if (notify) window.dispatchEvent(new Event("research-refreshed"));
+    return data.releaseDetails;
   }
 
   async projects<T>(action = "", body?: object, targetId?: string): Promise<T> {
@@ -256,9 +261,13 @@ export class GovernanceApiClient {
     })).data;
   }
 
-  async oncologyFrame(series: string, frame: number): Promise<Blob> {
+  studyDicomUrl(series: string, frame: number): string {
+    return `${this.baseUrl}/oncology/frames/${encodeURIComponent(series)}/${frame}.dcm?tenantId=${encodeURIComponent(this.tenantId)}`;
+  }
+
+  async oncologyFrame(series: string, frame: number, signal?: AbortSignal): Promise<Blob> {
     const r = await this.fetchResponse(`/oncology/frames/${encodeURIComponent(series)}/${frame}`, {
-      method: "GET", headers: this.headers(false),
+      method: "GET", headers: this.headers(false), signal,
     });
     if (r.headers.get("Content-Type") !== "image/png") throw new Error("预览格式异常");
     return r.blob();
@@ -448,22 +457,24 @@ export class GovernanceApiClient {
       });
   }
 
+  async prepare<T>(files: File[], metadata: object): Promise<T> {
+    const res = await this.requestOnlineOnly<T>("/ingestion/prepare", this.package(files, metadata));
+    return res.data;
+  }
+
+  private package(files: File[], metadata: object): RequestInit {
+    const data = new FormData();
+    files.forEach(file => data.append("files", file, file.webkitRelativePath || file.name));
+    data.append("metadata", JSON.stringify(metadata));
+    return {method: "POST", headers: this.headers(false), body: data};
+  }
+
   async uploadIngestionPackage(
     files: File[],
     metadata: Pick<UploadIngestionMetadata, "packageName" | "sourceDept"> & Partial<UploadIngestionMetadata> & { customMapping?: Record<string, string> },
     refresh = true
   ): Promise<ApiEnvelope<ImportBatchRecord>> {
-    const formData = new FormData();
-    files.forEach((file) => {
-      formData.append("files", file, file.webkitRelativePath || file.name);
-    });
-    formData.append("metadata", JSON.stringify(metadata));
-
-    const res = await this.requestOnlineOnly<ImportBatchRecord>("/ingestion/upload", {
-        method: "POST",
-        headers: this.headers(false),
-        body: formData,
-      });
+    const res = await this.requestOnlineOnly<ImportBatchRecord>("/ingestion/upload", this.package(files, metadata));
     if (refresh) await this.bootstrapFromBackend();
     return res;
   }

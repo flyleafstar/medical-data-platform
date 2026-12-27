@@ -330,7 +330,43 @@ def import_ispy(root, folder, conn, tid, make_ref):
             **counts, **visits}
 
 
-def render_frame(folder, row, frame):
+def display_dicom(row, frame, pixels, photo, window):
+    """Single-frame display object. Only decoded pixels and newly constructed tags leave the archive."""
+    from pydicom.uid import ExplicitVRLittleEndian, SecondaryCaptureImageStorage, generate_uid
+
+    def uid(*parts):
+        return generate_uid(entropy_srcs=[row["tenant_id"], row["series_key"], row["checksum"], *parts])
+
+    meta = pydicom.dataset.FileMetaDataset()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    image = pydicom.dataset.FileDataset(None, {}, file_meta=meta, preamble=bytes(128))
+    image.SOPClassUID, image.SOPInstanceUID = SecondaryCaptureImageStorage, uid("frame", str(frame))
+    image.StudyInstanceUID = generate_uid(entropy_srcs=[row["tenant_id"], row["exam"], "study"])
+    image.SeriesInstanceUID = uid("series")
+    image.InstanceNumber, image.ConversionType = frame, "WSD"
+    image.ImageType = ["DERIVED", "SECONDARY"]
+    image.Modality = "MR" if row["modality"] == "MR" else "OT"
+    image.Rows, image.Columns = pixels.shape[:2]
+    image.PhotometricInterpretation = photo
+    image.SamplesPerPixel = 3 if photo == "RGB" else 1
+    if photo == "RGB":
+        image.PlanarConfiguration = 0
+    else:
+        low, high = window
+        image.WindowCenter = round(float(low + high) / 2, 3)
+        image.WindowWidth = max(1, round(float(high - low), 3))
+    bits = pixels.dtype.itemsize * 8
+    if bits not in (8, 16) or pixels.dtype.kind not in "iu":
+        raise ValueError("不支持该像素编码")
+    image.BitsAllocated = image.BitsStored = bits
+    image.HighBit, image.PixelRepresentation = bits - 1, int(pixels.dtype.kind == "i")
+    image.PixelData = pixels.astype(pixels.dtype.newbyteorder("<"), copy=False).tobytes()
+    result = io.BytesIO()
+    image.save_as(result, enforce_file_format=True)
+    return result.getvalue()
+
+
+def render_frame(folder, row, frame, *, dicom=False):
     """Only return pixels to authorized local reviewers. No embedded source tags."""
     if not row["checksum"] or not 1 <= frame <= row["frames"]:
         raise ValueError("没有可用的原片或帧号越界")
@@ -354,18 +390,27 @@ def render_frame(folder, row, frame):
     pixels = pydicom.pixels.pixel_array(ds, index=offset)
     if pixels.shape != ((height, width, 3) if rgb else (height, width)):
         raise ValueError("图像维度异常")
+    photo = ds.PhotometricInterpretation
     if rgb:
-        if ds.PhotometricInterpretation != "RGB" or ds.BitsAllocated != 8:
+        if photo != "RGB" or ds.BitsAllocated != 8:
             raise ValueError("不是受支持的 RGB 格式")
-        rendered = pixels
+        window = None
     elif row["modality"] == "SEG":
-        rendered = (pixels != 0).astype(np.uint8) * 255
+        pixels = (pixels != 0).astype(np.uint8) * 255
+        photo, window = "MONOCHROME2", (0, 255)
     else:
+        if photo not in ("MONOCHROME1", "MONOCHROME2"):
+            raise ValueError("未识别的灰度图像格式")
         low, high = np.percentile(pixels, [0.5, 99.8])
         if high <= low:
             low, high = float(pixels.min()), float(pixels.max())
+        window = (low, high)
+    if dicom:
+        return display_dicom(row, frame, pixels, photo, window)
+    rendered = pixels
+    if not rgb and row["modality"] != "SEG":
         rendered = np.clip((pixels.astype(np.float32) - low) * (255.0 / max(1, high - low)), 0, 255).astype(np.uint8)
-        if ds.PhotometricInterpretation == "MONOCHROME1":
+        if photo == "MONOCHROME1":
             rendered = 255 - rendered
     image = io.BytesIO()
     Image.fromarray(rendered).save(image, format="PNG")

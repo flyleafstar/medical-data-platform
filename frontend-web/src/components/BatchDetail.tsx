@@ -91,7 +91,9 @@ export function BatchDetail({row,catalog,open,save,busy,back}:{row:Batch;catalog
     {row.step==="ingest" && <>
       {canEdit && ready && row.origin!=="PENDING_MAPPING" &&
         <button className="btn btn-primary" onClick={()=>open({action:"govern",item:row})}>建立治理批次</button>}
-      {(canEdit||study)&&<Link className="btn" to={"/ingestion"+url}>查看接入清单</Link>}
+      {(canEdit||study)&&<>
+        <Link className="btn" to={"/"+url+"&tab=browse"}>预览数据</Link>
+        <Link className="btn" to={"/ingestion"+url}>查看接入清单</Link></>}
     </>}
     {row.step==="govern" && !row.inactive && <>
       {canEdit&&<button className="btn" disabled={busy} onClick={()=>void save("change",{...revision(row),action:"check"})}>重新核验</button>}

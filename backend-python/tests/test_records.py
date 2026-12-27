@@ -164,6 +164,8 @@ class RecordTests(unittest.TestCase):
         self.api(A, "/release/publish", {"comment": "通过", "version": self.api(A, "/release")["version"]})
         self.assertEqual(self.api(VIEW, "/catalog")["datasets"][0]["filterCriteria"], {})
         self.api(VIEW, "/records", {**scope, "view": "slides"}, status=403)
+        self.api(VIEW, "/records", {**scope,"view":"series","layout":"preview"},status=403)
+        self.api(VIEW, "/records/episode", {**scope,"episodeId":valid[1],"source":True},status=403)
         ep = self.api(VIEW, "/records/episode", {**scope, "episodeId": valid[1]})
         for k in ("lineageTrace", "rawSyxh", "batchId", "sourceImages"):
             self.assertNotIn(k, ep)

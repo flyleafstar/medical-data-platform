@@ -86,7 +86,7 @@ public class ResearchGateway {
         if (req.getContentType() != null) {
           MediaType type = MediaType.parseMediaType(req.getContentType());
           String mime = type.getType() + "/" + type.getSubtype();
-          boolean upload = "ingestion/upload".equals(route)
+          boolean upload = isUpload(route)
               && ("application/zip".equals(mime) || "multipart/form-data".equals(mime));
           if (!upload && !"application/json".equals(mime))
             throw new PilotException(415, "请使用 JSON、ZIP 或表单文件上传");
@@ -150,11 +150,15 @@ public class ResearchGateway {
         id == null ? new Object[0] : new Object[] {id});
   }
 
+  private static boolean isUpload(String route) {
+    return route.equals("ingestion/upload") || route.equals("ingestion/prepare");
+  }
+
   private static HttpRequest.BodyPublisher body(HttpServletRequest req, String route)
       throws IOException {
     if (req.getMethod().equals("GET")) return BodyPublishers.noBody();
     long length = req.getContentLengthLong();
-    int max = route.equals("ingestion/upload") ? UPLOAD_LIMIT : 8 * MIB;
+    int max = isUpload(route) ? UPLOAD_LIMIT : 8 * MIB;
     if (length > max) throw new PilotException(413, "科研库请求过大，请分批提交");
     if (length == 0) return BodyPublishers.noBody();
     if (length < 0) {

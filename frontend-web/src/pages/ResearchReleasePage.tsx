@@ -45,12 +45,12 @@ export function ResearchReleasePage() {
   const pendingPixels = client.getDicomDeidSnapshot().filter(item => !item.pixelBurnInCleared).length;
   const url = "?tenantId=" + encodeURIComponent(activeTenant.tenantId);
 
-  async function refresh() {
+  async function refresh(initial = false) {
     const request = ++seq.current;
     setError("");
     setLoading(true);
     try {
-      await reload();
+      if (!initial) await reload();
       const next = await client.exportRequests();
       if (seq.current === request) setRequests(next);
     } catch (err) {
@@ -64,7 +64,7 @@ export function ResearchReleasePage() {
   }
 
   useEffect(() => {
-    void refresh();
+    void refresh(true);
     return () => { seq.current++; };
   }, []);
 
@@ -113,6 +113,7 @@ export function ResearchReleasePage() {
         <div>
           <h1 className="page-title">发布与导出</h1>
           <p className="page-desc">科研库由未参与本轮编辑的审核员发布。导出需两名不同审核人批准，只有申请人能下载。</p>
+          <p className="page-desc">{activeTenant.oncologyStudy==="msk"?"本库包含影像评估记录，未接入对应扫描原片。":"受控导出不包含原始影像文件。"}</p>
         </div>
         <button className="btn" disabled={busy || loading} onClick={() => void refresh()}>刷新</button>
       </div>

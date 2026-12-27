@@ -314,6 +314,11 @@ _PUBLIC_LAB_TERMS = frozenset((
 ))
 
 
+_PUBLIC_LAB_FIELDS = """measurementId measureTimeShifted loincCode loincStdName localItemName localCode
+    valueAsNumber unitStd specimen method rangeLow rangeHigh abnormalFlag alignmentSource mappingRevision
+    standardVersion standardEdition""".split()
+
+
 def published_episode(ep):
     """查询、检索和受控导出共用字段白名单，避免新增原始字段时一并对外泄露。"""
     def select(row, fields):
@@ -327,8 +332,7 @@ def published_episode(ep):
     """)
     result["lisDetails"] = []
     for lab in ep["lisDetails"]:
-        item = select(lab, """measurementId measureTimeShifted loincCode loincStdName localItemName localCode
-                          valueAsNumber unitStd specimen method rangeLow rangeHigh abnormalFlag alignmentSource mappingRevision standardVersion standardEdition""")
+        item = {key: lab[key] for key in _PUBLIC_LAB_FIELDS if key in lab}
         value = lab.get("valueAsConcept")
         if isinstance(value, str) and (value.upper() in _PUBLIC_LAB_TERMS or
                 re.fullmatch(r"(?:[<>]=?|[≤≥]) *[+-]?(?:\d+(?:\.\d+)?|\.\d+)", value)):
@@ -346,7 +350,7 @@ def published_episode(ep):
     result["pacsSeriesList"] = [
         select(series, """imageOccurrenceId modalityCode radlexBodyPartCode bodyPartStdName lateralityStd
                         stdProtocolCode stdProtocolName contrastPhase sliceThicknessMm instanceSliceCount
-                        pixelDeidVerified sliceContinuityPass studyDateShifted alignmentSource mappingRevision standardVersion standardEdition""")
+                        pixelDeidVerified pixelCopyId sliceContinuityPass studyDateShifted alignmentSource mappingRevision standardVersion standardEdition""")
         for series in ep["pacsSeriesList"]
     ]
     return result

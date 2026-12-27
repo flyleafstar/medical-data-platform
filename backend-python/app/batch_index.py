@@ -6,7 +6,6 @@ import hashlib
 import json
 
 from app.dicom_pathology_utils import resolve_uploaded_series_file
-from app.fusion_service import compute_tenant_multimodal_state
 
 KINDS = {"text": "文本", "image": "影像", "pathology": "病理"}
 
@@ -20,7 +19,7 @@ def material_id(kind, ref, tool, ids):
 
 
 class Index:
-    def __init__(self, ctl):
+    def __init__(self, ctl, *, state=None):
         self.ctl = ctl
         self.conn, self.tid = ctl.conn, ctl.tid
         self.imports = {r["batch_id"]: r for r in self.rows(
@@ -36,7 +35,7 @@ class Index:
         self.cases = {}
         self.metrics = defaultdict(Counter)
         self.series = {}
-        self.state = None
+        self.state = state
         if ctl.oncology:
             self.study(ctl.oncology["batch_id"])
         else:
@@ -82,30 +81,24 @@ class Index:
             self.metrics[source]["pixelReview"] = json.loads(self.ctl.oncology["stats"]).get("pixelReview", 0)
 
     def clinical(self):
-        self.state = compute_tenant_multimodal_state(self.conn, self.tid)
-        visits = dict(self.rows("SELECT syxh,batch_id FROM raw_visits WHERE tenant_id=?"))
-        by_id = {
-            "EMR": dict(self.rows("SELECT doc_id,batch_id FROM raw_emr_docs WHERE tenant_id=?")),
-            "PACS": dict(self.rows("SELECT pacs_id,batch_id FROM raw_pacs_series WHERE tenant_id=?")),
-            "LIS": dict(self.rows("SELECT lab_id,batch_id FROM raw_labs WHERE tenant_id=?")),
-        }
+        if self.state is None:
+            self.state = self.ctl.clinical_state()
         for o in self.state["orphanRecords"]:
-            source = by_id[o["modality"]].get(o["recordId"])
-            self.orphans[source].append(o["recordId"])
+            self.orphans[o["batchId"]].append(o["recordId"])
         self.flagged.update(q["episodeId"] for q in self.state["qcIssues"] if q["status"] in ("OPEN", "QUARANTINED"))
         for ep in self.state["episodes"]:
             ref = ep["episodeId"]
             self.cases[ref] = ep
             if ep["crossModalQcStatus"] == "PASS":
                 self.valid.add(ref)
-            source = visits[ep["rawSyxh"]]
+            source = ep["batchId"]
             self.link(source, ref)
             self.metrics[source]["aliases"] += 1
-            for lab in ep["lisDetails"]:
-                self.link(by_id["LIS"][lab["measurementId"]], ref)
+            for batch in {lab["batchId"] for lab in ep["lisDetails"]}:
+                self.link(batch, ref)
             for doc in ep["emrNotes"]:
                 doc_id = doc["noteChunkId"]
-                src = by_id["EMR"][doc_id]
+                src = doc["batchId"]
                 self.link(src, ref)
                 if not doc["deidCleanText"]:
                     continue
@@ -113,13 +106,13 @@ class Index:
                 self.metrics[src]["deidDocs"] += 1
             for series in ep["pacsSeriesList"]:
                 key = series["imageOccurrenceId"]
-                src = by_id["PACS"][key]
+                src = series["batchId"]
                 self.link(src, ref)
                 if not series["hasPixels"]:
                     self.metrics[src]["indexOnly"] += 1
                     continue
                 self.add(src, ref, "image", "dicom", [key])
-                self.metrics[src]["pixelReview"] += int(not series["pixelDeidVerified"])
+                self.metrics[src]["pixelReview"] += int(not series["pixelDeidVerified"] and not series.get("pixelCopyId"))
         # Count a multipage file once in the material inventory.
         self.slide_sources = {}
         books = defaultdict(list)

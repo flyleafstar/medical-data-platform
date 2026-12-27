@@ -7,6 +7,7 @@ export type RecordSummary = Pick<MultimodalEpisode,
   "primaryProcIcd9" | "primaryProcName" | "localDiagCode" | "localDiagName" | "matchedHighlights" |
   "batchId" | "lisMetricCount" | "emrDocumentCount" | "pathologySlideCount"> & {
     seriesCount: number;
+    independent?: boolean;
     identityPending?: boolean;
     diagnosisEdition?: string;
     procedureEdition?: string;
@@ -16,11 +17,15 @@ export type RecordSummary = Pick<MultimodalEpisode,
   };
 
 export type RecordPage = {
+  gallery?: import("../spaces/ImageBrowser").Gallery;
   page: number;
   size: number;
   total: number;
   patients: number;
   episodes: number;
+  series: number;
+  frames: number;
+  independent?: number;
   missing: number;
   term?: { rawName:string; localCode:string; unit:string; count:number; batchId:string };
   eligible: string[];

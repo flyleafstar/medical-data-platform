@@ -36,6 +36,7 @@ export function History({project:p,taskId}:{project:Project;taskId?:string}){
   const [page,move]=useState(taskId?1:0);
   const [data,setData]=useState<Paged<Evidence>>();
   const [error,setError]=useState("");
+  const [attempt,retry]=useState(0);
   const preview=p.history.slice(0,8);
   useEffect(()=>{
     let current=true;
@@ -46,13 +47,14 @@ export function History({project:p,taskId}:{project:Project;taskId?:string}){
     }).then(result=>{if(current)setData(result);})
       .catch(e=>{if(current)setError(errorMessage(e));});
     return ()=>{current=false;};
-  },[p.id,p.revision,taskId,page]);
+  },[p.id,p.revision,taskId,page,attempt]);
   const event=(entry:Evidence,i:number)=><li key={i}>
     <strong>{entry.detail}</strong>
     {entry.comment&&<p>{entry.comment}</p>}
     <small>{entry.by} · {entry.date}</small>
   </li>;
-  if(page&&error)return <p className="pc-warn" role="alert">{error}</p>;
+  if(page&&error)return <p className="pc-warn" role="alert">{error} <button type="button"
+    className="btn btn-sm" onClick={()=>retry(n=>n+1)}>重试读取记录</button></p>;
   if(page&&!data)return <p className="pc-help" role="status">正在读取记录…</p>;
   const rows=page&&data?data.rows:preview;
   return rows.length?<div className="pc-activity">

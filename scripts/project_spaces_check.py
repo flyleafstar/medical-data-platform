@@ -60,6 +60,17 @@ def upload(audit, folder):
     labs = audit.upload(folder/"labs.zip")
     assert stays["mimic"]["admissions"] == 275
     assert labs["mimic"] == dict(admissions=0, labRows=107727, linkedLabs=79307, noAdmissionId=28420, unmatchedVisit=0)
+    groups = audit.query("GET","/intake/issues")["groups"]
+    assert {g["kind"]:g["count"] for g in groups}=={"OUTSIDE":27624,"UNIQUE":796}
+    for group in groups:
+        preview = audit.query("POST","/intake/inspect",group)
+        req = audit.query("POST","/intake/propose",dict(group,proof=preview["proof"],action="EXCLUDE",
+                                                        reason="本次仅核对原表含住院号记录"))
+        data = dict(decisionId=req["id"])
+        check = audit.query("POST","/intake/inspect",data,client=audit.review_a)
+        decision = audit.query("POST","/intake/review",dict(data,proof=check["proof"],decision="APPROVE",
+                                                            comment=PURPOSE),client=audit.review_a)
+        assert decision["status"]=="EXCLUDED" and decision["count"]==group["count"]
     return [stays["batchId"], labs["batchId"]]
 
 def compare_model(audit, actor, assessed):

@@ -15,6 +15,14 @@ const baseProps = (size: number) => ({
   strokeLinejoin: "round" as const,
 });
 
+export const IconImages: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)} aria-hidden="true">
+    <rect x="1.5" y="2" width="13" height="12" rx="2"/>
+    <circle cx="5.5" cy="6" r="1.25"/>
+    <path d="m2 12 3.5-3 2 1.5L11 7l3.5 3.5"/>
+  </svg>
+);
+
 export const IconIngestion: React.FC<IconProps> = ({ size = 15 }) => (
   <svg {...baseProps(size)}>
     <path d="M8 2.5v7.5" />

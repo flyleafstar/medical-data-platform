@@ -124,7 +124,7 @@ test("network errors, rejections and malformed responses cannot create fake succ
 test("multipart ingestion sends the selected files without overriding the browser boundary", async () => {
   let upload;
   globalThis.fetch = async (url, init) => {
-    if (url.endsWith("/bootstrap")) return ok(workspace("A"));
+    if (url.endsWith("/bootstrap?compact=1")) return ok(workspace("A"));
     upload = init;
     return ok({ batchId: "test" });
   };
@@ -170,7 +170,9 @@ test("project directory validates tenant and clears previously loaded clinical r
   const overview = await client.projectOverview();
   assert.deepEqual(overview.projects, []);
   assert.equal(client.getEpisodesSnapshot().length, 0);
-  assert.deepEqual(urls, ["/api/research/v1/bootstrap","/api/research/v1/projects"]);
+  await client.projectOverview(true);
+  assert.deepEqual(urls, ["/api/research/v1/bootstrap?compact=1","/api/research/v1/projects",
+    "/api/research/v1/projects?view=versions"]);
   globalThis.fetch = async () => ok(workspace("B"));
   await assert.rejects(client.projectOverview(), /当前科研库/);
   assert.equal(client.getTenantsSnapshot()[0].tenantId, "A");
@@ -191,4 +193,49 @@ test("project actions send the selected account only when one was requested", as
   assert.equal(calls[0].headers.get("X-Project-Target"), "staff");
   assert.equal(calls[1].headers.get("X-Project-Target"), null);
   assert.deepEqual(JSON.parse(calls[0].body), body);
+});
+
+test("compact quality entry includes release details without loading a second catalogue", async () => {
+  const urls = [];
+  client.reset("A", true);
+  globalThis.fetch = async url => {
+    urls.push(url);
+    return ok({ ...workspace("A"), releaseDetails: { version: 3 } });
+  };
+  assert.deepEqual(await client.bootstrapFromBackend(false), { version: 3 });
+  assert.deepEqual(urls, ["/api/research/v1/qc/catalog?compact=1"]);
+});
+
+test("leaving a tab cancels its request without cancelling the next tab", async () => {
+  const controller = new AbortController();
+  let finish;
+  globalThis.fetch = () => new Promise(resolve => { finish = resolve; });
+  const old = client.data("dashboard", { view: "visits" }, controller.signal);
+  controller.abort();
+  finish(ok({ view: "visits" }));
+  await assert.rejects(old, { name: "AbortError" });
+  globalThis.fetch = async () => ok({ view: "labs" });
+  assert.equal((await client.data("dashboard", { view: "labs" })).view, "labs");
+});
+
+test("a stale image cannot replace the selected series", async () => {
+  const controller = new AbortController();
+  let finish;
+  const image = () => new Response(new Uint8Array([1]), { headers: { "Content-Type": "image/png" } });
+  globalThis.fetch = () => new Promise(resolve => { finish = resolve; });
+  const stale = client.oncologyFrame("one", 1, controller.signal);
+  controller.abort();
+  finish(image());
+  await assert.rejects(stale, { name: "AbortError" });
+  globalThis.fetch = async () => image();
+  assert.equal((await client.oncologyFrame("two", 1)).type, "image/png");
+  globalThis.fetch = async () => ok({});
+  await assert.rejects(client.oncologyFrame("two", 2), /预览格式异常/);
+});
+
+
+test("DICOM frames are scoped to the active workspace, including after a switch", () => {
+  assert.equal(client.studyDicomUrl("SR_test", 6), "/api/research/v1/oncology/frames/SR_test/6.dcm?tenantId=A");
+  client.reset("B");
+  assert.equal(client.studyDicomUrl("SR_test", 6), "/api/research/v1/oncology/frames/SR_test/6.dcm?tenantId=B");
 });

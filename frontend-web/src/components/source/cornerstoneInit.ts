@@ -62,38 +62,27 @@ export function syncRadiologyToolGroup(
     tg.addTool(PanTool.toolName);
     tg.addTool(ZoomTool.toolName);
     tg.addTool(StackScrollTool.toolName);
-  }
-
-  for (const vpId of viewportIds) {
-    tg.addViewport(vpId, renderingEngineId);
+    for (const vpId of viewportIds) tg.addViewport(vpId, renderingEngineId);
   }
 
   // 先重置各工具绑定，再按放射科标准快捷键绑定（滚轮=翻层，右键=调窗，中键=平移）
-  tg.setToolPassive(WindowLevelTool.toolName);
-  tg.setToolPassive(PanTool.toolName);
-  tg.setToolPassive(ZoomTool.toolName);
+  tg.setToolPassive(WindowLevelTool.toolName, {removeAllBindings:true});
+  tg.setToolPassive(PanTool.toolName, {removeAllBindings:true});
+  tg.setToolPassive(ZoomTool.toolName, {removeAllBindings:true});
 
   tg.setToolActive(StackScrollTool.toolName, {
     bindings: [{ mouseButton: csToolsEnums.MouseBindings.Wheel }],
   });
 
-  const wlBindings = [{ mouseButton: csToolsEnums.MouseBindings.Secondary }];
-  const panBindings = [{ mouseButton: csToolsEnums.MouseBindings.Auxiliary }];
-  const zoomBindings: Array<{ mouseButton: csToolsEnums.MouseBindings }> = [];
-
-  if (leftMode === "WL") {
-    wlBindings.push({ mouseButton: csToolsEnums.MouseBindings.Primary });
-  } else if (leftMode === "PAN") {
-    panBindings.push({ mouseButton: csToolsEnums.MouseBindings.Primary });
-  } else if (leftMode === "ZOOM") {
-    zoomBindings.push({ mouseButton: csToolsEnums.MouseBindings.Primary });
-  }
-
-  tg.setToolActive(WindowLevelTool.toolName, { bindings: wlBindings });
-  tg.setToolActive(PanTool.toolName, { bindings: panBindings });
-  if (zoomBindings.length > 0) {
-    tg.setToolActive(ZoomTool.toolName, { bindings: zoomBindings });
-  }
+  const left = (mode:LeftMouseNavMode) => leftMode===mode
+    ? [{ mouseButton:csToolsEnums.MouseBindings.Primary }, { numTouchPoints:1 }] : [];
+  tg.setToolActive(WindowLevelTool.toolName, {
+    bindings: [{mouseButton:csToolsEnums.MouseBindings.Secondary}, ...left("WL")],
+  });
+  tg.setToolActive(PanTool.toolName, {
+    bindings: [{mouseButton:csToolsEnums.MouseBindings.Auxiliary}, ...left("PAN")],
+  });
+  tg.setToolActive(ZoomTool.toolName, {bindings:[{numTouchPoints:2}, ...left("ZOOM")]});
 }
 
 export { wadouri };

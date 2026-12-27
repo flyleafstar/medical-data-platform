@@ -28,6 +28,13 @@ def identity(headers) -> Actor:
     return Actor(uid, role, name)
 
 
+# These routes read clinical data and only record access. Mutations use a separate
+# transaction and never reuse a projection, including release and export checks.
+BROWSE = {"POST /dashboard", "POST /records", "POST /records/episode", "POST /records/journey",
+          "GET /bootstrap", "GET /qc/catalog", "GET /qc/scan", "GET /qc/preview", "POST /qc/effects",
+          "GET /catalog", "GET /projects", "GET /projects/home", "GET /release", "GET /datasets", "POST /projects/content"}
+
+
 class ResearchRoutes:
     """接入上游 HTTP 业务路由。数据库成功提交之后再写客户端响应。"""
 
@@ -115,7 +122,7 @@ class ResearchRoutes:
     def _viewer_data(self):
         if not self.control.published:
             return [], []
-        state = compute_tenant_multimodal_state(self.conn, self.tid)
+        state = self.control.clinical_state()
         episodes = [published_episode(ep) for ep in state["episodes"] if ep["crossModalQcStatus"] == "PASS"]
         valid_ids = {ep["episodeId"] for ep in episodes}
         datasets = [self._viewer_dataset(ds) for ds in list_research_datasets(self.service.db, self.tid)
@@ -137,7 +144,7 @@ class ResearchRoutes:
             )}
             episodes, datasets = self._viewer_data()
             result.update(tenantId=self.tid, workspaces=self._workspaces(), episodes=episodes, datasets=datasets)
-            self._send_envelope(result)
+            self._bootstrap(result)
             return
         if not self.control.published:
             raise RequestError(403, "该科研库尚未发布，或已撤回")
@@ -158,6 +165,16 @@ class ResearchRoutes:
             return
         raise RequestError(403, "查询账号只能查看已发布且通过质控的记录")
 
+    def _bootstrap(self, result, state=None):
+        if parse_qs(urlparse(self.path).query).get("compact") == ["1"]:
+            result["releaseDetails"] = self.control.summary(computed_state=state)
+            if "episodes" in result:
+                result["episodes"] = [
+                    {k: v for k, v in ep.items() if k != "lisDetails"} | {"labsDeferred": True}
+                    if ep.get("lisMetricCount") else ep for ep in result["episodes"]
+                ]
+        self._send_envelope(result)
+
     def _route(self):
         service, tid = self.service, self.tid
         route = self.command + " " + self.endpoint
@@ -166,7 +183,11 @@ class ResearchRoutes:
             return
         if route == "GET /projects/home":
             from app.extraction import SCHEMA
-            self._send_envelope({"workspaces": self._workspaces(), "schema": SCHEMA})
+            workspaces = self._workspaces()
+            if self.actor.role != "VIEWER":
+                from app.imaging import directory
+                directory(self.conn, workspaces)
+            self._send_envelope({"workspaces": workspaces, "schema": SCHEMA})
             return
         if route in ("POST /projects", "POST /projects/create"):
             self._send_envelope(project_access.open_project(service, self.actor, self._read_json()))
@@ -174,10 +195,14 @@ class ResearchRoutes:
         ctl = self.control = Controls(service.db, self.conn, tid, self.actor)
         if ctl.space:
             self.actor = ctl.actor
-            body = self._read_json() if self.command != "GET" and self.endpoint != "/ingestion/upload" else {}
+            body = self._read_json() if self.command != "GET" and self.endpoint not in ("/ingestion/upload","/ingestion/prepare") else {}
             project_access.guard(ctl, route, body)
         if not check_sources(service.db, tid, self.sources):
             raise RequestError(409, "关联的单院批次已撤回或版本变化，已停止访问该科研库。请切换其他科研库")
+        if route == "POST /dashboard":
+            from app.dashboard import handle
+            self._send_envelope(handle(ctl, self._read_json(), self.principal))
+            return
         if self.endpoint.split("/")[1] in ("annotations", "preannotation") or self.endpoint in (
             "/oncology/annotations", "/batches/queue", "/batches/confirm", "/projects/dispatch"
         ):
@@ -189,7 +214,9 @@ class ResearchRoutes:
                 self._send_envelope(project_access.update(ctl, self.endpoint.split("/")[-1], body, self.headers))
                 return
             if route == "GET /projects":
-                self._send_envelope({**project_access.board(ctl), "tenantId": tid, "workspaces": self._workspaces()})
+                versions = parse_qs(urlparse(self.path).query).get("view") == ["versions"]
+                data = project_access.board(ctl, versions_only=versions)
+                self._send_envelope({**data, "tenantId": tid, "workspaces": self._workspaces()})
                 return
             if route in ("POST /projects/cohort", "POST /projects/preview-cohort",
                  "POST /projects/participants", "POST /projects/preview-extract", "POST /projects/freeze"):
@@ -262,7 +289,14 @@ class ResearchRoutes:
                 self._send_envelope([self._viewer_dataset(d) for d in result] if self.actor.role=="VIEWER" else result)
                 return
             raise RequestError(403, "请通过全病程专题库处理数据，禁止混入其他来源")
-        if route in ("GET /catalog", "POST /records", "POST /records/episode"):
+        if route == "POST /records/check":
+            from app.note_checks import check
+            result = check(ctl, self._read_json(), getattr(self, "advice", None))
+            if "messages" in result:
+                return result
+            self._send_envelope(result)
+            return
+        if route in ("GET /catalog", "POST /records", "POST /records/episode", "POST /records/journey"):
             from app.records import handle
             result = handle(ctl, route, self._read_json())
             if route == "GET /catalog":
@@ -278,6 +312,35 @@ class ResearchRoutes:
             return
         if self.endpoint.split("/")[1] == "feeds":
             from app.incremental import handle
+            self._send_envelope(handle(ctl, route, self._read_json()))
+            return
+        if ctl.space and route=="POST /pixels/frame":
+            from app import pixel_service
+            task = pixel_service.prepare(ctl,body)
+            if not hasattr(self,"pixel_work"):
+                return task
+            self._send_envelope(pixel_service.finish(ctl, task, self.pixel_work))
+            return
+        if ctl.space and route in ("GET /pixels","POST /pixels/start","POST /pixels/submit",
+                                    "POST /pixels/review","POST /pixels/revoke"):
+            from app import pixel_service
+            self._send_envelope(pixel_service.handle(ctl,route,body))
+            return
+        if ctl.space and route == "POST /ingestion/prepare":
+            from app.intake import prepare
+            from app.server import parse_multipart_form_data
+            if not ctl.actor.editor:
+                raise RequestError(403, "只有项目负责人或治理人员可以接入")
+            if "multipart/form-data" in self.headers.get("Content-Type","").lower():
+                fields,files = parse_multipart_form_data(self.headers["Content-Type"], self.body)
+                meta = json.loads(fields.get("metadata","{}"))
+            else:
+                meta = self._read_json()
+                files = meta.pop("files", [])
+            self._send_envelope(prepare(ctl, files, meta))
+            return
+        if ctl.space and route in ("GET /intake/issues","POST /intake/inspect","POST /intake/propose","POST /intake/review"):
+            from app.intake_review import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
             return
         if self.endpoint.split("/")[1] == "identity":
@@ -319,17 +382,20 @@ class ResearchRoutes:
             self._send_envelope(handle(ctl, route, self._read_json()))
             return
         if route in ("GET /bootstrap", "GET /qc/catalog"):
-            result = service.get_bootstrap_state(tid, quality_only=route == "GET /qc/catalog")
+            from app.lab_pages import overview
+            pages = overview(ctl) if parse_qs(urlparse(self.path).query).get("compact") == ["1"] else None
+            state = pages.state if pages else ctl.clinical_state()
+            result = service.get_bootstrap_state(tid, quality_only=route == "GET /qc/catalog", computed_state=state)
             result["workspaces"] = self._workspaces()
             if route == "GET /bootstrap" and not self.actor.reviewer:
                 result.update(auditLogs=[], vaultApprovals=[])
-            self._send_envelope(result)
+            self._bootstrap(result, state)
             return
         if self.endpoint.startswith(("/audit/", "/vault/")) and not self.actor.reviewer:
             raise RequestError(403, "需要审核权限")
         if route == "GET /qc/preview":
             from app.quality_checks import preview, supported
-            state = compute_tenant_multimodal_state(self.conn, tid)
+            state = ctl.clinical_state()
             scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=?", (tid,))
                       if ctl.space and "@" in code and supported(code)]
             self._send_envelope({"version":ctl.release["version"],
@@ -393,12 +459,18 @@ class ResearchRoutes:
         self.body = self.rfile.read(size)
         if len(self.body) != size:
             raise RequestError(400, "请求体传输不完整")
-        with self.service.db.request_transaction(self.actor) as self.conn:
+        browse = self.command + " " + self.endpoint in BROWSE or (
+            self.command == "GET" and self.endpoint.startswith(("/oncology/frames/", "/pacs/series/")))
+        with self.service.db.request_transaction(self.actor, browse=browse) as self.conn:
             task = self._route()
         if task is not None:
             # Model I/O must never hold the SQLite write lock. Recheck access and inputs afterwards.
-            from app import mapping_model
-            self.advice = (task, mapping_model.predict(task))
+            if self.endpoint=="/pixels/frame":
+                from app.pixel_copy import generate
+                self.pixel_work = (task,generate(self.service.db,task,self._read_json()))
+            else:
+                from app import mapping_model
+                self.advice = (task, mapping_model.predict(task))
             self.actor = self.principal
             with self.service.db.request_transaction(self.actor) as self.conn:
                 self._route()

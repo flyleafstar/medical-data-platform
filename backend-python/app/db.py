@@ -164,6 +164,27 @@ CREATE TABLE IF NOT EXISTS raw_visits (
 );
 CREATE INDEX IF NOT EXISTS idx_raw_visits_tenant_syxh ON raw_visits(tenant_id, syxh);
 
+CREATE TABLE IF NOT EXISTS visit_times (
+    tenant_id TEXT NOT NULL, syxh TEXT NOT NULL, admitted TEXT NOT NULL, discharged TEXT NOT NULL,
+    PRIMARY KEY(tenant_id, syxh)
+);
+CREATE TABLE IF NOT EXISTS intake_receipts (
+    tenant_id TEXT NOT NULL, digest TEXT NOT NULL, batch_id TEXT NOT NULL, summary TEXT NOT NULL,
+    PRIMARY KEY(tenant_id, digest)
+);
+CREATE TABLE IF NOT EXISTS intake_holds (
+    tenant_id TEXT NOT NULL, batch_id TEXT NOT NULL, record_id TEXT NOT NULL, origin TEXT NOT NULL,
+    source_row INTEGER NOT NULL, patient TEXT NOT NULL, observed TEXT NOT NULL, payload TEXT NOT NULL,
+    decision INTEGER, PRIMARY KEY(tenant_id, record_id)
+);
+CREATE INDEX IF NOT EXISTS idx_intake_batch ON intake_holds(tenant_id,batch_id,decision);
+CREATE TABLE IF NOT EXISTS intake_decisions (
+    id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, batch_id TEXT NOT NULL, kind TEXT NOT NULL,
+    action TEXT NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL, proof TEXT NOT NULL,
+    author TEXT NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING',
+    reviewer TEXT, reviewed TEXT, comment TEXT
+);
+
 CREATE TABLE IF NOT EXISTS raw_labs (
     lab_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -186,6 +207,8 @@ CREATE TABLE IF NOT EXISTS raw_labs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_raw_labs_tenant ON raw_labs(tenant_id, pat_id_card);
+CREATE INDEX IF NOT EXISTS idx_lab_visit ON raw_labs(tenant_id,syxh,exam_date,pat_id_card);
+CREATE INDEX IF NOT EXISTS idx_lab_term ON raw_labs(tenant_id,local_code,local_name,unit,batch_id,loinc_code);
 
 CREATE TABLE IF NOT EXISTS raw_emr_docs (
     doc_id TEXT PRIMARY KEY,
@@ -250,6 +273,22 @@ CREATE TABLE IF NOT EXISTS raw_pacs_series (
 );
 CREATE INDEX IF NOT EXISTS idx_raw_pacs_tenant ON raw_pacs_series(tenant_id, pat_id_card);
 
+CREATE TABLE IF NOT EXISTS pixel_jobs (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, pacs_id TEXT NOT NULL, author TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN', created TEXT NOT NULL, submitted TEXT, reviewer TEXT,
+    reviewed TEXT, comment TEXT, copy_id TEXT UNIQUE, revoked TEXT, revoke_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_active_pixel ON pixel_jobs(tenant_id,pacs_id)
+    WHERE status IN ('OPEN','PENDING','APPROVED');
+CREATE TABLE IF NOT EXISTS pixel_frames (
+    job_id TEXT NOT NULL REFERENCES pixel_jobs(id), frame INTEGER NOT NULL,
+    masks TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(job_id,frame)
+);
+CREATE TABLE IF NOT EXISTS pixel_views (
+    job_id TEXT NOT NULL REFERENCES pixel_jobs(id), frame INTEGER NOT NULL,
+    actor TEXT NOT NULL, stamp TEXT NOT NULL, viewed TEXT NOT NULL, PRIMARY KEY(job_id,frame,actor)
+);
+
 CREATE TABLE IF NOT EXISTS fusion_policies (
     policy_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -309,6 +348,14 @@ CREATE TABLE IF NOT EXISTS quality_changes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_quality_review ON quality_changes(tenant_id,rule_code) WHERE status='PENDING';
 CREATE INDEX IF NOT EXISTS quality_history ON quality_changes(tenant_id,id);
+
+-- Evidence points to sentences in the de-identified source. Never store a second copy of the note.
+CREATE TABLE IF NOT EXISTS note_checks (
+    tenant_id TEXT NOT NULL, doc_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    source TEXT NOT NULL, status TEXT NOT NULL, engine TEXT NOT NULL, evidence TEXT NOT NULL,
+    author TEXT NOT NULL, created TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, doc_id, revision)
+);
 
 CREATE TABLE IF NOT EXISTS qc_issue_resolutions (
     issue_id TEXT NOT NULL,
@@ -648,6 +695,9 @@ class ResearchDatabase:
         self.uploads_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._request = threading.local()
+        self._reader = None
+        self._generation = None
+        self._views = {}
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -703,11 +753,36 @@ class ResearchDatabase:
         conn.execute("UPDATE workspaces SET is_sample=1 WHERE tenant_id IN "
                      "(SELECT tenant_id FROM import_batches WHERE storage_path='builtin://seed')")
 
+    def projection(self, conn, scope):
+        """Keep at most two separately authorized workspaces for the active reader."""
+        if conn is not self._reader:
+            return {}
+        # On this connection external commits invalidate both views. Its own audit rows do not.
+        generation = scope[1], conn.execute("PRAGMA data_version").fetchone()[0]
+        if generation != self._generation:
+            self._views.clear()
+            self._generation = generation
+        view = self._views.pop(scope, {})
+        self._views[scope] = view
+        if len(self._views) > 2:
+            del self._views[next(iter(self._views))]
+        return view
+
+    def close_reader(self):
+        with self._lock:
+            if self._reader is not None:
+                self._reader.close()
+                self._reader = None
+                self._views.clear()
+                self._generation = None
+
     @contextmanager
-    def request_transaction(self, actor):
+    def request_transaction(self, actor, *, browse=False):
         """所有下层 session 共用请求事务，提交状态、版本、审计与下载计数后才可发送响应。"""
         with self._lock:
-            conn = self._connect()
+            if browse and self._reader is None:
+                self._reader = self._connect()
+            conn = self._reader if browse else self._connect()
             self._request.connection = conn
             self._request.actor = actor
             self._request.staged = []
@@ -717,12 +792,15 @@ class ResearchDatabase:
                 conn.commit()
             except Exception:
                 conn.rollback()
+                if browse:
+                    self.close_reader()
                 for path in self._request.staged:
                     shutil.rmtree(path, ignore_errors=True)
                 raise
             finally:
                 self._request.__dict__.clear()
-                conn.close()
+                if not browse:
+                    conn.close()
 
     def track_upload(self, path: Path) -> None:
         if hasattr(self._request, "staged"):

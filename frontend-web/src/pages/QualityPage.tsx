@@ -4,7 +4,7 @@ import { OcrReview } from "../components/source/OcrReview";
 import { governanceClient } from "../api/governanceClient";
 import { StatusDot } from "../components/StatusDot";
 import { usePlatform } from "../context/PlatformContext";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { path } from "../spaces/model";
 import { useLedger } from "../components/Ledger";
 import type { QcIssueRecord, QcRule, MultimodalEpisode, EmrStructuredNote } from "../types/cdm";
@@ -15,6 +15,8 @@ type Preview = { version:number; checks:Check[] };
 
 export const QualityPage: React.FC = () => {
   const scope = useGovernanceScope();
+  const {state} = useLocation();
+  const navigate = useNavigate();
   const [scan, reviewScan] = useState<{episodeId:string; note:EmrStructuredNote}>();
   const { notify, openEpisodeDrawer, bumpRefresh, refreshTrigger, release, reportError, activeTenant, canEdit } = usePlatform();
   const [activeTab, setActiveTab] = useState<QualityTab>(()=>
@@ -97,6 +99,12 @@ export const QualityPage: React.FC = () => {
       : rules.filter((r) => r.targetDomain === domainFilter);
 
   const issues = scope.id ? allIssues.filter(i=>i.episodeId&&scope.refs.has(i.episodeId)) : allIssues;
+  const fromNote = state?.scan && state.tenantId===activeTenant.tenantId && canEdit;
+  const linked = fromNote && issues.find(i=>i.status==="OPEN" && i.suggestedOperator==="REVIEW_OCR"
+    && i.episodeId===state.episodeId && i.recordKey===state.scan);
+  useEffect(()=>{
+    if(linked) void inspect(linked,true).catch(reportError);
+  },[linked]);
   const filteredIssues = issues.filter(i=>(!ruleFilter || i.ruleCode===ruleFilter) &&
     (issueStatusFilter==="ALL" || i.status===issueStatusFilter));
   const ledger = useLedger(filteredIssues,"检索质控工单","事件编号、异常描述或主索引",
@@ -112,6 +120,7 @@ export const QualityPage: React.FC = () => {
   return (
     <div>
       {scope.banner}
+      {fromNote&&<button className="btn btn-sm" onClick={()=>navigate(-1)}>← 返回文书核验</button>}
       {scan&&<OcrReview {...scan} key={activeTenant.tenantId+scan.note.noteChunkId} close={()=>reviewScan(undefined)}/>}
       <div className="page-header">
         <div>

@@ -1,35 +1,59 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { governanceClient } from "../../api/governanceClient";
 import { errorMessage } from "../../pilot/api";
 import type { ImagingSeries } from "../../types/oncology";
 import { phaseName, type PatientProps } from "./ClinicalEvents";
 
-function Slice({series, pane, ...props}: PatientProps & {series: ImagingSeries; pane: string}) {
-  const {busy} = props;
-  const [frame, setFrame] = useState(Math.floor(series.frames/2)+1);
+const DicomReader = lazy(()=>import("../source/DicomReader"));
+type SliceProps = {series:ImagingSeries;pane:string;busy?:boolean};
+
+export function Slice(props:SliceProps) {
+  const {series} = props;
+  const [reader, setReader] = useState(false);
+  const last = useRef({key:"", frame:1});
+  const start = last.current.key === series.seriesKey ? last.current.frame : Math.floor(series.frames/2)+1;
+  const remember = (frame:number) => {last.current = {key:series.seriesKey, frame};};
+  return <>
+    {series.available > 0 && <div className="src-mode">
+      <span>{reader?"Cornerstone3D · 单帧衍生影像":"快速预览"}</span>
+      <button type="button" className="btn btn-sm" disabled={props.busy} aria-pressed={reader}
+        onClick={()=>setReader(!reader)}>{reader?"返回快速预览":"专业阅片"}</button>
+    </div>}
+    {reader && series.available > 0 ? <Suspense fallback={<p role="status">正在加载专业阅片组件…</p>}>
+      <DicomReader study={series} key={series.seriesKey} start={start} onFrame={remember}/>
+    </Suspense> : <Preview {...props} key={series.seriesKey} start={start} onFrame={remember}/>}
+  </>;
+}
+
+function Preview({series,pane,busy,start,onFrame}:SliceProps & {start:number;onFrame:(n:number)=>void}) {
+  const [frame, setFrame] = useState(start);
+  const delay = useRef(0);
   const [image, setImage] = useState<{url: string; frame:number}>();
   const [error, setError] = useState("");
   const loaded = image?.frame === frame;
   const [height,width] = series.frameSizes?.[String(frame)] ?? [series.rows,series.cols];
   const rgb = series.rgbFrames?.includes(frame);
   useEffect(() => {
-    let active = true;
+    const request = new AbortController();
     let url = "";
     setError("");
     setImage(undefined);
     if (!series.available) return;
     const timer = window.setTimeout(() => {
-      void governanceClient.oncologyFrame(series.seriesKey, frame).then(blob => {
-        if (active) {
+      void governanceClient.oncologyFrame(series.seriesKey, frame, request.signal).then(blob => {
+        if (!request.signal.aborted) {
           url = URL.createObjectURL(blob);
           setImage({url, frame});
         }
-      }).catch(e => { if (active) setError(errorMessage(e)); });
-    }, 55);
-    return () => { active = false; window.clearTimeout(timer); if (url) URL.revokeObjectURL(url); };
+      }).catch(e => { if (!request.signal.aborted) setError(errorMessage(e)); });
+    }, delay.current);
+    return () => { request.abort(); window.clearTimeout(timer); if (url) URL.revokeObjectURL(url); };
   }, [frame, series.available, series.seriesKey]);
-  function change(value: number) {
-    setFrame(Math.max(1, Math.min(value, series.frames)));
+  function change(value: number, wait = 0) {
+    delay.current = wait;
+    const next = Math.max(1, Math.min(value, series.frames));
+    setFrame(next);
+    onFrame(next);
   }
   return <>
     <div className="onc-viewport">
@@ -42,7 +66,7 @@ function Slice({series, pane, ...props}: PatientProps & {series: ImagingSeries; 
     {series.available > 0 && <div className="onc-range">
       <button type="button" className="btn btn-sm" disabled={frame===1 || busy} onClick={()=>change(frame-1)} aria-label={pane+"上一帧"}>‹</button>
       <input type="range" aria-label={pane+"帧号"} min={1} max={series.frames} value={frame} disabled={busy}
-        onChange={e => change(Number(e.target.value))}/>
+        onChange={e => change(Number(e.target.value), 55)}/>
       <span>{frame} / {series.frames}</span>
       <button type="button" className="btn btn-sm" disabled={frame===series.frames || busy} onClick={()=>change(frame+1)} aria-label={pane+"下一帧"}>›</button>
     </div>}
@@ -74,13 +98,13 @@ function Viewport({pane, initial, ...props}: PatientProps & {pane:string;initial
             {j+1} · {i.modality} {i.sequence} · {i.frames} 帧</option>)}
       </select>
     </div>
-    <Slice {...props} series={s} pane={pane} key={s.seriesKey}/>
+    <Slice busy={props.busy} series={s} pane={pane}/>
   </div>;
 }
 
-export function Imaging(props: PatientProps & {allowPixels: boolean}) {
+export function Imaging(props: PatientProps & {allowPixels: boolean; seriesKey?:string}) {
   const {patient:p, allowPixels} = props;
-  const first = p.series.find(i => i.modality==="MR" && i.available) ?? p.series[0];
+  const first = p.series.find(i=>i.seriesKey===props.seriesKey) ?? p.series.find(i => i.modality==="MR" && i.available) ?? p.series[0];
   const later = [...p.series].filter(i => i.phase!==first?.phase && i.modality==="MR" && i.available && i.phase!=="NA")
     .sort((a,b) => b.phase.localeCompare(a.phase) || b.frames-a.frames)[0];
   const [compare, setCompare] = useState(Boolean(later));

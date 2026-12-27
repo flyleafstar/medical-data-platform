@@ -41,12 +41,12 @@ def activity(row):
 
 
 class ProjectIndex:
-    def __init__(self, ctl):
+    def __init__(self, ctl, *, state=None):
         self.ctl = ctl
-        self.x = Index(ctl)
+        self.x = Index(ctl, state=state)
         self.catalog = Catalog(ctl, self.x)
         self.items = self.catalog.items
-        self.review_hashes = {}
+        self.review_hashes = ctl.view.setdefault("review_hashes", {})
         self.projects = {r["project_id"]: dict(r) for r in self.x.rows(
             "SELECT * FROM research_projects WHERE tenant_id=? ORDER BY updated_at DESC,rowid DESC")}
         self.tasks = defaultdict(list)
@@ -77,7 +77,7 @@ class ProjectIndex:
         if self.ctl.oncology:
             return self.ctl.oncology["evidence_hash"]
         from app.dataset_service import published_episode
-        # Compute once per member within this request, even for overlapping projects.
+        # Share only per-episode hashes on an unchanged read view. Writes always recompute.
         for key in members:
             if key not in self.review_hashes:
                 episode = self.x.cases[key]
@@ -155,6 +155,11 @@ class Plan:
                 self.errors.append("本批次还有标准映射待复核，请先核对")
             if x.rows("SELECT 1 FROM quality_changes WHERE tenant_id=? AND status='PENDING'").fetchone():
                 self.errors.append("本项目还有质控规则待复核，请先核对")
+            waiting = x.rows("""SELECT DISTINCT h.batch_id FROM intake_holds h LEFT JOIN intake_decisions d
+                ON h.tenant_id=d.tenant_id AND h.decision=d.id
+                WHERE h.tenant_id=? AND (h.decision IS NULL OR d.status='PENDING')""")
+            if any(row[0] in self.gov["sources"] for row in waiting):
+                self.errors.append("所选批次还有接入异常待复核，请先确认关联或排除")
         self.target = set(self.valid)
         self.scope = fingerprint([gid, c.checksums.get(gid), ref, sorted(self.target), project["mode"],
                                   index.reviewed_data(self.target)])

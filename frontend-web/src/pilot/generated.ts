@@ -421,6 +421,7 @@ export interface components {
         };
         SetupStatus: {
             setupRequired: boolean;
+            researchEnabled: boolean;
             mode: string;
         };
         Batch: {

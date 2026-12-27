@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { usePlatform } from "../../context/PlatformContext";
 import OpenSeadragon from "openseadragon";
 import { governanceClient as api } from "../../api/governanceClient";
 import type { MultimodalEpisode, SourceImage } from "../../types/cdm";
@@ -6,7 +7,7 @@ import "./source.css";
 
 const DicomReader=lazy(()=>import("./DicomReader"));
 
-function SlideReader({image}:{image:SourceImage}){
+export function SlideReader({image}:{image:SourceImage}){
   const mount=useRef<HTMLDivElement>(null);
   const viewer=useRef<OpenSeadragon.Viewer>();
   const [status,set]=useState("正在读取图像…");
@@ -53,11 +54,13 @@ function Paper({id,pages}:{id:string;pages:number}){
   </>;
 }
 
-export default function SourceViewer({episode}:{episode:MultimodalEpisode}){
+export default function SourceViewer({episode,sourceId}:{episode:MultimodalEpisode;sourceId?:string}){
+  const {release}=usePlatform();
+  const scans=episode.pacsSeriesList.filter(s=>s.hasPixels);
   const items=[
-    ...episode.pacsSeriesList.filter(s=>s.hasPixels).map((s,i)=>({
+    ...scans.map((s,i)=>({
       id:s.imageOccurrenceId, title:"影像序列 "+(i+1)+" · "+s.modalityCode+" · "+s.instanceSliceCount+" 帧",
-      view:<DicomReader series={s.imageOccurrenceId}/>,
+      view:<DicomReader series={s.imageOccurrenceId} sample={release.isSample}/>,
     })),
     ...(episode.sourceImages||[]).map((s,i)=>({
       id:s.slideId, title:(s.tiled?"分层切片":"图像")+" "+(i+1)+(s.pageCount>1?" · 第 "+s.pageNumber+" / "+s.pageCount+" 页":""),
@@ -68,13 +71,18 @@ export default function SourceViewer({episode}:{episode:MultimodalEpisode}){
       view:<Paper id={n.noteChunkId} pages={n.pdfPages!}/>,
     })),
   ];
-  const [selected,setSelected]=useState(()=>Math.max(0,items.findIndex(i=>i.id===episode.focus?.id)));
+  const [selected,setSelected]=useState(()=>Math.max(0,items.findIndex(i=>i.id===sourceId)));
   const item=items[selected]||items[0];
   if(!item)return <p>没有可核对的原件。</p>;
   return <div className="src-preview">
     <label>原件核对　<select value={selected} onChange={e=>setSelected(Number(e.target.value))}>
       {items.map((s,i)=><option key={i} value={i}>{s.title}</option>)}
     </select></label>
+    {scans.length>1&&selected<scans.length&&<div className="src-row">
+      <button className="btn btn-sm" disabled={!selected} onClick={()=>setSelected(selected-1)}>上一序列</button>
+      <span>第 {selected+1} / {scans.length} 个原片序列</span>
+      <button className="btn btn-sm" disabled={selected===scans.length-1} onClick={()=>setSelected(selected+1)}>下一序列</button>
+    </div>}
     <p>仅供院内核对。原页或像素可能含身份信息，受控导出不包含原件。</p>
     <Suspense key={selected} fallback={<p role="status">正在加载阅片组件…</p>}>{item.view}</Suspense>
   </div>;

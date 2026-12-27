@@ -14,9 +14,9 @@ from app.project_scope import Plan, ProjectIndex
 # Fields allowed for both predicates and projection. No raw identifiers, paths or source files.
 FIELDS = {
     "visits": "personId episodeId anchorEventDate deptName patientGender patientAgeBand primaryIcd10Code primaryIcd10Name primaryProcIcd9 primaryProcName",
-    "labs": "personId episodeId measureTimeShifted localCode localItemName valueAsNumber valueAsConcept unitStd loincCode loincStdName specimen method rangeLow rangeHigh abnormalFlag",
+    "labs": "personId episodeId measureTimeShifted localCode localItemName valueAsNumber valueAsConcept unitStd loincCode loincStdName specimen method rangeLow rangeHigh abnormalFlag alignmentSource",
     "notes": "personId episodeId anchorEventDate noteDomain deidCleanText",
-    "images": "personId episodeId studyDateShifted modalityCode bodyPartStdName lateralityStd instanceSliceCount pixelDeidVerified",
+    "images": "personId episodeId studyDateShifted modalityCode bodyPartStdName lateralityStd instanceSliceCount alignmentSource pixelDeidVerified pixelCopyId",
     "slides": "personId episodeId anchorEventDate widthPx heightPx pageNumber pageCount",
     "study": "personId sex age_band stage outcome event_count followups has_diagnosis has_drug has_surgery has_radiation has_path",
 }
@@ -109,7 +109,7 @@ def matches(row, date, spec):
                                         for v in row.values() if v is not None)
 
 
-def records(idx, key, domain, scope, sources):
+def records(idx, key, domain, scope, sources, selected=None):
     """Yield only approved values from source batches covered by this review."""
     x = idx.x
     ep = x.cases[key]
@@ -119,6 +119,11 @@ def records(idx, key, domain, scope, sources):
         return
     if domain == "study" or scope["department"] and scope["department"] != ep.get("deptName"):
         return
+    # A frozen version rechecks only its selected rows. Cohort matching still sees the full visit.
+    if domain != "labs":
+        ep = {**ep, "lisDetails": []}
+    elif selected is not None:
+        ep = {**ep, "lisDetails": [r for r in ep["lisDetails"] if r["measurementId"] in selected]}
     public = published_episode(ep)
     if domain == "visits":
         items = [(key, public)] if ep.get("batchId") in sources else []
@@ -135,6 +140,12 @@ def records(idx, key, domain, scope, sources):
             yield rid, date, {f: item.get(f, public.get(f)) for f in scope["fields"][domain]}
 
 
+def population(ctl, members, indexed):
+    # Each unlinked file has its own placeholder identity for storage only.
+    unlinked = len(ctl.unlinked_events.intersection(members))
+    return {"patients":indexed - unlinked, "events":len(members), "unlinked":unlinked}
+
+
 def find_cohort(ctl, plan, body, scope, preview):
     criteria = rule(body.get("criteria"), scope)
     members, patients, count = [], set(), 0
@@ -147,9 +158,10 @@ def find_cohort(ctl, plan, body, scope, preview):
             count += hits
     if not count:
         raise ValueError("没有命中已通过复核且在授权范围内的记录")
-    data = {"criteria":criteria,"patients":len(patients),"events":len(members),"hits":count}
+    counts = population(ctl, members, len(patients))
+    data = {"criteria":criteria, **counts, "hits":count}
     if preview:
-        ctl.audit("COHORT_PREVIEW", plan.id, {"events":len(members), "patients":len(patients)})
+        ctl.audit("COHORT_PREVIEW", plan.id, counts)
         return data
     name = required_text(body, "name", 1, 80)
     if ctl.conn.execute("SELECT 1 FROM project_cohorts WHERE tenant_id=? AND name=?", (ctl.tid,name)).fetchone():
@@ -173,14 +185,17 @@ def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
         ):
             conflict("原入组条件已不满足，请按最新资料重新入组")
         pairs = {}
-        for rid, date, row in records(idx, key, domain, scope, sources):
-            if keep is not None and rid not in keep[key]:
+        selected = keep[key] if keep is not None else None
+        for rid, date, row in records(idx, key, domain, scope, sources, selected):
+            if selected is not None and rid not in selected:
                 continue
             if mode == "hit" and not matches(row, date, criteria):
                 continue
             if mode == "item" and (row["localCode"],row["unitStd"]) != (criteria["code"],criteria["unit"]):
                 continue
             if in_window(date, spec):
+                if "pixelCopyId" in fields and not row.get("pixelCopyId"):
+                    conflict("所选序列存在未复核或已撤销的像素副本，请先逐帧复核或去掉副本字段")
                 pairs[rid] = {f: row[f] for f in fields}
         if pairs:
             entry = {"episodeId":key, "personId":key if idx.ctl.oncology else ep["personId"],
@@ -255,7 +270,8 @@ def run(ctl, route, body):
     proof = fingerprint([plan.proof,filters,selected])
     if route == "POST /projects/preview-extract":
         ctl.audit("EXTRACT_PREVIEW",key,{"records":len(rows),"fields":spec["fields"]})
-        return {"patients":len({e["personId"] for e in selected}), "events":len(selected), "total":len(rows),
+        counts = population(ctl, [e["episodeId"] for e in selected], len({e["personId"] for e in selected}))
+        return {**counts, "total":len(rows),
                 "rows":rows[:10], "fields":spec["fields"], "proof":proof}
     if body.get("preview") != proof or body.get("confirm") is not True:
         conflict("请先预览当前清单并核对取数结果")

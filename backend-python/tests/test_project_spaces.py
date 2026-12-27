@@ -101,6 +101,36 @@ class ProjectCase(unittest.TestCase):
 
 
 class Spaces(ProjectCase):
+    def test_unlinked_files_do_not_count_as_patients(self):
+        self.start(scope={"fields":{"notes":["noteDomain"]}})
+        self.grant()
+        self.call("/ingestion/upload", {"files":[dict(name="note.txt",content="独立文书",encoding="utf-8")]})
+        self.govern()
+        rule = {"domain":"notes"}
+        preview = self.act("preview-cohort",criteria=rule)
+        saved = self.act("cohort",name="独立资料",criteria=rule)
+        spec = {**PICK,"domain":"notes","fields":["noteDomain"]}
+        rows = self.act("preview-extract",cohortId=saved["id"],selection=spec)
+        self.freeze(saved["id"],selection=spec)
+        space = self.board()["space"]
+        for obj in (preview,saved,rows,space["cohorts"][0],space["versions"][0]):
+            self.assertEqual((obj["patients"],obj["events"],obj["unlinked"]),(0,1,1))
+
+    def test_series_replay_is_rejected_only_in_its_own_project(self):
+        header = "patient_id,study_date,study_uid,series_uid,modality\n"
+        row = "P01,2025-01-01,1.2.3,1.2.3.4,CT\n"
+        def upload(text, status=200):
+            return self.call("/ingestion/upload", {"files":[dict(name="pacs.csv",content=text,encoding="utf-8")]},
+                             status=status)
+        for title in ("甲影像", "乙影像"):
+            self.start(title, scope={"fields":{"images":["modalityCode"]}})
+            self.grant()
+            upload(header + row * 2, 400)
+            self.assertEqual(upload(header + row)["ingestedCounts"]["pacsSeries"], 1)
+            version = self.board()["version"]
+            upload(header + row, 400)
+            self.assertEqual(self.board()["version"], version)
+
     def test_correction_between_governance_and_submission_requires_new_checkpoint(self):
         self.start()
         self.grant()

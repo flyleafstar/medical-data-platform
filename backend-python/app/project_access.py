@@ -61,6 +61,8 @@ def directory(conn, actor):
         p.revision,m.duty,s.status,t.task_id,t.state AS task_state,t.assignee_id,t.evidence,
         (SELECT count(*) FROM import_batches i WHERE i.tenant_id=s.tenant_id) incoming,
         (SELECT count(*) FROM standard_changes c WHERE c.tenant_id=s.tenant_id AND c.status='PENDING') mappings,
+        (SELECT count(*) FROM intake_decisions d WHERE d.tenant_id=s.tenant_id AND d.status='PENDING') issues,
+        (SELECT count(*) FROM pixel_jobs j WHERE j.tenant_id=s.tenant_id AND j.status='PENDING') pixels,
         (SELECT count(*) FROM quality_changes q WHERE q.tenant_id=s.tenant_id AND q.status='PENDING') checks,
         (SELECT count(*) FROM dataset_releases r WHERE r.tenant_id=s.tenant_id AND r.status='PUBLISHED') published,
         (SELECT count(*) FROM dataset_releases r WHERE r.tenant_id=s.tenant_id AND r.status='DRAFT') drafts
@@ -86,10 +88,12 @@ def directory(conn, actor):
             "myTaskCount": int(live(r) and (own and r["task_state"] in ("ASSIGNED", "WORKING", "RETURNED")
                                 or r["task_state"] == "OPEN" and r["duty"] in ("OWNER", "GOVERN"))),
             "exportReviews": exports if live(r) else 0,
+            "intakeReviews": r["issues"] if live(r) and review else 0,
+            "pixelReviews": r["pixels"] if live(r) and review else 0,
             "qualityReviews": r["checks"] if live(r) and review else 0,
             "mappingReviews": r["mappings"] if live(r) and review else 0,
             "reviewCount": (int(r["status"] == "PENDING") + (int(r["task_state"] == "SUBMITTED")
-                            + r["drafts"] + int(bool(r["mappings"])) + int(bool(r["checks"])) + exports if live(r) else 0)) if review else 0,
+                            + r["issues"] + r["pixels"] + r["drafts"] + int(bool(r["mappings"])) + int(bool(r["checks"])) + exports if live(r) else 0)) if review else 0,
         }
     return result
 
@@ -164,7 +168,7 @@ def guard(ctl, route, body):
         return
     if not live(s):
         raise RequestError(403, "项目未获批、已暂停或到期，不能使用数据")
-    if route in ("GET /datasets", "POST /projects/content", "POST /exports") or route.startswith("POST /exports/"):
+    if route in ("POST /dashboard", "GET /datasets", "POST /projects/content", "POST /exports") or route.startswith("POST /exports/"):
         return
     if route in ("POST /projects/cohort", "POST /projects/preview-cohort",
                  "POST /projects/participants", "POST /projects/preview-extract", "POST /projects/freeze"):
@@ -196,37 +200,45 @@ def guard(ctl, route, body):
             raise RequestError(403, "只能分派给本项目内的治理人员")
 
 
-def board(ctl):
+def board(ctl, *, versions_only=False):
     from app.version_release import datasets
-    from app.extraction import SCHEMA
+    from app.extraction import SCHEMA, population
     s, conn, tid = ctl.space, ctl.conn, ctl.tid
     duty = s["duty"]
     scope = json.loads(s["scope"])
-    if duty == "READ":
+    if versions_only or duty == "READ":
         data = {"projects":[], "assets":[], "releaseDetails":ctl.summary(), "version":ctl.release["version"]}
     else:
         data = ProjectIndex(ctl).board()
     project = next(iter(data["projects"]), None)
     cohorts = []
     if project and live(s) and duty in ("OWNER","RESEARCH","REVIEW"):
-        for c in conn.execute("""SELECT cohort_id,name,criteria,evidence,created_at,created_by
+        for c in conn.execute("""SELECT cohort_id,name,criteria,evidence,created_at,created_by,members
             FROM project_cohorts WHERE tenant_id=? ORDER BY rowid DESC""",(tid,)):
-            cohorts.append({"id":c[0],"name":c[1],**json.loads(c[2]),"valid":project["ready"] and c[3]==project["proof"],
+            stats = json.loads(c[2])
+            if "unlinked" not in stats and ctl.unlinked_events:
+                stats.update(population(ctl, json.loads(c[6]), stats["patients"]))
+            cohorts.append({"id":c[0],"name":c[1],**stats,"valid":project["ready"] and c[3]==project["proof"],
                             "createdAt":c[4],"by":c[5]})
     if not live(s):
         data["assets"] = []
         data.pop("inventory", None)
         if project:
             data["projects"] = [{k:project[k] for k in ("id","title","goal","token","state","due","revision","history")}]
-    if duty == "RESEARCH":
+    if project and duty == "RESEARCH":
         data = {"projects":[{k:project[k] for k in ("id","title","goal","token","ready","state","due","revision")}],
                 "assets":[],"releaseDetails":ctl.summary(),"version":ctl.release["version"]}
     members = []
-    if duty in ("OWNER","REVIEW"):
+    if not versions_only and duty in ("OWNER","REVIEW"):
         members = [dict(r) for r in conn.execute("""SELECT user_id AS id, display_name AS name,role,duty
             FROM project_members WHERE tenant_id=? ORDER BY rowid""",(tid,))]
+    versions = datasets(ctl) if live(s) else []
+    if versions_only and versions and duty in ("OWNER","RESEARCH","REVIEW"):
+        names = dict(conn.execute("SELECT cohort_id,name FROM project_cohorts WHERE tenant_id=?", (tid,)))
+        for v in versions:
+            v["cohortName"] = names.get(v["cohortId"])
     data["space"] = {"id":s["project_id"], "title":s["title"], "duty":duty, "state":s["state"],
                      "authorization":s["status"], "available":live(s), "revision":s["revision"],
                      "scope":scope if duty != "READ" else None, "members":members, "cohorts":cohorts,
-                     "versions":datasets(ctl) if live(s) else [], "schema":SCHEMA}
+                     "versions":versions, "schema":SCHEMA}
     return data

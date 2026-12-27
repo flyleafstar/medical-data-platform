@@ -42,7 +42,7 @@ interface PlatformContextValue extends ResearchProps {
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
 
-export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & {mode: "directory" | "catalog" | "quality" | "tools"}>> =
+export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & {mode: "directory" | "versions" | "catalog" | "quality" | "tools"}>> =
 ({ children, mode, ...props }) => {
   const { session } = props;
   const canEdit = ["ADMIN", "OPERATOR"].includes(session.user.role);
@@ -73,8 +73,8 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & 
   const bumpRefresh = useCallback(() => setRefreshTrigger(n => n + 1), []);
 
   const reload = useCallback(async () => {
-    if (mode === "directory") {
-      const snapshot = await governanceClient.projectOverview();
+    if (mode === "directory" || mode === "versions") {
+      const snapshot = await governanceClient.projectOverview(mode === "versions");
       if (!snapshot) return;
       setBoard(snapshot);
       setRelease(snapshot.releaseDetails);
@@ -84,8 +84,8 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & 
       setIndex(result.episodes ?? []);
       setRelease(result.releaseDetails);
     } else {
-      await governanceClient.bootstrapFromBackend(false);
-      setRelease(await governanceClient.release());
+      const details = await governanceClient.bootstrapFromBackend(false);
+      setRelease(details ?? await governanceClient.release());
     }
     setTenants(governanceClient.getTenantsSnapshot());
     bumpRefresh();
@@ -155,9 +155,9 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<ResearchProps & 
       {error ? <>
         <p role="alert">{error}</p>
         <button className="btn btn-primary" onClick={() => location.reload()}>重新连接</button>{" "}
-        <a className="btn" href="/research/">返回项目与任务</a>
+        <a className="btn" href="/research/?tab=work">返回项目与任务</a>
       </> : <p role="status">正在读取科研库及发布状态…</p>}
-      <p><a href="/">返回院内工作台</a></p>
+      <p><a href="/?workspace=pilot">返回院内工作台</a></p>
     </main>;
   }
   return (

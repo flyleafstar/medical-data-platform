@@ -37,6 +37,7 @@ class ResearchApiTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.svc = ResearchPlatformService(root / "research.sqlite3", root / "uploads")
+        self.addCleanup(self.svc.db.close_reader)
         self.secret = secrets.token_urlsafe(32)
         http = ReusableThreadingHTTPServer(("127.0.0.1", 0), make_request_handler(self.svc, self.secret))
         self.base = f"http://127.0.0.1:{http.server_port}/api/v1"

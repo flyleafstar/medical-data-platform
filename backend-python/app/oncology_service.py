@@ -244,23 +244,34 @@ def overview(conn, source, body, scope=None):
               """ + facet_scope + " GROUP BY f.field,f.value ORDER BY count(*) DESC,f.value", facet_args):
         if field in facets:
             facets[field].append({"value": value, "n": n})
-    return {"stats": stats, "patients": [dict(x) for x in items], "page": page, "pageSize": size,
+    preview = {}
+    if body.get("layout")=="preview":
+        from app.imaging import gallery, study_groups
+        refs = {v[0] for v in conn.execute("SELECT p.ref"+sql,args)}
+        exams = study_groups(conn,source["tenant_id"],refs)
+        preview["gallery"] = gallery(exams,dict(page=page,size=size,modality=body.get("modality","")))
+    return {**preview, "stats": stats, "patients": [dict(x) for x in items], "page": page, "pageSize": size,
             "subtypes": [dict(x) for x in subtypes], "cohort": args[1], "facets": facets,
             **({"projectTitle": title} if scope else {})}
 
 
-def series_list(conn, tid, ref):
-    results = []
-    for r in conn.execute("""SELECT series_key AS seriesKey,exam,phase,modality,sequence,instances,
-           frames,rows,cols,checksum!='' AS available,layout FROM oncology_series WHERE tenant_id=? AND ref=?
-           ORDER BY phase='NA',phase,exam,modality,frames DESC,series_key""", (tid, ref)):
+def imaging_series(conn, tid, ref=None):
+    scope, args = (" AND ref=?", (tid, ref)) if ref is not None else ("", (tid,))
+    for r in conn.execute("""SELECT ref,series_key AS seriesKey,exam,phase,modality,sequence,instances,
+           frames,rows,cols,checksum!='' AS available,layout FROM oncology_series WHERE tenant_id=?""" + scope +
+           " ORDER BY ref,phase='NA',phase,exam,modality,frames DESC,series_key", args):
         item = dict(r)
+        if ref is not None:
+            del item["ref"]
         layout = json.loads(item.pop("layout"))
         for key in ("frameSizes", "rgbFrames"):
             if key in layout:
                 item[key] = layout[key]
-        results.append(item)
-    return results
+        yield item
+
+
+def series_list(conn, tid, ref):
+    return list(imaging_series(conn, tid, ref))
 
 
 def patient(conn, tid, ref):
@@ -319,7 +330,7 @@ def route(handler, route, source):
     if viewer and not ctl.published:
         raise RequestError(403, "该专题库尚未发布或已经撤回")
     m_patient = re.fullmatch(r"GET /oncology/patients/(ONC_[A-F0-9]{16})", route)
-    m_image = re.fullmatch(r"GET /oncology/frames/(SR_[A-F0-9]{16})/(\d{1,7})", route)
+    m_image = re.fullmatch(r"GET /oncology/frames/(SR_[A-F0-9]{16})/(\d{1,7})(\.dcm)?", route)
     if route == "GET /oncology/summary":
         result = summary(conn, source, not viewer)
     elif route in ("POST /oncology/search", "POST /oncology/record"):
@@ -327,6 +338,11 @@ def route(handler, route, source):
         from app.snapshots import study_connection
         ds = None
         body = handler._read_json()
+        if body.get("layout")=="preview":
+            if viewer:
+                raise RequestError(403,"当前岗位不能核对原片")
+            if source["study"]!="ispy" or route.endswith("/record"):
+                raise RequestError(400,"当前范围没有可预览的影像")
         scope = study_scope(ctl, body) if "projectId" in body else None
         if "datasetId" in body:
             if scope or body.get("split", "") not in ("", "TRAIN", "VAL", "TEST"):
@@ -353,6 +369,8 @@ def route(handler, route, source):
                     result["datasetName"] = result.pop("projectTitle")
                     for item in result["patients"]:
                         item["split"] = ds["splits"][item["ref"]]
+                    for exam in result.get("gallery",{}).get("table",{}).get("rows",[]):
+                        exam["split"] = ds["splits"][exam["person"]]
                 ctl.audit("ONCOLOGY_SEARCH", tid, {"total": result["stats"]["total"], "cohort": result["cohort"],
                                                    **{k: body[k] for k in ("projectId","datasetId") if k in body}})
     elif m_patient:
@@ -365,9 +383,10 @@ def route(handler, route, source):
                            (tid, m_image[1])).fetchone()
         if not row:
             raise RequestError(404, "当前专题库没有此影像")
-        png = render_frame(CACHE / "ispy-series", row, int(m_image[2]))
-        ctl.audit("ONCOLOGY_FRAME", m_image[1], {"frame": int(m_image[2])})
-        handler._send_binary_inline(png, "image/png")
+        frame, dicom = int(m_image[2]), bool(m_image[3])
+        data = render_frame(CACHE / "ispy-series", row, frame, dicom=dicom)
+        ctl.audit("ONCOLOGY_FRAME", m_image[1], {"frame": frame, "format": "dicom" if dicom else "png"})
+        handler._send_binary_inline(data, "application/dicom" if dicom else "image/png")
         return
     elif route == "POST /oncology/datasets":
         assert_editor(ctl)

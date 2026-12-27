@@ -145,6 +145,18 @@ async function checkScan() {
   assert.equal(await button("核对扫描原页").count(),0);
 }
 
+async function displayed(scope, total, current=1) {
+  await scope.locator(".src-info").getByText(current+" / "+total+" 帧",{exact:true}).waitFor();
+  const slider = scope.getByLabel("影像帧号");
+  if (total===1) {
+    assert.equal(await slider.count(),0);
+    assert.equal(await scope.getByRole("button",{name:"播放",exact:true}).count(),0);
+  } else {
+    assert.equal(Number(await slider.getAttribute("max")),total);
+    assert.equal(Number(await slider.inputValue()),current);
+  }
+}
+
 async function checkLocalFiles() {
   const files = cases.filter(c=>/\.(dcm|ima|dicom)$/i.test(c.name));
   assert.equal(files.length,21);
@@ -161,23 +173,31 @@ async function checkLocalFiles() {
   };
   page.on("request",record);
   try {
-    await select.setInputFiles([path("siemens-mr.IMA"),path("CT_small.dcm")]);
-    await modal.getByText(/每次只能打开一个序列/).waitFor();
-    assert.equal(await modal.getByLabel("DICOM 原片").count(),0);
     const slider = modal.getByLabel("影像帧号");
     const view = modal.getByLabel("DICOM 原片");
+    await select.setInputFiles([path("siemens-mr.IMA"),path("CT_small.dcm")]);
+    const studies = modal.getByLabel("选择本地检查");
+    await studies.waitFor();
+    assert.equal(await studies.locator("option").count(),2);
+    await displayed(modal,1);
+    await actualPixels(view);
+    await studies.selectOption("1");
+    await modal.getByText(/本地 · CT/).waitFor();
+    await displayed(modal,1);
+    await actualPixels(view);
+    await select.setInputFiles([path("CT_small.dcm"),path("CT_small.dcm")]);
+    await modal.getByText(/重复 DICOM 实例/).waitFor();
+    assert.equal(await view.count(),0);
     for (const item of files) {
       source = "本地 " + item.name;
-      const old = await slider.elementHandles();
+      const old = await view.elementHandles();
       await select.setInputFiles(path(item.name));
       if(old.length) await old[0].waitForElementState("hidden");
-      await slider.waitFor();
-      assert.equal(Number(await slider.getAttribute("max")),item.frames);
-      assert.equal(await slider.inputValue(),"1");
+      await displayed(modal,item.frames);
       await actualPixels(view);
       if (item.frames>1) {
         await slider.press("End");
-        await page.waitForFunction(n=>Number(document.querySelector('[aria-label="影像帧号"]')?.value)===n,item.frames);
+        await displayed(modal,item.frames,item.frames);
         await actualPixels(view);
       }
       assert.equal(await modal.getByRole("button",{name:/提交|保存|上传|MPR/}).count(),0);
@@ -218,20 +238,19 @@ async function actualPixels(locator) {
 
 async function dicom(item) {
   const frame = panel.getByLabel("影像帧号");
-  await frame.waitFor();
-  assert.equal(Number(await frame.getAttribute("max")),item.frames);
+  await displayed(panel,item.frames);
   const view = panel.getByLabel("DICOM 原片");
   const colors = await actualPixels(view);
   const select = panel.getByLabel("影像浏览方式");
   for (const name of ["PAN","ZOOM","WL"]) await select.selectOption(name);
   if (item.frames>1) {
     await button("下一帧").click();
-    await page.waitForFunction(()=>document.querySelector('[aria-label="影像帧号"]')?.value==="2");
+    await displayed(panel,item.frames,2);
     await frame.press("End");
-    await page.waitForFunction(n=>Number(document.querySelector('[aria-label="影像帧号"]')?.value)===n,item.frames);
+    await displayed(panel,item.frames,item.frames);
     await actualPixels(view);
     await frame.press("Home");
-    await page.waitForFunction(()=>document.querySelector('[aria-label="影像帧号"]')?.value==="1");
+    await displayed(panel,item.frames);
   }
   if(item.name==="siemens-mr.IMA") {
     const level = panel.getByLabel("窗位",{exact:true});

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorMessage, get, post, setSessionToken } from "./api";
 import type { Domain, Session } from "./api";
 import { Loading, Notice, roleNames } from "./ui";
@@ -28,9 +28,11 @@ const tabs: Array<{ id: Tab; title: string; caption: string; mark: string }> = [
 
 function AccessForm({
   setup,
+  overview,
   onSession,
 }: {
   setup: boolean;
+  overview: boolean;
   onSession: (session: Session) => void;
 }) {
   const [username, setUsername] = useState("");
@@ -98,7 +100,7 @@ function AccessForm({
           <p>
             {setup
               ? "创建本院的第一个账号。完成后，请添加操作员及两名独立审核员。"
-              : "使用管理员分配的账号，继续你的数据工作。"}
+              : overview ? "登录后进入数据总览。选择项目或科研库，点击统计数字即可查看明细。" : "使用管理员分配的账号，继续你的数据工作。"}
           </p>
           {error && <Notice tone="error">{error}</Notice>}
           <label>
@@ -152,7 +154,7 @@ function AccessForm({
               : "登录信息仅在当前会话中使用。账号被停用或会话到期时需要重新登录。"}
           </p>
         </form>
-        <p className="p-prototype-link">登录后，可在院内工作台和多模态科研库间切换。</p>
+        <p className="p-prototype-link">登录后查看已授权的数据、项目和待办。</p>
       </div>
     </div>
   );
@@ -161,6 +163,7 @@ function AccessForm({
 export function PilotApp() {
   const [session, setSession] = useState<Session | null>(null);
   const [setup, setSetup] = useState(false);
+  const research = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<Tab>("batches");
@@ -169,6 +172,8 @@ export function PilotApp() {
     { batchId: string; domain: Domain } | undefined
   >();
   const acceptSession = useCallback((value: Session) => {
+    if (research.current && location.pathname === "/" && new URLSearchParams(location.search).get("workspace") !== "pilot")
+      history.replaceState(null, "", "/research/" + location.search);
     setSessionToken(value.csrfToken);
     setExportPreset(undefined);
     setSession(value);
@@ -180,9 +185,10 @@ export function PilotApp() {
     setLoading(true);
     setError("");
     try {
-      const status = await get<{ setupRequired: boolean; mode: string }>(
+      const status = await get<{ setupRequired: boolean; researchEnabled: boolean }>(
         "/setup/status",
       );
+      research.current = status.researchEnabled;
       setSetup(status.setupRequired);
       if (!status.setupRequired) {
         try {
@@ -264,7 +270,7 @@ export function PilotApp() {
             </Notice>
           </div>
         )}
-        <AccessForm setup={setup} onSession={acceptSession} />
+        <AccessForm setup={setup} overview={research.current && !new URLSearchParams(location.search).has("workspace")} onSession={acceptSession} />
       </div>
     );
   if (/^\/research(?:\/|$)/.test(location.pathname)) {
@@ -315,11 +321,11 @@ export function PilotApp() {
               <span className="p-nav-arrow">›</span>
             </button>
           ))}
-          <a href="/research/" className="p-nav-item p-research-link">
+          {research.current && <a href="/research/" className="p-nav-item p-research-link">
             <span className="p-nav-mark">06</span>
-            <span><strong>多模态科研库</strong><small>{session.user.role === "VIEWER" ? "检索与受控导出" : "数据治理与融合"}</small></span>
+            <span><strong>数据总览</strong><small>{session.user.role === "VIEWER" ? "检索与受控导出" : "数据治理与融合"}</small></span>
             <span className="p-nav-arrow">→</span>
-          </a>
+          </a>}
         </nav>
         <div className="p-sidebar-bottom">
           <span>院内数据治理</span>

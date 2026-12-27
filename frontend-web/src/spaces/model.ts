@@ -1,5 +1,6 @@
 import type { WorkspaceTenant } from "../types/cdm";
 import type { Person } from "../projects/model";
+import { count } from "../types/batches";
 
 export const duties = {OWNER:"负责人", GOVERN:"治理人员", REVIEW:"审核人", RESEARCH:"研究人员", READ:"查询人员"};
 export type Duty = keyof typeof duties;
@@ -11,7 +12,7 @@ export const fields:Record<string,string> = {
   valueAsNumber:"数值结果", valueAsConcept:"定性结果", unitStd:"单位", loincCode:"LOINC 编码", loincStdName:"LOINC 名称",
   specimen:"标本", method:"方法", rangeLow:"参考下限", rangeHigh:"参考上限", abnormalFlag:"异常标记",
   noteDomain:"文书类型", deidCleanText:"脱敏正文", studyDateShifted:"检查日期", modalityCode:"设备类型",
-  bodyPartStdName:"检查部位", lateralityStd:"侧别", instanceSliceCount:"切片数", pixelDeidVerified:"像素脱敏确认",
+  bodyPartStdName:"检查部位", lateralityStd:"侧别", instanceSliceCount:"切片数", alignmentSource:"关联依据", pixelDeidVerified:"原片像素核验", pixelCopyId:"脱敏影像副本（PNG）",
   widthPx:"宽度", heightPx:"高度", pageNumber:"页码", pageCount:"总页数", sex:"性别", age_band:"年龄段",
   stage:"分期", outcome:"结局", event_count:"事件数", followups:"随访次数", has_diagnosis:"诊断", has_drug:"用药",
   has_surgery:"手术", has_radiation:"放疗", has_path:"病理",
@@ -23,12 +24,17 @@ export type Staff = Person & {role:string};
 export type Member = Staff & {duty:Duty};
 export type Criteria = {domain:string; start:string; end:string; query?:string; code?:string; unit?:string; minimum?:number; maximum?:number};
 export type Selection = {domain:string; rows:string; fields:string[]; period:string; start:string; end:string};
-export type Cohort = {id:string; name:string; criteria:Criteria; patients:number; events:number; hits:number; valid:boolean; createdAt:string; by:string};
+type Population = {patients:number; events:number; unlinked?:number};
+export function population({patients,events,unlinked=0}:Population){
+  if(unlinked && unlinked===events)return `${count(unlinked)} 份独立资料 · 未关联患者`;
+  return `${count(patients)} 人 · ${count(events)} 次事件`+(unlinked?`（含 ${count(unlinked)} 份独立资料）`:"");
+}
+export type Cohort = Population & {id:string; name:string; criteria:Criteria; hits:number; valid:boolean; createdAt:string; by:string};
 export type Table = {fields:string[]; rows:Record<string,unknown>[]; total:number};
-export type Preview = Table & {patients:number; events:number; proof:string};
-export type Version = {
+export type Preview = Table & Population & {proof:string};
+export type Version = Population & {
   datasetId:string; name:string; versionTag:string; createdAt:string; status:string; revision:number; records:number;
-  patients:number; events:number; selection:Selection; cohortId?:string; batchId?:string; reviewer?:string; comment?:string;
+  selection:Selection; cohortId?:string; cohortName?:string; batchId?:string; reviewer?:string; comment?:string;
   sha256?:string; criteria?:Criteria; canPublish?:boolean; mappings?:number;
 };
 export type Space = {
@@ -37,7 +43,7 @@ export type Space = {
 };
 export type Entry = WorkspaceTenant & {
   projectId:string; projectDuty:Duty; projectStatus:string; authorization:string; available:boolean; due:string;
-  publishedCount:number; draftCount:number; batchCount:number; job?:string; jobState?:string; jobPhase:string; exportReviews:number; mappingReviews:number; qualityReviews:number;
+  publishedCount:number; draftCount:number; batchCount:number; job?:string; jobState?:string; jobPhase:string; exportReviews:number; mappingReviews:number; qualityReviews:number; intakeReviews:number; pixelReviews:number;
 };
 export type Home = {workspaces:Entry[]; schema:Schema};
 export const stages = {manage:"项目管理", intake:"数据接入", govern:"数据治理", fusion:"数据融合", extract:"科研取数", versions:"科研数据集", delivery:"发布与导出"};
@@ -51,4 +57,26 @@ export function path(tid:string, step:Step, more:Record<string,string> = {}) {
 export function describe(c:Criteria) {
   return [domains[c.domain], c.query, c.code, c.minimum != null && "≥ "+c.minimum, c.maximum != null && "≤ "+c.maximum,
     c.unit, (c.start || c.end) && `${c.start||"起始"} 至 ${c.end||"末次"}`].filter(Boolean).join(" · ");
+}
+
+export const access:Record<Duty,Step[]>={
+  OWNER:["manage","intake","govern","fusion","extract","versions","delivery"],
+  GOVERN:["manage","intake","govern","fusion"],
+  RESEARCH:["manage","extract","versions","delivery"],
+  REVIEW:["manage","govern","fusion","versions","delivery"],
+  READ:["versions","delivery"],
+};
+
+export type Menu = [string,string][];
+export const journeyStages:Step[]=["intake","govern","fusion","extract","delivery"];
+export function overview(tid:string,tab="overview"){
+  return "/?"+new URLSearchParams({tenantId:tid,tab});
+}
+export function projectMenu(tid:string, duty:Duty, available=true):Menu {
+  const steps:Step[]=available?access[duty]:["manage"];
+  const menu:Menu=[["数据总览",overview(tid)]];
+  if(steps.includes("govern"))menu.push(["数据浏览",overview(tid,"browse")]);
+  for(const k of steps)if(k!=="manage")menu.push([stages[k],path(tid,k)]);
+  if(steps.includes("manage"))menu.push(["项目管理",path(tid,"manage")]);
+  return menu;
 }

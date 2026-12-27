@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { governanceClient as api, saveBlob } from "../api/governanceClient";
+import { BatchPreview } from "../spaces/Dashboard";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 
@@ -90,6 +91,7 @@ export function HospitalFeed(){
         {result.token && result.start===result.end && <span>已是最新进度</span>}
         {result.batchId && <Link to={"/search"+query}>查看当前数据</Link>}
       </div>}
+      {result?.batchId&&<BatchPreview key={result.batchId} tid={activeTenant.tenantId} batchId={result.batchId} name={result.source}/>}
       <div className="rb-line rb-stats"><strong>最近 30 次执行与阻断记录</strong></div>
       {!info.history.length ? <p className="rb-line rb-note">暂无执行记录</p> :
       <div className="table-wrap"><table className="data-table rb-table">

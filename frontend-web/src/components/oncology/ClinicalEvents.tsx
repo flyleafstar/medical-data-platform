@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Patient, Source, Value } from "../../types/oncology";
 
 const fields: Record<string, string> = {
@@ -121,10 +121,11 @@ function EventStrip({rows, filter, change}: {rows:Row[];filter:string;change:(gr
   </details>;
 }
 
-export function ClinicalEvents(props: PatientProps & {children?: ReactNode}) {
+export function ClinicalEvents(props: PatientProps & {children?: ReactNode;focus?:string|null}) {
   const {patient, source} = props;
   const [filter, setFilter] = useState("");
-  const [limit, setLimit] = useState(25);
+  const [query,search] = useState("");
+  const anchor = useRef<HTMLElement>(null);
   const msk = source.study === "msk";
   const rows = useMemo(() => {
     const items = Object.entries(patient.events).flatMap(([group, vals]) => vals.map((v, idx) => ({
@@ -133,15 +134,23 @@ export function ClinicalEvents(props: PatientProps & {children?: ReactNode}) {
     })));
     return items.sort((a,b) => a.at-b.at);
   }, [patient, source, msk]);
+  const [limit, setLimit] = useState(()=>Math.max(25,rows.findIndex(r=>r.target===props.focus)+1));
+  useEffect(()=>{anchor.current?.scrollIntoView({block:"center"});},[props.focus]);
   const change = (value: string) => { setFilter(value); setLimit(25); };
-  const filtered = rows.filter(r => !filter || filter === r.group);
+  const term=query.trim().toLowerCase();
+  const filtered = rows.filter(r => (!filter || filter === r.group) &&
+    (!term || [r.title,...r.vals.map((v,i)=>display(v,source.schema[r.group].fields[i]))].join(" ").toLowerCase().includes(term)));
   return <>
+    <div className="onc-row onc-360"><h2>患者 360° · 全病程</h2>
+      <small>{msk&&rows.length?compactDay(rows[0].at)+" 至 "+compactDay(rows[rows.length-1].at):source.clock}</small>
+    </div>
     <PatientProfile patient={patient} source={source} />
     {props.children}
     {msk && <>{patient.course && <Milestones course={patient.course} change={change}/>}
       <Molecular patient={patient} source={source} /><EventStrip rows={rows} filter={filter} change={change}/></>}
     <div className="onc-events">
       <div className="onc-row"><h3>病程事件 <span>{number(filtered.length)}</span></h3>
+        <input type="search" aria-label="筛选本患者病程" placeholder="筛选本患者病程" maxLength={128} value={query} onChange={e=>{search(e.target.value);setLimit(25);}}/>
         <select aria-label="事件类别" value={filter} onChange={e => change(e.target.value)}>
           <option value="">全部事件</option>
           {Object.keys(patient.events).map(k => <option key={k} value={k}>{source.schema[k].title} ({patient.events[k].length})</option>)}
@@ -150,7 +159,7 @@ export function ClinicalEvents(props: PatientProps & {children?: ReactNode}) {
       <p className="onc-caption">{source.clock} {msk ? "NLP 项为原研究从报告中提取的标签。" : "无对应原片的长径记录单列保留。"}</p>
       {filtered.slice(0,limit).map(r => {
         const keys = source.schema[r.group].fields;
-        return <article key={r.target} className="onc-event">
+        return <article key={r.target} className="onc-event" ref={r.target===props.focus?anchor:null} aria-current={r.target===props.focus?true:undefined}>
           <div className="onc-date" style={{borderColor:colors[r.group]}}>{msk ? compactDay(r.at) :
             (String(r.vals[0]).startsWith("T") ? r.vals[0] + " · " : "") + phaseName[String(r.vals[0])]}</div>
           <div className="onc-event-data"><strong>{r.title}</strong>

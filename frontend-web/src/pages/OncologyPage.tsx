@@ -5,6 +5,7 @@ import { governanceClient as api } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import type { Filters, Overview, Patient, Source } from "../types/oncology";
 import { ClinicalEvents, display, number as fmt } from "../components/oncology/ClinicalEvents";
+import { ImagePanel, type Gallery } from "../spaces/ImageBrowser";
 import { Imaging } from "../components/oncology/Imaging";
 import { NewWorkspaceButton } from "../components/NewWorkspaceButton";
 import { SnapshotTools } from "../components/SnapshotTools";
@@ -127,7 +128,12 @@ export function OncologyPage({view}: {view:View}) {
     return {cohort:params.get("cohort") || (msk ? "NSCLC" : "ISPY"), criteria:[],
       ref:params.get("ref") || "",issue:params.get("issue") || ""};
   });
-  const [result,setResult] = useState<Overview>();
+  const canRead = view==="timeline" && !msk && session.user.role!=="VIEWER";
+  const [preview,showImages] = useState(canRead && params.get("view")==="series");
+  const [kind,setKind] = useState(params.get("kind")||"");
+  const [expanded,expand] = useState(false);
+  const [sequence,selectSeries] = useState<string>();
+  const [result,setResult] = useState<Overview & {gallery?:Gallery}>();
   const [page,setPage] = useState(1);
   const [ref,setRef] = useState("");
   const [patient,setPatient] = useState<Patient>();
@@ -150,13 +156,13 @@ export function OncologyPage({view}: {view:View}) {
     let active=true;
     setLoading(true);setError("");
     const scope = snapshot ? { datasetId, split, filters: {...filters, cohort: undefined} } : { filters };
-    void api.oncology<Overview>("search",{...scope,page,pageSize:15,projectId}).then(v=>{
+    void api.oncology<Overview>("search",{...scope,page,pageSize:15,projectId,...(preview?{layout:"preview",modality:kind}:{})}).then(v=>{
       if (!active) return;
       setResult(v);
-      if (view!=="source") setRef(prev=>v.patients.some(p=>p.ref===prev)?prev:v.patients[0]?.ref||"");
+      if (!preview && view!=="source") setRef(prev=>v.patients.some(p=>p.ref===prev)?prev:v.patients[0]?.ref||"");
     }).catch(e=>{if(active){setResult(undefined);setError(errorMessage(e));}}).finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;};
-  },[filters,page,view,projectId,datasetId,split,snapshot]);
+  },[filters,page,view,projectId,datasetId,split,snapshot,preview,kind]);
   useEffect(()=>{
     if (!ref) {setPatient(undefined);return;}
     let active=true;
@@ -169,6 +175,10 @@ export function OncologyPage({view}: {view:View}) {
     if (params.has("ref")||params.has("issue")||params.has("cohortId"))
       navigate({search:base+"&cohort="+encodeURIComponent(next.cohort)},{replace:true});
   }
+  function show(preview:boolean,k=kind,n=1){
+    showImages(preview);setKind(k);setPage(n);setSaving(false);
+    setRef("");setPatient(undefined);setResult(undefined);
+  }
   const stat=result?.stats;
   const title = view==="datasets" ? "专题数据集" : view==="source" ? "接入与质控" :
     snapshot ? result?.datasetName || "专题数据集" :
@@ -178,10 +188,15 @@ export function OncologyPage({view}: {view:View}) {
   const timeline = view==="timeline";
   const pages = result ? Math.max(1,Math.ceil(result.stats.total/result.pageSize)):1;
   const patientProps = patient && source ? {source,patient,busy} : null;
+  const history=<div className="panel onc-detail" ref={detail}>
+          {patientProps && patient?.ref===ref ? <ClinicalEvents key={ref} {...patientProps} focus={ref===params.get("ref")?params.get("event"):null}>
+            {!msk && <Imaging {...patientProps} seriesKey={preview?sequence:params.get("series")||undefined} allowPixels={session.user.role!=="VIEWER"}/>}
+          </ClinicalEvents> : !error && <p role="status">正在读取患者病程…</p>}
+        </div>;
   return <div className="onc">
     <div className="page-header">
       <div><h1 className="page-title">{title}</h1>
-        <p className="page-desc">{source?.name}　{msk ? "依据测序样本确定癌种，按患者关联病程。评估次数按用药后不同日期统计。" : "按受试者关联 MRI、病灶长径、病理缓解与复发随访。"}</p></div>
+        <p className="page-desc">{source?.name}　{msk ? "依据测序样本确定癌种。影像评估按用药后不同日期统计，本库未接入对应原片。" : "按受试者关联 MRI、病灶长径、病理缓解与复发随访。"}</p></div>
       {view==="source" && canEdit && <div className="page-actions">
         <Link className="btn" to={catalogLink(activeTenant.tenantId,"ingest")}>管理接入批次</Link>
         <NewWorkspaceButton /></div>}
@@ -200,23 +215,41 @@ export function OncologyPage({view}: {view:View}) {
     {source && timeline && <>
       {current && <SnapshotTools dataset={current} key={current.datasetId}/>}
       <div className="panel onc-controls">
-        {snapshot && <div className="onc-row">
-          <strong>{result && source.cohorts[result.cohort]} · 固定成员</strong>
-          <select aria-label="数据集分组" value={split} disabled={busy} onChange={e=>{setSplit(e.target.value); change(filters);}}>
-            <option value="">全部分组</option><option value="TRAIN">训练集</option><option value="VAL">验证集</option><option value="TEST">测试集</option>
-          </select>
+        {(canRead||snapshot)&&<div className="rb-line rb-tabs onc-tabs">
+          {canRead&&<>
+            <button aria-pressed={!preview} onClick={()=>{if(preview)show(false);}}>患者与病程</button>
+            <button aria-pressed={preview} onClick={()=>{if(!preview)show(true);}}>影像</button>
+          </>}
+          {snapshot&&<><span>{result && source.cohorts[result.cohort]} · 固定成员</span>
+            <select aria-label="数据集分组" value={split} disabled={busy} onChange={e=>{setSplit(e.target.value);change(filters);}}>
+              <option value="">全部分组</option><option value="TRAIN">训练集</option><option value="VAL">验证集</option><option value="TEST">测试集</option>
+            </select></>}
+        </div>}
+        {preview&&<div className="onc-row onc-filter-summary">
+          <strong>匹配 {fmt(stat?.total)} 人</strong>
+          {snapshot&&<small>按本版本成员与分组核对来源影像，原片不随版本导出。</small>}
+          <button className="btn-link" aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded?"收起筛选与统计":"展开筛选与统计"}</button>
         </div>}
         {projectId&&<p className="onc-caption" role="status">
           {result?.projectTitle?"项目核验 · "+result.projectTitle+" · "+source.cohorts[result.cohort]:"项目核验"}
           {"　"}筛选与统计限定在项目治理范围内。请回到项目派工或冻结交付版本。</p>}
+        <div hidden={preview&&!expanded}>
         <div className="onc-metrics">{points.map(([key,label])=><div key={key}><span>{label}</span>
           <strong>{fmt(stat?.[key])}</strong></div>)}</div>
         <StudyFilters source={source} result={result} filters={snapshot && result ? {...filters,cohort:result.cohort} : filters} busy={busy} change={change} scoped={!!projectId || snapshot}/>
+        </div>
       </div>
       {!snapshot && !projectId && saving && result && <SaveCohort source={source} result={result} filters={filters} close={()=>setSaving(false)}/>}
-      {loading && !result && <p role="status">查询患者中…</p>}
-      {result && result.patients.length===0 && <div className="panel empty-state">没有匹配患者，请调整筛选条件。</div>}
-      {result && result.patients.length>0 && <div className="onc-main">
+      {loading && !result && <p role="status">{preview?"按当前范围查询检查…":"查询患者中…"}</p>}
+      {result?.gallery&&<>
+        <div className="panel" hidden={!!ref}>
+          <ImagePanel data={result.gallery} kind={kind} change={(k,n)=>show(true,k,n)}
+            action={(e,id)=><button className="btn-link" onClick={()=>{selectSeries(id);setRef(e.person);}}>查看患者病程与多期对照 →</button>}/>
+        </div>
+        {ref&&<><button className="btn btn-sm" onClick={()=>setRef("")}>← 返回本次检查</button>{history}</>}
+      </>}
+      {!preview && result && result.patients.length===0 && <div className="panel empty-state">没有匹配患者，请调整筛选条件。</div>}
+      {!preview && result && result.patients.length>0 && <div className="onc-main">
         <section className="panel onc-people" aria-label="患者列表">
           <div className="onc-row"><h2>{source.cohorts[result.cohort]}</h2><span>{fmt(result.stats.total)} 人</span></div>
           <div className="onc-person-list" key={page}>
@@ -239,11 +272,7 @@ export function OncologyPage({view}: {view:View}) {
             <button className="btn btn-sm" disabled={busy||loading||page>=pages} onClick={()=>setPage(page+1)}>下一页</button>
           </div>
         </section>
-        <div className="panel onc-detail" ref={detail}>
-          {patientProps && patient?.ref===ref ? <ClinicalEvents key={ref} {...patientProps}>
-            {!msk && <Imaging {...patientProps} allowPixels={session.user.role!=="VIEWER"}/>}
-          </ClinicalEvents> : !error && <p role="status">正在读取患者病程…</p>}
-        </div>
+        {history}
       </div>}
     </>}
   </div>;

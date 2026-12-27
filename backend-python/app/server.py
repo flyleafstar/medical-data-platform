@@ -175,10 +175,25 @@ class ResearchPlatformService:
             self.db.append_audit(conn, tenant_id, "SYSTEM", "UPDATE_WORKSPACE", tenant_id, "林主治医师", {"hospitalName": name, "deployMode": deploy_mode})
         return next(w for w in self.list_workspaces() if w["tenantId"] == tenant_id)
 
-    def get_bootstrap_state(self, tenant_id: str, *, quality_only=False) -> dict[str, Any]:
+    @staticmethod
+    def mapping_templates(conn, tid):
+        return [
+            {
+                "templateId": r["template_id"],
+                "templateName": r["template_name"],
+                "sourceDomain": r["source_domain"],
+                "vendorTag": r["vendor_tag"],
+                "mappings": [{**m, "sampleValue":""} for m in json.loads(r["mappings_json"] or "[]")],
+                "createdBy": r["created_by"],
+                "updatedAt": r["updated_at"],
+            }
+            for r in conn.execute("SELECT * FROM mapping_templates WHERE tenant_id = ? ORDER BY updated_at DESC", (tid,)).fetchall()
+        ]
+
+    def get_bootstrap_state(self, tenant_id: str, *, quality_only=False, computed_state=None) -> dict[str, Any]:
         tid = self._ensure_tenant_exists(tenant_id)
         with self.db.session() as conn:
-            fused = compute_tenant_multimodal_state(conn, tid)
+            fused = computed_state if computed_state is not None else compute_tenant_multimodal_state(conn, tid)
             conns = [
                 {
                     "connId": r["conn_id"],
@@ -219,18 +234,7 @@ class ResearchPlatformService:
                 }
                 for r in conn.execute("SELECT * FROM import_batches WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC", (tid,)).fetchall()
             ]
-            templates = [
-                {
-                    "templateId": r["template_id"],
-                    "templateName": r["template_name"],
-                    "sourceDomain": r["source_domain"],
-                    "vendorTag": r["vendor_tag"],
-                    "mappings": [{**m, "sampleValue":""} for m in json.loads(r["mappings_json"] or "[]")],
-                    "createdBy": r["created_by"],
-                    "updatedAt": r["updated_at"],
-                }
-                for r in conn.execute("SELECT * FROM mapping_templates WHERE tenant_id = ? ORDER BY updated_at DESC", (tid,)).fetchall()
-            ]
+            templates = self.mapping_templates(conn, tid)
             qc_rules = []
             issue_hit_map: dict[str, int] = {}
             for iss in fused["qcIssues"]:
@@ -691,7 +695,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                 self._send_download(build_sample_research_zip(), "doctor_multimodal_sample.zip", "application/zip")
                 return
             if path == "/api/v1/ingestion/mapping-templates":
-                self._send_envelope(service.get_bootstrap_state(tid)["mappingTemplates"])
+                self._send_envelope(service.mapping_templates(self.conn, tid))
                 return
             if path == "/api/v1/ingestion/batches":
                 self._send_envelope(service.get_bootstrap_state(tid)["importBatches"])
@@ -979,6 +983,7 @@ def run_server(host, port, db_path, uploads_root, gateway_token, parent_pid=None
         threading.Thread(target=shutdown_when_requested, daemon=True).start()
         print(f"RESEARCH_READY {httpd.server_port}", flush=True)
         httpd.serve_forever(poll_interval=0.1)
+    service.db.close_reader()
 
 
 def main() -> None:

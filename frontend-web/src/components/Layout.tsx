@@ -13,8 +13,9 @@ import {
   IconSearch,
   IconSystem,
 } from "./Icons";
+import { Brand } from "../spaces/Frame";
 import { ProjectFrame } from "../spaces/Flow";
-import { path } from "../spaces/model";
+import { overview, path } from "../spaces/model";
 import { roleNames } from "../pilot/ui";
 
 interface NavItemConfig {
@@ -103,28 +104,30 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     }
   }, [location.pathname, location.search, activeTenant.tenantId, navigate]);
 
+  const section = location.pathname==="/oncology" && params.has("datasetId") ? "/datasets" : location.pathname;
   React.useEffect(() => {
     if (window.matchMedia("(max-width: 820px)").matches) {
       document.querySelector(".sidebar-nav .nav-item.active")?.scrollIntoView({ block: "nearest", inline: "center" });
     }
-  }, [location.pathname]);
+  }, [section]);
 
   const currentNav =
-    nav.find((item) => location.pathname.startsWith(item.path)) ??
+    nav.find((item) => section.startsWith(item.path)) ??
     NAV_ITEMS[0];
 
   const renderGroup = (group: NavItemConfig["group"], title: string) => (
     <React.Fragment key={group}>
       {nav.some(n => n.group === group) && <div className="sidebar-group-label">{title}</div>}
       {nav.filter((n) => n.group === group).map((item) => (
-        <NavLink
+        <Link
           key={item.path}
           to={item.path + navQuery(item)}
-          className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+          aria-current={item===currentNav?"page":undefined}
+          className={item===currentNav?"nav-item active":"nav-item"}
         >
           <span className="nav-icon">{item.icon}</span>
           <span>{item.label}</span>
-        </NavLink>
+        </Link>
       ))}
     </React.Fragment>
   );
@@ -132,37 +135,35 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   if(activeTenant.projectId){
     const tid=activeTenant.tenantId;
     const step=location.pathname==="/release"?"delivery":location.pathname==="/datasets"?"versions":
-      location.pathname==="/search"&&!params.has("term")?"extract":null;
+      location.pathname==="/search"&&activeTenant.projectDuty==="RESEARCH"?"extract":null;
     if(step)return <Navigate to={path(tid,step)} replace/>;
-    const page=location.pathname==="/ingestion"||location.pathname==="/batches"?"intake":
+    const page=location.pathname==="/search"&&!params.has("term")||location.pathname==="/oncology"&&!project?"browse":
+      location.pathname==="/ingestion"||location.pathname==="/batches"?"intake":
       ["/identity","/fusion","/oncology"].includes(location.pathname)?"fusion":"govern";
     return <ProjectFrame step={page}>
       <div className="sp-between"><strong>{currentNav.label}</strong>
-        <Link to={path(tid,page)}>返回项目工作台 →</Link></div>
+        <Link to={page==="browse"?overview(tid):path(tid,page)}>返回项目工作台 →</Link></div>
       {children}
     </ProjectFrame>;
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell sp-console">
       <aside className="app-sidebar">
-        <div className="sidebar-brand">
-          <div className="brand-mark">灵</div>
-          <div className="brand-title-group">
-            <span className="brand-title">数据治理与融合</span>
-            <span className="brand-sub">灵枢 · 多模态科研库</span>
-          </div>
-        </div>
+        <Brand/>
 
         <nav className="sidebar-nav" aria-label="主模块导航">
-          {renderGroup("CENTER", "项目协作")}
-          {renderGroup("PIPELINE", "治理工具")}
+          <div className="sidebar-group-label">数据空间</div>
+          <Link className="nav-item" to={overview(activeTenant.tenantId)}><span className="nav-icon"><IconDataset/></span>数据总览</Link>
+          <Link className="nav-item" to={overview(activeTenant.tenantId,"browse")}><span className="nav-icon"><IconSearch/></span>数据浏览</Link>
           {renderGroup("ASSET", "科研工作")}
+          {renderGroup("PIPELINE", "治理工具")}
+          {renderGroup("CENTER", "项目协作")}
           {renderGroup("PLATFORM", "工作空间")}
         </nav>
 
         <div className="sidebar-footer">
-          <a href="/">← 返回院内工作台</a>
+          <a href="/?workspace=pilot">← 返回院内工作台</a>
         </div>
       </aside>
 
@@ -175,7 +176,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="topbar-right">
-            <a className="btn btn-sm research-home" href="/research/">项目与任务</a>
+            <a className="btn btn-sm research-home" href="/research/?tab=work">项目与任务</a>
             <label className="topbar-db-picker" title={`当前科研库 ID: ${activeTenant?.tenantId ?? ""}`}>
               <select
                 className="topbar-db-select"
@@ -191,7 +192,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     {t.tenantCode} · {t.hospitalName}
                     {t.oncologyStudy
                       ? (t.caseCount ? ` (全库 ${t.caseCount.toLocaleString("zh-CN")} 人)` : " (待发布)")
-                      : (typeof t.caseCount === "number" ? ` (${t.caseCount}例)` : "")}
+                      : (typeof t.caseCount === "number" ? ` (${t.caseCount} 次事件)` : "")}
                   </option>
                 ))}
               </select>

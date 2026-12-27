@@ -423,6 +423,88 @@ class OfflineFormats(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "512 MiB"):
             inspect_dicom(raw, "large.ima", remaining=1)
 
+    def test_contrast_and_concordant_chest_metadata_reach_the_protocol(self):
+        ds = pydicom.dcmread(io.BytesIO(dicom()))
+        ds.BodyPartExamined = ""
+        ds.SeriesDescription = "3MM"
+        ds.StudyDescription = "CT PE CHEST"
+        ds.ProtocolName = "PE/Thorax"
+        ds.ContrastBolusAgent = "CONTRAST"
+        def encoded():
+            stream = io.BytesIO()
+            ds.save_as(stream, enforce_file_format=True)
+            return stream.getvalue()
+        self.upload({"ct.dcm": encoded()})
+        series, = self.state()["episodes"][0]["pacsSeriesList"]
+        self.assertEqual(series["bodyPartStdName"], "胸部")
+        self.assertEqual(series["contrastPhase"], "CONTRAST_UNSPECIFIED")
+        self.assertNotIn("PLAIN", series["stdProtocolCode"])
+        ds.StudyDescription = "CT CHEST ABDOMEN"
+        self.assertFalse(inspect_dicom(encoded(), "mixed.dcm")["anatomy"])
+        ds.BodyPartExamined = "ABDOMEN"
+        self.assertEqual(inspect_dicom(encoded(), "abd.dcm")["anatomy"], "ABDOMEN")
+
+    def test_studies_series_frames_and_viewer_scope(self):
+        from app.imaging import browse
+        files = {}
+        # Two exams on the same date. Keep four instances in three series.
+        for i, study, series in [(1,1,1),(2,1,2),(3,1,1),(4,2,3)]:
+            ds = pydicom.dcmread(io.BytesIO(dicom(i, float(i))))
+            ds.StudyInstanceUID = f"2.25.4001{study}"
+            ds.SeriesInstanceUID = f"2.25.4002{series}"
+            if series==3:
+                ds.Modality = "MR"
+                ds.SeriesDescription = "MPR Collection"
+            out = io.BytesIO()
+            ds.save_as(out, enforce_file_format=True)
+            files[f"{i}.dcm"] = out.getvalue()
+        self.upload(files)
+        actor = Actor("test","OPERATOR","核对员")
+        with self.db.request_transaction(actor) as conn:
+            ctl = Controls(self.db,conn,self.tid,actor)
+            all_data = browse(ctl,{})
+            self.assertEqual(all_data["counts"],dict(exams=2,series=3,stored=3,multi=1,slides=0))
+            multi, = browse(ctl,{"modality":"multi"})["table"]["rows"]
+            self.assertEqual(sorted(s["frames"] for s in multi["series"]),[1,2])
+            self.assertFalse(multi["journey"])
+            focus = dict(episodeId=multi["episode"],seriesKey=multi["series"][1]["seriesKey"])
+            self.assertEqual(browse(ctl,focus)["table"]["rows"],[multi])
+            for bad in (dict(focus,episodeId="other"),dict(focus,seriesKey="missing")):
+                self.assertEqual(browse(ctl,bad)["table"]["rows"],[])
+            self.assertNotIn("studyInstanceUid",str(multi))
+            self.assertNotIn("seriesInstanceUid",str(multi))
+            self.assertEqual(browse(ctl,{"modality":"SEG"})["table"]["total"],0)
+            self.assertEqual(browse(ctl,{"page":99,"size":1})["table"]["page"],2)
+            from app.records import handle
+            from app.imaging import sources, source_for
+            panel = handle(ctl,"POST /records",dict(view="series",layout="preview",size=1,includeBlocked=True))
+            self.assertEqual(1,len(panel["rows"]))
+            self.assertEqual(2,panel["gallery"]["table"]["total"])
+            self.assertEqual(all_data["counts"],panel["gallery"]["counts"])
+            # A CT search must not match the letters in MR's "Collection".
+            for query,expected in (("ct",2),("MR",1),("Collection",1)):
+                found = handle(ctl,"POST /records",dict(view="series",layout="preview",query=query,includeBlocked=True))
+                self.assertEqual(expected,found["total"])
+                self.assertEqual(expected,found["gallery"]["counts"]["series"])
+            e = dict(episodeId=multi["episode"],personId="a")
+            s = dict(imageOccurrenceId=focus["seriesKey"],studyDateShifted="2020-01-01",modalityCode="MR",
+                     instanceSliceCount=2,hasPixels=True)
+            live = sources([dict(e,pacsSeriesList=[s])])
+            self.assertEqual(s,source_for(live,e,s))
+            self.assertFalse(source_for(live,dict(e,personId="b"),s))
+            self.assertFalse(source_for(live,e,dict(s,instanceSliceCount=3)))
+
+    def test_incomplete_dicom_series_rejects_batch_before_linking(self):
+        raw = dicom()
+        ds = pydicom.dcmread(io.BytesIO(raw))
+        index = ("syxh,study_date,study_uid,series_uid,slice_count\n"
+                 f"V01,2025-01-01,{ds.StudyInstanceUID},{ds.SeriesInstanceUID},")
+        with self.assertRaisesRegex(ValueError, "帧数"):
+            self.upload({"his.csv": HIS, "pacs.csv": index + "2", "image.dcm": raw})
+        self.assertFalse(self.state()["episodes"])
+        self.upload({"his.csv": HIS, "pacs.csv": index, "image.dcm": raw})
+        self.assertEqual(self.state()["episodes"][0]["pacsSeriesList"][0]["instanceSliceCount"], 1)
+
     def test_index_matches_existing_visit_and_preview(self):
         self.upload({"his.csv": HIS})
         raw = dicom()

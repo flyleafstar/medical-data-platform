@@ -30,7 +30,8 @@ def normalize_dicom_series(meta: RawDicomSeriesMeta) -> dict[str, Any]:
     """根据 DICOM 模态 + 解剖部位 + 层厚 + 对比剂 + 原始描述文本推断标准协议编码与侧别."""
     mod = (meta.modality or "").upper().strip()
     desc = f"{meta.body_part_examined} {meta.series_description}".upper()
-    has_contrast = bool(meta.contrast_bolus_agent and meta.contrast_bolus_agent.strip()) or any(
+    agent = (meta.contrast_bolus_agent or "").strip().upper()
+    has_contrast = agent not in ("", "NONE", "NO", "N/A", "UNKNOWN", "NO CONTRAST", "0") or any(
         k in desc for k in ("C+", "ENH", "增强", "ARTERIAL", "VENOUS", "动脉期", "静脉期")
     )
     thickness = meta.slice_thickness_mm

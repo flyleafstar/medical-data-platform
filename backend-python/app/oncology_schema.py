@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS oncology_patients (
     partition TEXT NOT NULL CHECK(partition IN ('TRAIN','VAL','TEST')),
     PRIMARY KEY (tenant_id, ref)
 );
+-- Keep directory reads off the pages containing the compressed clinical timelines and frame digests.
+CREATE INDEX IF NOT EXISTS oncology_patient_list ON oncology_patients(
+    tenant_id,ref,sex,age_band,stage,outcome,event_count,has_diagnosis,has_assessment,
+    has_surgery,has_drug,has_radiation,has_path,followups,issues,has_all_phases);
 CREATE TABLE IF NOT EXISTS oncology_segments (
     tenant_id TEXT NOT NULL,
     ref TEXT NOT NULL,
@@ -98,6 +102,8 @@ CREATE TABLE IF NOT EXISTS oncology_series (
     FOREIGN KEY (tenant_id,ref) REFERENCES oncology_patients(tenant_id,ref)
 );
 CREATE INDEX IF NOT EXISTS oncology_series_by_patient ON oncology_series(tenant_id,ref);
+CREATE INDEX IF NOT EXISTS oncology_series_list ON oncology_series(
+    tenant_id,ref,phase,series_key,modality,sequence,instances);
 """
 
 COHORTS = {

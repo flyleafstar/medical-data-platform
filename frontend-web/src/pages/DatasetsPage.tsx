@@ -144,7 +144,7 @@ export const DatasetsPage: React.FC = () => {
       <div className="page-header">
         <div>
           <h1 className="page-title">{ds ? ds.name + " · " + ds.versionTag : "科研数据集"}</h1>
-          {ds && <p className="page-desc">{ds.stats.patientCount} 个主索引 · {ds.stats.episodeCount} 个事件 · {ds.versionTag}</p>}
+          {ds && <p className="page-desc">{ds.stats.episodeCount} 个事件 · {ds.versionTag} · 患者与独立资料分开统计</p>}
         </div>
         <div className="page-actions">
           <Link className="btn" to={"/datasets?" + new URLSearchParams({tenantId})}>返回数据集</Link>
@@ -162,7 +162,7 @@ export const DatasetsPage: React.FC = () => {
         <div>
           <h1 className="page-title">科研数据集</h1>
           <p className="page-desc">
-            新版本固定成员、分组与可发布内容。历史版本保留原有记录。独立资料的主索引不能当作患者人数。
+            新版本固定成员、分组与可发布内容。历史版本保留原有记录。分组标识包含独立资料，查看数据时会单列已关联患者人数。
           </p>
         </div>
         <div className="page-actions">
@@ -246,7 +246,7 @@ export const DatasetsPage: React.FC = () => {
                         <div className="text-muted" style={{ fontSize: 11.5 }}>{ds.description || "无说明"}</div>
                       </td>
                       <td data-field="样本规模" className="mono">
-                        <div>{ds.stats.patientCount} 个主索引 / {ds.stats.episodeCount} 包</div>
+                        <div>{ds.stats.episodeCount} 个事件 / {ds.stats.patientCount} 个分组标识</div>
                       </td>
                       <td data-field="训练/验证/测试" className="mono">
                         {ds.stats.trainPatients} / {ds.stats.valPatients} / {ds.stats.testPatients}

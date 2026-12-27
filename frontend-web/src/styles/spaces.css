@@ -120,3 +120,11 @@
 .effect h2 {margin:6px 0;font-size:24px}
 .effect select {width:100%}
 @media(max-width:400px){.effect-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.px-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.px-pair>div {max-height:70vh;overflow:auto;background:#101a22;border-radius:6px}
+.px-pair>div>p {position:sticky;top:0;left:0;padding:6px 10px;background:#183342;color:#fff;font-size:13px}
+.px-pair :is(svg,img) {display:block;width:100%;height:auto}
+.px-pair .px-draw {touch-action:none;cursor:crosshair}
+.px-zoom :is(img,svg) {width:220%;max-width:none}
+@media(max-width:680px){.px-pair{grid-template-columns:minmax(0,1fr)}}

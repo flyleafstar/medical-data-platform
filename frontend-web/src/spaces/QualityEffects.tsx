@@ -6,14 +6,15 @@ import { count } from "../types/batches";
 import type { Stats } from "./QualityAdvisor";
 
 type Row={code:string;name:string;before?:Stats;after:Stats;comparable:boolean;reduction:number|null};
-type History={id:number;version:number;date:string;author:string};
+type History={id:number;version:number;date:string;author:string;automatic:boolean};
 type Report={version:number;proof:string;events:number;unlinked:number;baselineId:number|null;
-  history:History[];rows:Row[];activity:Record<string,number>};
+  history:History[];rows:Row[];activity:Record<string,number>;priorTotals?:Record<string,number>;totals:Record<string,number>};
+const measures:Record<string,string>={passed:"质控通过事件",blocked:"阻断事件",unlinked:"待关联记录",copies:"已核准影像副本"};
 const compare=(r:Row)=>!r.before?"基线未记录":!r.comparable?"范围已变化":!r.reduction?"无变化":
   (r.reduction>0?"减少 ":"增加 ")+count(Math.abs(r.reduction))+" 条";
 const ratio=(s:Stats)=>s.records?((s.records-s.hits)*100/s.records).toFixed(1)+"%":"—";
-const title=(b:History)=>"#"+b.id+" · v"+b.version+" · "+b.date.slice(0,16).replace("T"," ")+" · "+b.author;
-const origin="同一批记录，不叠加项目映射";
+const title=(b:History)=>(b.automatic?"建立治理批次 ":"手动保存 ")+"#"+b.id+" · v"+b.version+" · "+b.date.slice(0,16).replace("T"," ")+" · "+b.author;
+const origin="来源回放 · 同一批记录，不叠加项目映射";
 const summary=(s:Stats)=>count(s.hits)+" / "+count(s.records)+" 条，"+count(s.events)+" 次事件，"+count(s.people)+" 人";
 const names={runs:"比对批次",queued:"尚未完成",skipped:"预检保留",compared:"已返回结果",agreed:"与候选一致",suggested:"别名候选",
   held:"模型保留",pending:"待复核",approved:"累计通过",rejected:"已退回",applied:"当前应用",rows:"当前涉及记录"};
@@ -32,11 +33,12 @@ export function QualityEffects({close,editor}:{close:()=>void;editor:boolean}){
   const [busy,wait]=useState(true);
   const [error,warn]=useState("");
   const [note,tell]=useState("");
-  async function load(id=0,proof?:string){
+  async function load(id:number|"latest"="latest",proof?:string){
     wait(true);warn("");tell("");
     try{
       if(proof){
         const saved=await api.data<{id:number;existing?:boolean}>("qc/baseline",{proof});
+        id=saved.id;
         tell((saved.existing?"结果未变，沿用基线 #":"已保存当前基线 #")+saved.id);
       }
       set(await api.data<Report>("qc/effects",id?{baselineId:id}:{}));
@@ -51,7 +53,7 @@ export function QualityEffects({close,editor}:{close:()=>void;editor:boolean}){
     {busy&&<p role="status">正在按相同口径复算…</p>}
     {data&&a&&<div className="sp-stack effect">
       <div><b>项目 v{data.version} · {count(data.events)} 次事件</b>
-        <p>按当前项目全部已关联资料计算，另有 {count(data.unlinked)} 条待关联。各项命中可重叠。</p></div>
+        <p>按项目全部已关联资料计算，另有 {count(data.unlinked)} 条待关联。各项命中可重叠。</p></div>
       <label>选择对照<select value={data.baselineId||0} disabled={busy} onChange={e=>void load(Number(e.target.value))}>
         <option value={0}>{origin}</option>
         {data.history.map(b=><option key={b.id} value={b.id}>{title(b)}</option>)}</select></label>
@@ -61,7 +63,14 @@ export function QualityEffects({close,editor}:{close:()=>void;editor:boolean}){
         <button className="btn-link" disabled={busy} onClick={()=>download(data)}>下载汇总 CSV</button>
       </div>
       {note&&<p className="sp-ok" role="status">{note}</p>}
-      <small>{data.baselineId?"关联记录、事件或患者归属改变时，受影响的检查只展示两侧数字。":"回放只移除本项目审核生效的映射，保留来源声明、关联与其他治理结果。"}</small>
+      <small>{data.baselineId?"关联记录、事件或患者归属改变时，受影响的检查只展示两侧数字。":"未使用历史基线。回放只移除本项目审核生效的映射，保留来源声明、关联与其他治理结果。"}</small>
+      {data.priorTotals&&<div className="sp-stack">
+        <h3>项目汇总 · 基线与当前</h3>
+        <p>以下为两个时点的总量，范围变化会影响数量。各项检查的可比性见下方逐项对照。</p>
+        {Object.entries(measures).map(([key,name])=><div key={key} className="sp-between">
+          <span>{name}</span><strong>{count(data.priorTotals![key])} → {count(data.totals[key])}</strong>
+        </div>)}
+      </div>}
       {labs&&!!labs.after.records&&<div className="qa-impact">
         <b>检验编码格式覆盖率</b>
         <h2>{labs.comparable&&labs.before&&ratio(labs.before)+" → "}{ratio(labs.after)}</h2>

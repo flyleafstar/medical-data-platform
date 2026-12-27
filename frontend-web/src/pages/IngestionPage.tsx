@@ -1,3 +1,4 @@
+import { BatchPreview } from "../spaces/Dashboard";
 import { HospitalFeed } from "../components/HospitalFeed";
 import { NewWorkspaceButton } from "../components/NewWorkspaceButton";
 import { useLedger } from "../components/Ledger";
@@ -414,6 +415,8 @@ export const IngestionPage: React.FC = () => {
                 </div>
               </div>
 
+              {lastUploadedBatch && <BatchPreview key={lastUploadedBatch.batchId} tid={activeTenant.tenantId}
+                batchId={lastUploadedBatch.batchId} name={lastUploadedBatch.packageName}/>}
               {lastUploadedBatch && (
                 <div className="inline-banner info" style={{ marginBottom: 12, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
@@ -706,6 +709,7 @@ export const IngestionPage: React.FC = () => {
                           <button type="button" className="btn-link" onClick={() => setInspectBatch(b)}>
                             查看清单
                           </button>
+                          <Link to={"/?"+new URLSearchParams({tab:"browse",tenantId:activeTenant.tenantId,batchId:b.batchId})}>预览数据</Link>
                           <Link to={catalogLink(activeTenant.tenantId, "ingest", b.batchId)}>管理</Link>
                         </div>
                       </td>

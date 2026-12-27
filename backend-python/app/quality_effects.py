@@ -36,8 +36,9 @@ def activity(ctl, episodes):
     return dict(counts)
 
 
-def snapshot(ctl, mapped=True):
-    state = compute_tenant_multimodal_state(ctl.conn, ctl.tid, apply_mappings=mapped)
+def snapshot(ctl, mapped=True, state=None):
+    if state is None:
+        state = ctl.clinical_state() if mapped else compute_tenant_multimodal_state(ctl.conn, ctl.tid, apply_mappings=False)
     episodes = state["episodes"]
     scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=? ORDER BY rule_code",
                                                 (ctl.tid,)) if "@" in code and supported(code)]
@@ -45,13 +46,16 @@ def snapshot(ctl, mapped=True):
     scope = {d: population(episodes, d) for d in IDENTIFIER}
     for local in {code.partition("@")[2] for code in scoped}:
         scope["LIS@" + local] = population(episodes, "LIS", local)
-    return dict(edition=EDITION, version=ctl.release["version"], stats=stats, scope=scope, events=len(episodes),
+    passed = sum(e["crossModalQcStatus"]=="PASS" for e in episodes)
+    totals = dict(passed=passed, blocked=len(episodes)-passed, unlinked=len(state["orphanRecords"]),
+                  copies=sum(bool(s.get("pixelCopyId")) for e in episodes for s in e["pacsSeriesList"]))
+    return dict(edition=EDITION, version=ctl.release["version"], stats=stats, scope=scope, events=len(episodes), totals=totals,
                 unlinked=len(state["orphanRecords"]), activity=activity(ctl, episodes) if mapped else None)
 
 
 def baselines(ctl):
-    return [dict(id=r[0], date=r[1], version=r[2], author=r[3]) for r in ctl.conn.execute("""
-        SELECT audit_id,created_at,json_extract(diff_summary_json,'$.version'),operator_name
+    return [dict(id=r[0], date=r[1], version=r[2], author=r[3], automatic=bool(r[4])) for r in ctl.conn.execute("""
+        SELECT audit_id,created_at,json_extract(diff_summary_json,'$.version'),operator_name,json_extract(diff_summary_json,'$.automatic')
         FROM audit_chain WHERE tenant_id=? AND action_code='QUALITY_BASELINE' ORDER BY audit_id DESC""", (ctl.tid,))]
 
 
@@ -71,7 +75,10 @@ def handle(ctl, route, body):
     if set(body) - ({"proof"} if save else {"baselineId"}):
         raise RequestError(400, "只可选择本项目的基线或当前试算结果")
     history = baselines(ctl)
-    key = positive_int(body,"baselineId",2**63-1) if "baselineId" in body else None
+    if body.get("baselineId")=="latest":
+        key = history[0]["id"] if history else None
+    else:
+        key = positive_int(body,"baselineId",2**63-1) if "baselineId" in body else None
     before = previous(ctl,key) if key else None
     after = snapshot(ctl)
     proof = fingerprint([ctl.tid, ctl.actor.id, after])
@@ -98,4 +105,5 @@ def handle(ctl, route, body):
         rows.append(dict(code=code,name=name,before=prior,after=current,comparable=same,
                          reduction=prior["hits"]-current["hits"] if same else None))
     return dict(proof=proof, history=history, baselineId=key, version=after["version"], events=after["events"],
-                unlinked=after["unlinked"], activity=after["activity"], rows=rows)
+                unlinked=after["unlinked"], activity=after["activity"], rows=rows,
+                priorTotals=before.get("totals") if key else None, totals=after["totals"])

@@ -51,10 +51,13 @@ def expand_tables(staged):
     return total
 
 
-def parse_csv(raw: bytes, ext=".csv"):
-    reader = csv.DictReader(io.StringIO(decode_text(raw), newline=""),
-                            delimiter="\t" if ext == ".tsv" else ",", strict=True)
+def parse_csv(raw: bytes, ext=".csv", header=1):
+    stream = io.StringIO(decode_text(raw), newline="")
+    delimiter = "\t" if ext == ".tsv" else ","
+    reader = csv.DictReader(stream, delimiter=delimiter, strict=True)
     try:
+        for _ in range(header - 1):
+            next(reader.reader, None)
         headers = [h.strip() for h in (reader.fieldnames or [])]
         if not headers or not all(headers) or len(headers) != len(set(headers)):
             raise ValueError("表头为空或列名重复，请核对后上传")
@@ -88,13 +91,13 @@ def _cell(value, number_format=""):
     return str(value).strip()
 
 
-def _sheet_data(sheet_title, rows, remaining):
+def _sheet_data(sheet_title, rows, remaining, header=1):
     headers = None
     data = []
     for line_number, row in enumerate(rows, 1):
         if len(row) > 2048 or line_number * len(row) > remaining:
             raise ValueError("工作簿过大，请分表导入")
-        if not any(row):
+        if line_number < header or not any(row):
             continue
         if headers is None:
             while row and not row[-1]:
@@ -109,7 +112,7 @@ def _sheet_data(sheet_title, rows, remaining):
     return sheet_title, headers or [], data
 
 
-def read_workbook(raw, ext, expanded_budget=MAX_BYTES):
+def read_workbook(raw, ext, expanded_budget=MAX_BYTES, header=1):
     """Yield each sheet separately. Never guess a missing formula result."""
     remaining = MAX_CELLS
     try:
@@ -129,7 +132,7 @@ def read_workbook(raw, ext, expanded_budget=MAX_BYTES):
                             if any(c.data_type in ("f", "e") for c in row):
                                 raise ValueError("Excel 含公式或错误值，请转为静态数值后上传")
                             yield [_cell(c.value, c.number_format or "") for c in row]
-                    title, headers, rows = _sheet_data(sheet.title, lines(), remaining)
+                    title, headers, rows = _sheet_data(sheet.title, lines(), remaining, header)
                     remaining -= len(headers) * (len(rows) + 1)
                     if headers:
                         yield title, headers, rows
@@ -152,7 +155,7 @@ def read_workbook(raw, ext, expanded_budget=MAX_BYTES):
                                 fmt = book.format_map[book.xf_list[c.xf_index].format_key].format_str
                                 row.append(_cell(v, fmt))
                             yield row
-                    result = _sheet_data(sheet.name, lines(), remaining)
+                    result = _sheet_data(sheet.name, lines(), remaining, header)
                     remaining -= sheet.nrows * sheet.ncols
                     if result[1]:
                         yield result
@@ -260,7 +263,7 @@ def extract_document(raw: bytes, ext: str) -> str:
     return text
 
 
-def logical_files(staged, expanded):
+def logical_files(staged, expanded, header=1):
     """Give each sheet a separate mapping pass but keep the source file intact."""
     for item in staged:
         ext = Path(item["relative_path"]).suffix.lower()
@@ -275,7 +278,7 @@ def logical_files(staged, expanded):
             except zipfile.BadZipFile as exc:
                 raise ValueError("Excel 工作簿格式无效") from exc
         sheets = 0
-        for title, headers, rows in read_workbook(item["bytes"], ext, budget):
+        for title, headers, rows in read_workbook(item["bytes"], ext, budget, header):
             sheets += 1
             yield {**item, "sheet": title, "table": (headers, rows)}
         if not sheets:

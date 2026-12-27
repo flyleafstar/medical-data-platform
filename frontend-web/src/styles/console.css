@@ -1,0 +1,67 @@
+.app-shell.sp-console {
+  --primary:#205ece;--primary-hover:#184da9;--primary-tint:#edf4ff;--primary-border:#b7d2fe;
+  --bg-canvas:#f3f6fb;--text-primary:#142844;--text-secondary:#50627a;--text-muted:#61748d;
+  --border-default:#dfe6ef;--border-light:#ebf0f6;
+  font-family:"Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif
+}
+.sp-console .app-sidebar{background:#102442}
+.sp-console .sidebar-brand{gap:12px;text-decoration:none}
+.sp-console .brand-title{letter-spacing:.04em;font-size:17px}
+.sp-console .brand-sub{color:#9db4d4;font-size:11px;letter-spacing:.12em}
+.sp-console .sidebar-group-label{color:#8ea6c8;letter-spacing:.1em;font-size:11px;padding-top:18px}
+.sp-console .nav-item{color:#d5e0ef;gap:13px;border-radius:7px;font-weight:450}
+.sp-console .nav-icon{color:#9db4d5}
+.sp-console .nav-item:hover{background:#1b365b;color:white}
+.sp-console .nav-item.active{background:#2562d6;color:#fff;font-weight:600}
+.sp-console .nav-item.active:before{display:none}
+.sp-console .sidebar-footer a{display:flex;align-items:center;gap:12px;color:#cbd8ee}
+.sp-console .sidebar-footer a span{margin-left:auto}
+.sp-console .app-topbar{height:56px;border-bottom:1px solid var(--border-default)}
+.sp-console .app-topbar a{text-decoration:none}
+.sp-user-avatar{display:grid;place-items:center;border-radius:50%;width:29px;height:29px;background:#e6eeff;color:#2456ba;font-weight:600}
+.sp-frame .sp-body{max-width:1440px;gap:16px;padding-top:21px;letter-spacing:0}
+.sp-frame .sp-box{border-radius:11px;padding:18px 21px;box-shadow:0 2px 5px #12305704}
+.sp-console :is(.btn,select,input[type=search]){border-radius:6px}
+.sp-console .btn-primary{background:var(--primary);border-color:var(--primary)}
+.sp-console .btn-primary:hover{background:var(--primary-hover)}
+.sp-console :is(button,a,input,select,summary):focus-visible{outline:2px solid #4383e7;outline-offset:2px}
+.sp-steps{display:flex;align-items:stretch;padding:0;border:1px solid var(--border-default);border-radius:9px;background:white;overflow:hidden}
+.sp-steps>*{flex:1;min-width:0;position:relative;font-size:13px;padding:10px 6px;display:flex;align-items:center;justify-content:center;gap:9px}
+.sp-frame .app-content .sp-steps a{color:#3d5372;text-decoration:none}
+.sp-steps b{display:grid;place-items:center;border-radius:50%;width:21px;height:21px;background:#eaf0f8;font-size:12px}
+.sp-steps>span{color:#667994;background:#f7f9fc}
+.sp-frame .app-content .sp-steps a:is(:hover,[aria-current]){background:#eaf2ff;color:#1a58c2;font-weight:600}
+.sp-steps a[aria-current] b{background:#2764d9;color:white}
+.sp-steps>:not(:last-child):after{content:"";position:absolute;right:-3px;top:calc(50% - 4px);width:7px;height:7px;transform:rotate(45deg);border:solid #a7bad3;border-width:1.5px 1.5px 0 0;z-index:1}
+@media(min-width:821px){
+ .sp-console .app-sidebar{width:206px}
+ .sp-console .sidebar-nav{padding:4px 12px 20px;overflow:auto}
+ .sp-frame .app-content{padding:0 clamp(18px,2vw,34px) 36px}
+}
+@media(max-width:820px){
+ .sp-console .sidebar-brand svg{width:26px;height:26px}
+ .sp-frame .sp-body{gap:12px;padding-top:15px}
+ .sp-frame .sp-box{padding:15px}
+ .sp-frame .app-topbar{height:auto;min-height:44px}
+ .sp-frame .sp-crumb{min-width:0}
+}
+@media(max-width:620px){
+ .sp-steps>*{flex-direction:column;gap:3px;font-size:11px;padding:7px 1px}
+ .sp-steps>:not(:last-child):after{width:5px;height:5px;top:15px}
+ .sp-frame .app-topbar .sp-row{gap:6px;justify-content:start}
+ .sp-frame .app-topbar .sp-row button{margin-left:auto}
+ .sp-frame .app-topbar .sp-row>span:nth-child(2){flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .sp-frame .app-topbar .sp-crumb{display:none}
+ .sp-console .sidebar-nav{padding-bottom:8px}
+}
+@media(min-width:1181px) and (max-height:840px){
+ .sp-frame .sp-body:has(.dash-meta){gap:12px;padding-top:14px}
+ .sp-frame :is(.dash-grid .sp-box,.dash-records){padding:14px 18px;gap:9px}
+ .sp-frame .dash-numbers>a{padding:10px 16px}
+ .sp-frame .dash-numbers strong{font-size:29px}
+ .sp-frame .dash-bars{gap:6px}
+ .sp-frame .dash-hist{min-height:139px;--hist-height:98px}
+ .sp-frame .dash-compare a.dash-ring{width:82px}
+ .sp-frame .dash-checks>a{padding:5px 0}
+ .sp-frame .dash-table :is(th,td){padding:8px}
+}

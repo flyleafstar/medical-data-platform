@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
 import type { ResearchProps } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { count } from "../types/batches";
 import { Frame } from "./Frame";
+import { Dashboard } from "./Dashboard";
 import { ScopeEditor, empty } from "./Scope";
-import { auth, duties, path, type Entry, type Home, type Schema, type Step } from "./model";
+import { auth, duties, overview, path, projectMenu, type Menu, type Entry, type Home, type Schema, type Step } from "./model";
 
 function NewProject({schema}:{schema:Schema}){
   const navigate=useNavigate();
@@ -43,12 +44,15 @@ function next(w:Entry):[Step,string] {
   if(w.authorization!=="APPROVED")return ["manage",auth[w.authorization]];
   if(!w.available)return ["manage","已到期或来源失效"];
   if(w.projectDuty==="READ")return ["versions","查看已发布版本"];
+  if(w.intakeReviews)return ["govern",w.intakeReviews+" 张异常单待审"];
+  if(w.pixelReviews)return ["govern",w.pixelReviews+" 个影像副本待审"];
   if(w.mappingReviews)return ["govern",w.mappingReviews+" 条映射待审"];
   if(w.qualityReviews)return ["govern",w.qualityReviews+" 条质控规则待审"];
   if(w.exportReviews)return ["delivery","导出待审"];
   if(w.projectDuty==="RESEARCH")return ["extract","科研取数"];
   if(w.jobState==="SUBMITTED")return ["fusion","统一复核"];
   if(w.projectDuty==="REVIEW"&&w.draftCount)return ["versions","版本待审"];
+  if(!w.job&&w.projectDuty==="REVIEW")return ["govern","查看治理进度"];
   if(!w.job)return ["intake",w.batchCount?"选择治理范围":"待接入"];
   if(w.jobState!=="APPROVED")return w.jobPhase==="FUSION"?["fusion","待融合"]:["govern",w.jobState==="RETURNED"?"退回处理":"待治理"];
   if(w.publishedCount||w.draftCount)return ["versions","查看版本"];
@@ -62,6 +66,8 @@ export default function ProjectHome(props:ResearchProps){
   const [error,warn]=useState("");
   const [query,search]=useState("");
   const [params]=useSearchParams();
+  const {state}=useLocation();
+  const navigate=useNavigate();
   const role=props.session.user.role;
   const editor=["ADMIN","OPERATOR"].includes(role);
   useEffect(()=>{
@@ -74,11 +80,72 @@ export default function ProjectHome(props:ResearchProps){
   const tasks=projects.filter(w=>w.myTaskCount||w.reviewCount||w.authorization==="RETURNED"&&w.projectDuty==="OWNER");
   const first=role==="REVIEWER"||projects.some(w=>w.projectDuty==="GOVERN")&&!projects.some(w=>w.projectDuty==="RESEARCH")?"tasks":"projects";
   const keys=Object.keys(tabs).filter(k=>editor||k!=="new");
-  const tab=keys.includes(params.get("tab")||"")?params.get("tab")!:first;
+  const requested=params.get("tab")||"overview";
+  const tab=keys.includes(requested)?requested:requested==="work"?first:requested==="browse"?"browse":"overview";
+  const home=["overview","browse"].includes(tab);
+  const remember="lingshu.source."+props.session.user.id;
+  const usable=(w:Entry)=>!w.sourceUnavailable&&(w.projectId?w.available:role!=="VIEWER"||!!w.caseCount||!!w.datasetCount);
+  const live=all.filter(usable);
+  const target=params.get("tenantId");
+  let previous="";
+  try {previous=sessionStorage.getItem(remember)||"";}catch {/* 可禁用浏览器存储 */}
+  const active=target?all.find(w=>w.tenantId===target):live.find(w=>w.tenantId===previous)||
+    live.find(w=>w.projectId&&(w.batchCount||w.publishedCount))||live.find(w=>!w.isSample&&w.caseCount)||live[0]||all[0];
+  const tid=active?.tenantId||"";
+  useEffect(()=>{
+    if(home&&tid)try {sessionStorage.setItem(remember,tid);}catch {/* 仅保留地址中的选择 */}
+  },[home,remember,tid]);
+  if(requested==="images"){
+    if(!data&&!error)return <p role="status">正在定位数据…</p>;
+    const p=new URLSearchParams(params);
+    const datasetId=p.get("datasetId")||(state?.tenantId===target&&state.datasetId);
+    const slides=p.get("kind")==="slides"||(!p.has("kind")&&!active?.imaging?.series&&active?.imaging?.slides);
+    p.set("view",active?.oncologyStudy==="msk"?"assessed":slides&&!active?.oncologyStudy?"slides":"series");
+    if(datasetId){
+      p.delete("tab");p.set("datasetId",datasetId);
+      return <Navigate replace to={(active?.oncologyStudy?"/oncology?":"/datasets?")+p}/>;
+    }
+    p.set("tab","browse");
+    return <Navigate replace to={"/?"+p}/>;
+  }
+  const title=tab==="browse"?"数据浏览":home?"数据总览":tabs[tab];
+  const menu:Menu=active?.projectId?projectMenu(tid,active.projectDuty,usable(active)):[["数据总览",overview(tid)]];
+  if(active&&!active.projectId&&usable(active)){
+    const suffix="?tenantId="+encodeURIComponent(tid);
+    menu.push(["数据浏览",overview(tid,"browse")]);
+    if(active.oncologyStudy){
+      if(role!=="VIEWER")menu.push(["接入与质控","/ingestion"+suffix]);
+      menu.push(["全病程专题","/oncology"+suffix]);
+    }else{
+      if(editor)menu.push(["数据接入","/ingestion"+suffix],["数据治理","/quality"+suffix],["数据融合","/fusion"+suffix]);
+      if(role!=="VIEWER")menu.push(["标准映射","/governance"+suffix]);
+    }
+    menu.push(["科研数据集","/datasets"+suffix],["发布与导出","/release"+suffix]);
+  }
+  for(const key of keys)menu.push([tabs[key],"/?tab="+key+(tid?"&tenantId="+encodeURIComponent(tid):"")]);
   const history=tab==="history";
   const list=history?all.filter(w=>!w.projectId):tab==="tasks"?tasks:projects;
   const shown=list.filter(w=>[w.hospitalName,w.ownerName,w.tenantCode].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
-  return <Frame {...props} current={tabs[tab]} title={tabs[tab]} menu={keys.map(k=>[tabs[k],"/?tab="+k])}>
+  if(home)return <Frame {...props} current={title} title={title} menu={menu}>
+    <div className="sp-between dash-title"><h1>{title}</h1>
+      {data&&<label>当前数据
+        <select aria-label="切换项目或科研库" value={tid} onChange={e=>navigate(overview(e.target.value,tab))}>
+          {!active&&<option value="">请选择可用数据</option>}
+          {["我的项目","历史科研库","示例库"].map((name,i)=><optgroup label={name} key={name}>
+            {all.filter(w=>i===0?w.projectId:!w.projectId&&!!w.isSample===(i===2)).map(w=>
+              <option value={w.tenantId} key={w.tenantId} disabled={w.sourceUnavailable}>{w.hospitalName}{!usable(w)?" · 暂不可用":""}</option>)}
+          </optgroup>)}
+        </select></label>}
+    </div>
+    {error?<div role="alert">{error} <button onClick={()=>location.reload()}>重试</button></div>:
+      !data?<p role="status">读取项目和科研库…</p>:active&&usable(active)?
+      <Dashboard key={tid} staff={role!=="VIEWER"} entry={active} menu={menu} next={next} browse={tab==="browse"}/>:
+      <section className="sp-box sp-stack"><h2>{active?.hospitalName||"请选择有权限的项目或科研库"}</h2>
+        <p>{active?.sourceUnavailable?"来源批次已失效，请联系负责人。":active?.projectId?"项目尚未获批、已暂停或到期。":"当前没有可查看的数据，请切换来源。"}</p>
+        <Link to={active?.projectId?path(tid,"manage"):"/?tab=projects"}>查看我的项目 →</Link>
+      </section>}
+  </Frame>;
+  return <Frame {...props} current={title} title={title} menu={menu}>
     <div className="sp-between">
       <div><h1>{tabs[tab]}</h1><p>{history?"原有数据、发布状态和导出凭据在原库保留。":
         tab==="new"?"每个项目有独立成员、接入批次和数据集版本。":
@@ -96,6 +163,7 @@ export default function ProjectHome(props:ResearchProps){
         const url=history?"/"+legacy+"?tenantId="+encodeURIComponent(w.tenantId):w.mappingReviews?"/governance?"+new URLSearchParams({tenantId:w.tenantId,pending:"1"}):path(w.tenantId,step);
         return <div className="sp-list-row" key={w.tenantId}>
           <div><Link className="sp-name" to={history?url:path(w.tenantId,w.projectDuty==="READ"?"versions":"manage")}>{w.hospitalName}</Link>
+            {usable(w)&&<Link className="dash-open" to={overview(w.tenantId)}>看数据 →</Link>}
             <p>{w.tenantCode}　{history?w.isSample?"示例库":"历史库":duties[w.projectDuty]}{w.due?" · 截至 "+w.due:""}</p></div>
           <div>{history?count(w.caseCount)+(w.oncologyStudy?" 人":" 次事件"):w.projectDuty==="READ"||w.projectDuty==="RESEARCH"?
             count(w.publishedCount)+" 个发布版":count(w.batchCount)+" 个接入批次"}

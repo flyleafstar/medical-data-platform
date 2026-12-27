@@ -64,6 +64,18 @@ def _pixels(ds, index):
     return frame
 
 
+def _anatomy(ds):
+    body = str(ds.get("BodyPartExamined") or "").strip()
+    if body or ds.Modality != "CT":
+        return body
+    # Only infer a single region when both descriptions agree. Never copy free text.
+    for tag in ("StudyDescription", "ProtocolName"):
+        words = set(re.findall(r"[^\W\d_]+", str(ds.get(tag, "")).upper()))
+        if not words.intersection({"CHEST", "THORAX"}) or words - {"CT", "CTA", "CTPA", "PE", "CHEST", "THORAX"}:
+            return ""
+    return "CHEST"
+
+
 def inspect_dicom(raw, rel, remaining=MAX_DECODED_BYTES):
     try:
         ds = _read(raw)
@@ -127,12 +139,15 @@ def inspect_dicom(raw, rel, remaining=MAX_DECODED_BYTES):
             "rel": rel, "frames": frames, "decoded_bytes": decoded_bytes, "hdr": viewer, "uid": str(ds.SOPInstanceUID),
             "study": str(ds.StudyInstanceUID), "series": str(ds.SeriesInstanceUID),
             "patient": str(ds.get("PatientID", "")).strip(), "issuer": str(ds.get("IssuerOfPatientID", "")),
+            "sex": str(ds.get("PatientSex") or "").strip(),
+            "studyDescription": str(ds.get("StudyDescription") or "").strip(),
             "position": [float(v) for v in pos] if distance is not None else None,
             "orientation": [float(v) for v in ori] if distance is not None else None,
             "reference": str(ds.get("FrameOfReferenceUID", "")),
-            "studyDate": study_date, "location": distance, "instance": int(ds.get("InstanceNumber") or 0),
+            "studyDate": study_date, "hasStudyDate": bool(ds.get("StudyDate")), "location": distance, "instance": int(ds.get("InstanceNumber") or 0),
             "desc": str(ds.get("SeriesDescription") or ds.get("ProtocolName") or ds.Modality),
-            "anatomy": str(ds.get("BodyPartExamined", "")),
+            "anatomy": _anatomy(ds),
+            "contrast": str(ds.get("ContrastBolusAgent") or "").strip(),
             "laterality": {"L": "LEFT", "R": "RIGHT", "B": "BILATERAL"}.get(
                 str(ds.get("ImageLaterality") or ds.get("Laterality") or ""), "UNPAIRED"),
             "burned": ds.get("BurnedInAnnotation", "") != "NO",

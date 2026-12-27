@@ -16,7 +16,15 @@ export default defineConfig({
   },
   optimizeDeps: {
     exclude: ["@cornerstonejs/dicom-image-loader"],
-    include: ["dicom-parser"],
+    // DICOM loader 的 worker 需要保留原路径，CommonJS 解码器单独转为 ES 模块。
+    include: [
+      "dicom-parser",
+      "@cornerstonejs/codec-charls/decodewasmjs",
+      "@cornerstonejs/codec-libjxl/decodewasmjs",
+      "@cornerstonejs/codec-libjpeg-turbo-8bit/decodewasmjs",
+      "@cornerstonejs/codec-openjpeg/decodewasmjs",
+      "@cornerstonejs/codec-openjph/wasmjs",
+    ],
   },
   server: {
     host: "127.0.0.1",
@@ -45,6 +53,7 @@ export default defineConfig({
             return "echarts";
           }
           if (
+            id.includes("vite/preload-helper") ||
             id.includes("node_modules/react") ||
             id.includes("node_modules/react-dom") ||
             id.includes("node_modules/react-router")

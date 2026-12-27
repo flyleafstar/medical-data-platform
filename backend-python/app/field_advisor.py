@@ -66,8 +66,10 @@ def business_words(header):
 def history(ctl, domain):
     """Use only explicit template columns actually imported into this project."""
     seen = defaultdict(Counter)
-    rows = ctl.conn.execute("""SELECT manifest_json FROM import_batches
-        WHERE tenant_id=? AND parsed_record_cnt>0 AND instr(manifest_json,'"templateId"')""", (ctl.tid,))
+    rows = ctl.conn.execute("""SELECT manifest_json FROM import_batches b
+        WHERE b.tenant_id=? AND instr(manifest_json,'"templateId"')
+        AND (parsed_record_cnt>0 OR EXISTS (SELECT 1 FROM intake_holds h
+            WHERE h.tenant_id=b.tenant_id AND h.batch_id=b.batch_id))""", (ctl.tid,))
     for raw, in rows:
         for file in json.loads(raw):
             for sheet in file.get("sheets", [file]):

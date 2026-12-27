@@ -72,9 +72,10 @@ function ResearchWorkspace(props: ResearchProps) {
   const path = pathname.replace(/^\/|\/$/g, "");
   if(!path || path==="home")return <Suspense fallback={<p role="status">正在读取项目…</p>}><ProjectHome {...props}/></Suspense>;
   const directory = path==="flow" || props.session.user.role !== "VIEWER" && (!path || path.split("/")[0]==="annotation" || Object.keys(centers).includes(path));
-  const mode = directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity"].includes(path) ? "catalog" : "tools";
-  const tenant = new URLSearchParams(search).get("tenantId");
-  return <PlatformProvider {...props} key={mode + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
+  const params = new URLSearchParams(search);
+  const mode = path==="flow" && ["versions","delivery"].includes(params.get("step")||"") ? "versions" : directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity"].includes(path) ? "catalog" : "tools";
+  const tenant = params.get("tenantId");
+  return <PlatformProvider {...props} key={(path === "release" ? path : mode) + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
     <ResearchRoutes />
   </PlatformProvider>;
 }

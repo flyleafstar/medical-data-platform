@@ -4,7 +4,7 @@ import { count } from "../types/batches";
 import { useFlow } from "./Flow";
 import { Contents, DataTable } from "./DataTable";
 import { Fields } from "./Scope";
-import { describe, domains, rows, type Cohort, type Preview, type Selection } from "./model";
+import { describe, domains, population, rows, type Cohort, type Preview, type Selection } from "./model";
 
 function CriteriaForm({select}:{select:(id:string)=>void}){
   const {s,p,run}=useFlow();
@@ -31,7 +31,7 @@ function CriteriaForm({select}:{select:(id:string)=>void}){
   return <form className="sp-box sp-stack" onSubmit={find} onChange={e=>{
     if((e.target as HTMLInputElement).name!=="name")show(undefined);
   }}>
-    <h2>1　筛选患者，保存入组名单</h2>
+    <h2>1　筛选患者或独立资料，保存入组名单</h2>
     <div className="sp-grid">
       <label>按记录类型筛选<select value={domain} onChange={e=>set(e.target.value)}>
         {Object.keys(schema).map(d=><option key={d} value={d}>{domains[d]}</option>)}
@@ -53,7 +53,7 @@ function CriteriaForm({select}:{select:(id:string)=>void}){
       </>}
       <button className="btn" value="preview" formNoValidate>预览入组</button>
     </div>
-    {stats&&<div className="sp-strip"><strong>{count(stats.patients)} 人 · {count(stats.events)} 次事件 · {count(stats.hits)} 条命中记录</strong>
+    {stats&&<div className="sp-strip"><strong>{population(stats)} · {count(stats.hits)} 条命中记录</strong>
       <span>{describe(stats.criteria)}</span></div>}
     <div className="sp-row sp-divider">
       <label className="sp-grow">名单名称<input name="name" placeholder="填入名称后保存，仅固定入组范围" required maxLength={80}/></label>
@@ -85,11 +85,11 @@ function SelectionForm({list}:{list:Cohort}){
   }
   return <div className="sp-stack">
     <div className="sp-strip">
-      <span>{describe(c)}　{count(list.patients)} 人 · {count(list.events)} 次事件 · {count(list.hits)} 条命中</span>
+      <span>{describe(c)}　{population(list)} · {count(list.hits)} 条命中</span>
       {schema[c.domain].some(f=>f==="personId"||f==="episodeId")&&
         <button className="btn btn-sm" onClick={()=>show(!detail)}>{detail?"收起名单":"查看名单"}</button>}
     </div>
-    {detail&&<Contents id={list.id} participants/>}
+    {detail&&<Contents id={list.id} participants={p}/>}
     <div className="sp-grid">
       <label>取数类型<select value={spec.domain} onChange={e=>change({domain:e.target.value,fields:[],rows:""})}>
         {Object.keys(schema).map(d=><option key={d} value={d}>{domains[d]}</option>)}
@@ -107,6 +107,7 @@ function SelectionForm({list}:{list:Cohort}){
       <label>取数截止日<input type="date" value={spec.end} onChange={e=>change({end:e.target.value})}/></label>
     </div>}
     <strong>交付字段 · 已选 {spec.fields.length} 个</strong>
+    {spec.fields.includes("pixelCopyId")&&<p className="sp-warn">所选序列须全部完成像素复核。双审通过后，ZIP 包含研究用 PNG，表格仅列副本编号。</p>}
     <Fields allowed={schema[spec.domain]} value={spec.fields} onChange={fields=>change({fields})}/>
     <div className="sp-row">
       <button className="btn btn-primary" disabled={!complete} onClick={check}>预览取数</button>
@@ -118,7 +119,7 @@ function SelectionForm({list}:{list:Cohort}){
       void run(()=>api.projects("freeze",{...body,...form,preview:preview.proof,confirm:true}),"已冻结新版本，等待独立发布","versions");
     }}>
       <h2>3　核对并冻结版本</h2>
-      <p>共 {count(preview.patients)} 人 · {count(preview.events)} 次事件 · <strong>{count(preview.total)} 行</strong>，下方展示前 {preview.rows.length} 行。</p>
+      <p>共 {population(preview)} · <strong>{count(preview.total)} 行</strong>，下方展示前 {preview.rows.length} 行。</p>
       <DataTable data={preview}/>
       <div className="sp-row">
         <label className="sp-grow">数据集名称<input required name="name" defaultValue={list.name} maxLength={80}/></label>

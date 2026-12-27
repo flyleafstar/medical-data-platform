@@ -7,6 +7,7 @@ import json
 import sqlite3
 import uuid
 from dataclasses import dataclass
+from functools import cached_property
 
 from app.dataset_service import export_dataset_artifact, get_research_dataset_detail
 from app.db import ResearchDatabase
@@ -90,6 +91,25 @@ class Controls:
     def published(self):
         return self.release["status"] == "PUBLISHED"
 
+    @property
+    def view(self):
+        scope = (self.tid, self.actor.id, self.actor.role, self.space["duty"] if self.space else None,
+                 self.release["version"], self.release["status"])
+        return self.db.projection(self.conn, scope)
+
+    def clinical_state(self):
+        view = self.view
+        if "clinical" not in view:
+            view["clinical"] = compute_tenant_multimodal_state(self.conn, self.tid)
+        return view["clinical"]
+
+    @cached_property
+    def unlinked_events(self):
+        from app.identity import episode_id
+        return {episode_id(self.tid, row[0]) for row in self.conn.execute(
+            """SELECT syxh FROM raw_visits WHERE tenant_id=? AND channel='ASSET'
+               AND id_card='UNLINKED_' || syxh""", (self.tid,))}
+
     def _revoke_exports(self):
         self.conn.execute(
             """UPDATE controlled_exports SET status='REVOKED', artifact=NULL
@@ -123,7 +143,7 @@ class Controls:
                 "SELECT count(*) FROM oncology_patients WHERE tenant_id=?", (self.tid,)
             ).fetchone()[0]
         elif self.published or not public:
-            state = computed_state if computed_state is not None else compute_tenant_multimodal_state(self.conn, self.tid)
+            state = computed_state if computed_state is not None else self.clinical_state()
             episodes = state["episodes"]
             if not public:
                 counts["openBlockers"] = sum(
@@ -216,7 +236,7 @@ class Controls:
             raise RequestError(409, "申请与当前发布版本不符，请刷新")
         if self.space:
             from app.version_release import artifact, load
-            raw = artifact(*load(self,ds_id), fmt)
+            raw = artifact(*load(self,ds_id), fmt, self)
             ds = self.conn.execute("SELECT name,version_tag AS versionTag FROM research_datasets WHERE tenant_id=? AND dataset_id=?",
                                    (self.tid,ds_id)).fetchone()
         else:

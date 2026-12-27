@@ -18,7 +18,7 @@ from typing import Any
 
 from pypdf import PdfWriter
 
-from app import asset_events, file_inputs, mimic_import
+from app import asset_events, file_inputs, mimic_import, study_intake
 from app.dicom_input import MAX_DECODED_BYTES, inspect_dicom
 from app.slide_service import SLIDE_EXTENSIONS, inspect_slide
 from app.ai_bridge import load_ai_module
@@ -353,6 +353,46 @@ def preview_csv_headers_with_ai(
     }
 
 
+def separate_labs(labs, patients, holds):
+    linked = []
+    for lab in labs:
+        if "observed" not in lab:  # MIMIC adapter already checked both keys.
+            linked.append(lab)
+            continue
+        visit, patient = lab["syxh"], lab["pat_id_card"]
+        if not lab["exam_date"]:
+            reason = "DATE"
+        elif visit in patients and patient and patients[visit] != patient:
+            reason = "CONFLICT"
+        elif visit in patients:
+            linked.append(lab)
+            continue
+        else:
+            reason = "VISIT" if visit else "WINDOW"
+        holds.append((lab["lab_id"],reason,lab["source_row"],patient,lab["observed"],lab))
+    return linked
+
+
+def insert_lab(conn, tenant_id, batch_id, lb, ts):
+    inserted = conn.execute(
+        """
+        INSERT INTO raw_labs (
+            lab_id, tenant_id, batch_id, syxh, pat_id_card, exam_date, local_code, local_name,
+            loinc_code, loinc_std_name, val, val_text, unit, ref_range, range_low, range_high, abnormal_flag, created_at, source_record_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, source_record_id) WHERE source_record_id <> '' DO NOTHING
+        """,
+        (
+            lb["lab_id"], tenant_id, batch_id, lb["syxh"], lb["pat_id_card"], lb["exam_date"],
+            lb["local_code"], lb["local_name"], lb["loinc_code"], lb["loinc_std_name"], lb["val"],
+            lb["val_text"], lb["unit"], lb["ref_range"], lb["range_low"], lb["range_high"], lb["abnormal_flag"], ts,
+            lb.get("source_record_id", ""),
+        ),
+    )
+    if not inserted.rowcount:
+        raise ValueError("该科研库已导入相同的检验记录编号，已取消本批导入")
+
+
 def ingest_uploaded_files(
     db: ResearchDatabase,
     tenant_id: str,
@@ -365,6 +405,8 @@ def ingest_uploaded_files(
     template_name: str = "",
     custom_mapping_override: dict[str, str] | None = None,
     operator: str = "林主治医师",
+    profile: str = "",
+    header: int = 1,
 ) -> dict[str, Any]:
     """真实落盘、解压、分拣解析多模态文件，并持久化写入 SQLite 科研库."""
     if not file_items:
@@ -374,6 +416,9 @@ def ingest_uploaded_files(
     with db.session() as conn:
         batch_id = f"BATCH_{dt.datetime.now():%Y%m%d}_{uuid.uuid4().hex}"
 
+        # Folder, API and template uploads to a project use the same quarantine as preflight.
+        if not profile and conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?",(tenant_id,)).fetchone():
+            profile = "general"
         # 若指定了模板 ID，读取其列映射规则
         custom_map = custom_mapping_override or {}
         if not isinstance(custom_map, dict) or not all(isinstance(v, str) for v in custom_map.values()):
@@ -418,18 +463,24 @@ def ingest_uploaded_files(
         remaining_dicom = MAX_DECODED_BYTES
         pathology_files: list[dict[str, Any]] = []
 
+        paired = profile in ("ar","ny")
+        sheets, holds = [], []
         existing_mimic = {key for key, row in existing.items() if row["channel"] == "MIMIC_IV"}
         staged_files, mimic_stats = mimic_import.collect(
-            staged_files, batch_id, new_visits, new_labs, manifest, visit_patients, modalities_found, existing_mimic
+            staged_files, batch_id, new_visits, new_labs, manifest, visit_patients, modalities_found, existing_mimic,
+            holds if profile else None
         )
-        for idx, sf in enumerate(file_inputs.logical_files(staged_files, expanded)):
+        for idx, sf in enumerate(file_inputs.logical_files(staged_files, expanded, header)):
             rel = sf["relative_path"]
             ext = sf.get("table_ext") or Path(rel).suffix.lower()
             raw_bytes: bytes = sf["bytes"]
             size = sf["size"]
 
             if ext in (".csv", ".tsv", ".xlsx", ".xls"):
-                headers, rows = sf.get("table") or file_inputs.parse_csv(raw_bytes, ext)
+                headers, rows = sf.get("table") or file_inputs.parse_csv(raw_bytes, ext, header)
+                if paired:
+                    sheets.append((sf,headers,rows))
+                    continue
                 name = sf.get("sheet", Path(rel).name)
                 use = bool(custom_map) and all(c in headers for c, target in custom_map.items() if target)
                 if use and strict and set(headers) != set(custom_map):
@@ -499,6 +550,7 @@ def ingest_uploaded_files(
                                 "address": _v("address"),
                                 "dept_name": _v("dept_name") or "未知",
                                 "admit_date": admit,
+                                "admitted": _v("admit_date"), "discharged": _v("discharge_date"),
                                 "discharge_date": disch,
                                 "local_diag_code": _v("local_diag_code"),
                                 "local_diag_name": diag_name,
@@ -547,7 +599,8 @@ def ingest_uploaded_files(
                                 "lab_id": f"{batch_id}_L{idx}_{r_idx + 1:03d}",
                                 "syxh": _l("syxh"),
                                 "pat_id_card": _l("pat_id_card"),
-                                "exam_date": _required_date(_l("exam_date"), "检验日期"),
+                                "exam_date": normalize_date_str(_l("exam_date"), "") if profile else _required_date(_l("exam_date"), "检验日期"),
+                                "observed": _l("exam_date"), "source_row": r_idx + header + 1,
                                 "local_code": local_code,
                                 "local_name": local_name,
                                 "loinc_code": loinc_code or "LOINC-UNMAPPED",
@@ -624,6 +677,7 @@ def ingest_uploaded_files(
                                 "study_date": _required_date(_p("study_date"), "检查日期"),
                                 "study_uid": remapped_uid,
                                 "series_uid": series_uid,
+                                "has_series_uid": bool(_p("series_uid")),
                                 "modality": norm["modality_code"],
                                 "raw_series_desc": raw_desc,
                                 "std_protocol_code": norm["std_protocol_code"],
@@ -727,6 +781,20 @@ def ingest_uploaded_files(
 
         if custom_map and not applied:
             raise ValueError("没有表格匹配所选模板的全部映射列，未导入。请核对表头和模板")
+        linked = {}
+        if paired:
+            if mimic_stats or pathology_files or raw_text_docs or any(e["modality"]!="PACS" for e in manifest):
+                raise ValueError("原表配对仅接受指定临床表及 DICOM 原片")
+            incompatible = {v["id_card"] for v in existing.values() if v["channel"]!="TCIA_"+profile.upper()}
+            if any(d["patient"] in incompatible for d in dcm_files):
+                raise ValueError("本项目其他来源已有相同患者编号，请核对来源后再接入")
+            linked = study_intake.attach(profile, sheets, dcm_files, tenant_id, batch_id, visit_patients,
+                                         new_visits, new_emrs, holds, manifest)
+            modalities_found.add("HIS")
+            if new_emrs:
+                modalities_found.add("EMR")
+        if profile and not paired:
+            new_labs = separate_labs(new_labs, visit_patients, holds)
         manifest = file_inputs.group_manifest(manifest)
         candidates = list(new_visits)
         # 同一就诊号不能跨患者。独立的检验、影像索引不凭空生成 HIS 就诊。
@@ -759,7 +827,15 @@ def ingest_uploaded_files(
                 doc["syxh"], patient = owner["syxh"], owner["id_card"]
             doc["pat_id_card"] = patient
         new_emrs.extend(asset_events.attach_documents(raw_text_docs, new_visits, batch_id, candidates))
-        asset_events.attach_series(dcm_files, tenant_id, batch_id, new_visits, candidates, new_pacs, existing)
+        asset_events.attach_series(dcm_files, tenant_id, batch_id, new_visits, candidates, new_pacs, existing, linked)
+        # Match the file to its index first. Generated placeholders are not source identifiers.
+        uids = [p["series_uid"] for p in new_pacs if p["storage_rel_path"] or p.get("has_series_uid")]
+        if uids and conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?", (tenant_id,)).fetchone():
+            if len(set(uids)) != len(uids) or conn.execute("""
+                SELECT 1 FROM raw_pacs_series WHERE tenant_id=?
+                AND series_uid IN (SELECT value FROM json_each(?)) LIMIT 1
+            """, (tenant_id, json.dumps(uids))).fetchone():
+                raise ValueError("本项目或本批次已有相同的影像序列 UID，请去重后再接入")
         asset_events.attach_slides(pathology_files, tenant_id, batch_id, new_visits, candidates)
 
         # 全部写入 SQLite 科研库
@@ -781,24 +857,23 @@ def ingest_uploaded_files(
                 ),
             )
 
+        for v in candidates:
+            if v.get("admitted") and v.get("discharged"):
+                conn.execute("INSERT INTO visit_times VALUES (?,?,?,?)",
+                             (tenant_id,v["syxh"],v["admitted"],v["discharged"]))
+        if mimic_stats:
+            prior = {r[0] for r in conn.execute("SELECT record_id FROM intake_holds WHERE tenant_id=?",(tenant_id,))}
+            if any(lab.get("source_record_id") in prior for lab in new_labs) or any(r[0] in prior for r in holds):
+                raise ValueError("本项目已有相同的检验复核记录，请勿重复接入")
+        for rid,reason,line,patient,observed,payload in holds:
+            if rid.startswith("MIMIC_IV:") and conn.execute(
+                "SELECT 1 FROM raw_labs WHERE tenant_id=? AND source_record_id=?", (tenant_id,rid)).fetchone():
+                raise ValueError("同一检验已入库，不能再次进入复核")
+            conn.execute("""INSERT INTO intake_holds
+                (tenant_id,batch_id,record_id,origin,source_row,patient,observed,payload)
+                VALUES (?,?,?,?,?,?,?,?)""",(tenant_id,batch_id,rid,reason,line,patient,observed,json.dumps(payload)))
         for lb in new_labs:
-            inserted = conn.execute(
-                """
-                INSERT INTO raw_labs (
-                    lab_id, tenant_id, batch_id, syxh, pat_id_card, exam_date, local_code, local_name,
-                    loinc_code, loinc_std_name, val, val_text, unit, ref_range, range_low, range_high, abnormal_flag, created_at, source_record_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(tenant_id, source_record_id) WHERE source_record_id <> '' DO NOTHING
-                """,
-                (
-                    lb["lab_id"], tenant_id, batch_id, lb["syxh"], lb["pat_id_card"], lb["exam_date"],
-                    lb["local_code"], lb["local_name"], lb["loinc_code"], lb["loinc_std_name"], lb["val"],
-                    lb["val_text"], lb["unit"], lb["ref_range"], lb["range_low"], lb["range_high"], lb["abnormal_flag"], ts,
-                    lb.get("source_record_id", ""),
-                ),
-            )
-            if not inserted.rowcount:
-                raise ValueError("该科研库已导入相同的检验记录编号，已取消本批导入")
+            insert_lab(conn,tenant_id,batch_id,lb,ts)
 
         for doc in new_emrs:
             conn.execute(
@@ -841,7 +916,7 @@ def ingest_uploaded_files(
             "frames": sum(image["frames"] for image in dcm_files), "slides": sum(len(slide["pages"]) for slide in pathology_files),
         }
         parsed_total = sum(counts[k] for k in ("visits", "labs", "emrDocs", "pacsSeries", "slides"))
-        parse_status = "STAGED" if parsed_total else "PENDING_MAPPING"
+        parse_status = "STAGED" if parsed_total or holds else "PENDING_MAPPING"
         modalities_list = sorted(modalities_found) or ["UNMAPPED"]
 
         conn.execute(
@@ -891,6 +966,7 @@ def ingest_uploaded_files(
             "manifest": manifest,
             "unmappedColumns": unmapped_report,
             "ingestedCounts": counts,
+            "held": len(holds),
             "mimic": mimic_stats or None,
             "createdBy": operator,
             "createdAt": ts,

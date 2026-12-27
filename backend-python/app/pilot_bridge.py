@@ -56,6 +56,7 @@ def import_pilot_records(db: ResearchDatabase, tid: str, payload: dict[str, Any]
         raise ValueError("没有可转入的有效记录，或超过单批上限")
     result = dict(batchId=source, version=version, domain=domain, importedRows=len(rows), duplicate=False)
     batch_id = "PILOT_" + sm3_hex(f"{tid}|{source}|{version}")[:32]
+    result["targetBatchId"] = batch_id
     with db.session() as conn:
         _ensure_links(conn)
         workspace = conn.execute("SELECT * FROM workspaces WHERE tenant_id=?", (tid,)).fetchone()

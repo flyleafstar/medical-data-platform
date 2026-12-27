@@ -2,6 +2,10 @@ import * as dicomParser from "dicom-parser";
 import type { PacsSeriesViewerMetadata } from "../../types/cdm";
 
 const MiB = 1024 * 1024;
+export function dicomFile(f: File){
+  const name=f.name;
+  return !/^(\.|DICOMDIR$)/i.test(name) && (!name.includes(".") || /\.(dcm|dicom|ima)$/i.test(name) || /^\d+(\.\d+)+$/.test(name));
+}
 
 // Only retain selected fields. Holding a parsed DataSet per file also retains all pixel buffers.
 async function inspectLocalFile(file: File) {
@@ -51,39 +55,54 @@ async function inspectLocalFile(file: File) {
     protocolName: ds.string("x0008103e") || ds.string("x00181030") || "",
     imageType: ds.string("x00080008") ?? "",
   };
-  // These keys stay in this function's caller and are never added to viewer metadata or requests.
-  const owner = JSON.stringify([study, series, ds.string("x00100020"), ds.string("x00100021"),
-    rows, cols, samples, bits, meta.modality, /\bMOSAIC\b/i.test(meta.imageType)]);
-  return {file, meta, sop, owner, frames, bytes, distance, orientation: orientation?.join(","),
-    instance: ds.intString("x00200013") ?? 0};
+  // Grouping keys stay in memory only while the selected files are inspected.
+  const owner = JSON.stringify([ds.string("x00100020"), ds.string("x00100021"), ds.string("x00080020")]);
+  const layout = JSON.stringify([rows, cols, samples, bits, meta.modality, /\bMOSAIC\b/i.test(meta.imageType)]);
+  return {file, meta, study, series, sop, owner, layout, frames, bytes, distance, orientation: orientation?.join(","),
+    number: ds.intString("x00200011"), instance: ds.intString("x00200013") ?? 0};
 }
 
-export async function readLocalStack(files: File[]) {
-  if (!files.length || files.some(f => f.name.includes(".") && !/\.(dcm|dicom|ima)$/i.test(f.name))) {
-    throw new Error("请选择同一序列的 DCM、DICOM 或 IMA 文件。");
+type Instance = Awaited<ReturnType<typeof inspectLocalFile>>;
+export type LocalStack = ReturnType<typeof stack>;
+
+function stack(instances: Instance[]) {
+  const spatial = instances.every(i => i.distance !== null && i.orientation === instances[0].orientation);
+  instances.sort((a, b) => (spatial ? Number(a.distance) - Number(b.distance) : 0)
+    || a.instance - b.instance || a.file.name.localeCompare(b.file.name));
+  const total = instances.reduce((n, f) => n + f.frames, 0);
+  const mid = instances[Math.floor(instances.length / 2)].meta;
+  return {
+    number: instances[0].number,
+    meta: {...mid, isUploadedMultiSlice: total > 1, sliceCount: total, nominalSliceCount: total},
+    parts: instances.map(({file, frames}) => ({file, frames})),
+  };
+}
+
+export async function readLocalStudies(files: File[]) {
+  if (!files.length || !files.every(dicomFile)) {
+    throw new Error("请选择 DCM、DICOM 或 IMA 文件。");
   }
-  if (files.reduce((n, f) => n + f.size, 0) > 128 * MiB) throw new Error("本地预览每组最多 128 MiB。");
-  const instances: Awaited<ReturnType<typeof inspectLocalFile>>[] = [];
+  if (files.reduce((n, f) => n + f.size, 0) > 128 * MiB) throw new Error("本地预览每次最多 128 MiB。");
+  const studies = new Map<string,{owner:string; series:Map<string,Instance[]>}>();
   const uids = new Set<string>();
   let total = 0, decoded = 0;
   for (const file of files) {
     const item = await inspectLocalFile(file);
-    if (instances.length && item.owner !== instances[0].owner) {
-      throw new Error("本地预览每次只能打开一个序列。多个序列请使用数据接入。");
-    }
     if (uids.has(item.sop)) throw new Error("检测到重复 DICOM 实例，请去重后打开。");
     uids.add(item.sop);
     total += item.frames;
     decoded += item.frames * item.bytes;
     if (total > 16384 || decoded > 512 * MiB) throw new Error("预览帧数或解码体积超过限制，请分批打开。");
-    instances.push(item);
+    const study = studies.get(item.study) ?? {owner:item.owner, series:new Map<string,Instance[]>()};
+    if (study.owner !== item.owner) throw new Error("同一检查的患者或日期冲突，请分批核对。");
+    const group = study.series.get(item.series) ?? [];
+    if (group.length && group[0].layout !== item.layout) throw new Error("同一序列的像素参数或模态不一致，请核对原片。");
+    group.push(item);
+    study.series.set(item.series, group);
+    studies.set(item.study, study);
   }
-  const spatial = instances.every(i => i.distance !== null && i.orientation === instances[0].orientation);
-  instances.sort((a, b) => (spatial ? Number(a.distance) - Number(b.distance) : 0)
-    || a.instance - b.instance || a.file.name.localeCompare(b.file.name));
-  const mid = instances[Math.floor(instances.length / 2)].meta;
-  return {
-    meta: {...mid, isUploadedMultiSlice: total > 1, sliceCount: total, nominalSliceCount: total},
-    parts: instances.map(({file, frames}) => ({file, frames})),
-  };
+  return Array.from(studies.values(), study => {
+    const series = Array.from(study.series.values(), stack).sort((a,b)=>(a.number??Infinity)-(b.number??Infinity));
+    return {series, frames:series.reduce((n,s)=>n+s.meta.sliceCount,0)};
+  });
 }

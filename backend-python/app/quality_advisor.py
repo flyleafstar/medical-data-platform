@@ -4,7 +4,6 @@ import json
 
 from app import mapping_model as model, quality_drafts
 from app.batch_index import fingerprint
-from app.fusion_service import compute_tenant_multimodal_state
 from app.governance import RequestError, positive_int, required_text, utc_now
 from app.quality_checks import ADVISORY, CHECKS, IDENTIFIER, definition, evaluate, source_item, supported
 from app.standards import term_key
@@ -85,7 +84,7 @@ def sources(rules, history):
 
 
 def scan(ctl, single=None, *, expand=False):
-    state = compute_tenant_multimodal_state(ctl.conn, ctl.tid)
+    state = ctl.clinical_state()
     episodes = state["episodes"]
     rules = {r["rule_code"]: r for r in ctl.conn.execute("SELECT * FROM qc_rules WHERE tenant_id=?", (ctl.tid,))}
     history = histories(ctl)

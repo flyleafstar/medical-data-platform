@@ -57,11 +57,24 @@ async function submit(p, label, path) {
 }
 try {
   const op = await login('operator');
+  await op.getByRole('heading', { name: '数据总览', exact: true }).waitFor();
+  await op.getByRole('link', { name: '院内工作台', exact: true }).click();
   await btn(op, '合成验收 visits.csv').click();
   await btn(op, '选择科研库').click();
   await op.getByLabel('目标科研库').selectOption('DOC_LUNG_COHORT');
   const result = await submit(op, '确认转入科研库', '/bridge/import-published');
   assert.equal(result.importedRows, 3);
+  await op.getByText('预览本批数据 →').click();
+  await op.locator('.dash-records tbody tr').first().waitFor();
+  assert.equal(new URL(op.url()).searchParams.get('batchId'), result.targetBatchId);
+  assert.equal(await op.locator('.dash-records tbody tr').count(), 3);
+  await op.goBack();
+  await btn(op, '合成验收 visits.csv').click();
+  await btn(op, '选择科研库').click();
+  await op.getByLabel('目标科研库').selectOption('DOC_LUNG_COHORT');
+  const again = await submit(op, '确认转入科研库', '/bridge/import-published');
+  assert.equal(again.duplicate, true);
+  assert.equal(again.targetBatchId, result.targetBatchId);
   await op.getByText('查看融合结果 →').click();
   await op.getByText(/多模态临床事件融合包列表.*3/).waitFor();
   await capture(op, 'fusion');

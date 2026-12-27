@@ -50,7 +50,7 @@ def attach_documents(documents, visits, batch, candidates):
     return rows
 
 
-def attach_series(images, tid, batch, visits, candidates, indexed, existing):
+def attach_series(images, tid, batch, visits, candidates, indexed, existing, study_visits=None):
     studies = {}
     for number, group in enumerate(series_groups(images), 1):
         first = group[0]
@@ -66,7 +66,10 @@ def attach_series(images, tid, batch, visits, candidates, indexed, existing):
             raise ValueError("影像索引和原片的检查日期不符")
         if index and index["modality"] not in ("OT", header["modality"]):
             raise ValueError("影像索引和原片的模态不符")
-        previous = existing.get(index["syxh"]) if index else None
+        frame_count = sum(item["frames"] for item in group)
+        if index and index["slice_count"] not in (0, frame_count):
+            raise ValueError("影像索引和原片的帧数不符，请核对序列是否完整")
+        previous = (study_visits or {}).get(first["study"]) or (existing.get(index["syxh"]) if index else None)
         if candidates or previous:
             # A separate PACS upload may explicitly reference a previous visit via its index.
             linked = [previous] if previous else candidates
@@ -89,12 +92,11 @@ def attach_series(images, tid, batch, visits, candidates, indexed, existing):
                 studies[first["study"]] = standalone(visits, batch, "独立影像检查", first["studyDate"], key)
             visit = studies[first["study"]]
         instance_numbers = [item["instance"] for item in group]
-        frame_count = sum(item["frames"] for item in group)
         norm = _dicom.normalize_dicom_series(_dicom.RawDicomSeriesMeta(
             study_instance_uid=study_uid, series_instance_uid=series_uid,
             modality=header["modality"], body_part_examined=first["anatomy"],
             series_description=first["desc"], slice_thickness_mm=header["sliceThicknessMm"],
-            contrast_bolus_agent=None, instance_numbers=[],
+            contrast_bolus_agent=first["contrast"], instance_numbers=[],
         ))
         contiguous = len(set(instance_numbers)) == len(group) and max(instance_numbers) - min(instance_numbers) == len(group) - 1
         item = {

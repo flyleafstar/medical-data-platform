@@ -97,7 +97,7 @@ export interface MultimodalEpisode {
   visitOccurrenceId: string;
   episodeCategory: string;
   anchorEventDate: string;
-  alignmentMethod: "EXACT_APPLY_NO" | "TEMPORAL_WINDOW" | "MANUAL_LINK" | "STANDALONE" | "VISIT_ONLY";
+  alignmentMethod: "EXACT_APPLY_NO" | "REVIEWED_WINDOW" | "REVIEWED_VISIT" | "STUDY_TIMELINE" | "SAME_DAY_STUDY" | "TEMPORAL_WINDOW" | "MANUAL_LINK" | "STANDALONE" | "VISIT_ONLY";
   alignmentConfidence: number | null;
   modalitiesBitmap: ModalityDomain[];
   crossModalQcStatus: "PASS" | "CONFLICT_BLOCKED";
@@ -111,7 +111,7 @@ export interface MultimodalEpisode {
   archiveNo?: string;
   // 扩展临床展示与检索属性（向后兼容）
   deptName?: string;
-  visitTypeStd?: "INPATIENT" | "OUTPATIENT" | "EMERGENCY";
+  visitTypeStd?: "INPATIENT" | "OUTPATIENT" | "EMERGENCY" | "独立资料";
   patientGender?: string;
   patientAgeBand?: string;
   primaryProcIcd9?: string;
@@ -131,8 +131,9 @@ export interface MultimodalEpisode {
   procedureEdition?: string;
   procedureRevision?: number;
   procedureVersion?: string;
-  focus?: { tab: "overview" | "lis" | "emr" | "pacs" | "sources"; id?: string };
+  focus?: { tab: "overview" | "lis" | "emr" | "pacs" | "sources"; id?: string; sourceDataset?: string };
   lisDetails?: LisMeasurementDetail[];
+  labsDeferred?: boolean;
   emrNotes?: EmrStructuredNote[];
   lineageTrace?: EpisodeLineageNode[];
   matchScore?: number;
@@ -439,6 +440,7 @@ export interface ArchiveRevokeRequest {
 /* ==================== 8. 系统管理 ==================== */
 
 export interface WorkspaceTenant {
+  imaging?: {series:number; stored:number; slides:number};
   projectId?: string;
   projectDuty?: string;
   oncologyStudy?: "msk" | "ispy";

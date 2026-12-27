@@ -63,15 +63,47 @@ def known_identifiers(visits):
     return names
 
 
+def lab_record(lb, offset, align_tag, mappings, lab_info, shift_lab_date=shift_date_str):
+    # MIMIC-IV can redact value while retaining a real valuenum.
+    hidden = lb["val_text"].strip() == "___"
+    text = "" if hidden else lb["val_text"]
+    mapping = mappings.get(("MEASUREMENT_LIS", lb["batch_id"], lb["local_code"], lb["local_name"], lb["unit"]), {})
+    return {
+        "measurementId": lb["lab_id"],
+        **lab_info.get(lb["lab_id"], {}),
+        "measureTimeShifted": shift_lab_date(lb["exam_date"], offset),
+        "batchId": lb["batch_id"],
+        "loincCode": mapping.get("stdCode") or lb["loinc_code"] or "LOINC-UNMAPPED",
+        "loincStdName": mapping.get("stdName") or lb["loinc_std_name"] or lb["local_name"],
+        **({"mappingRevision": mapping["id"], "standardVersion": mapping["version"]} if mapping else {}),
+        **({"standardEdition": mapping["editionId"]} if mapping.get("editionId") else {}),
+        "localItemName": lb["local_name"],
+        "localCode": lb["local_code"],
+        "valueAsNumber": lb["val"],
+        "valueAsConcept": text or (str(lb["val"]) if lb["val"] is not None else None),
+        **({"resultTextWithheld": True} if hidden and lb["val"] is None else {}),
+        "unitStd": lb["unit"],
+        "rangeLow": lb["range_low"],
+        "rangeHigh": lb["range_high"],
+        "refRange": lb["ref_range"],
+        "abnormalFlag": lb["abnormal_flag"],
+        "alignmentSource": align_tag,
+    }
+
+
 def compute_tenant_multimodal_state(
     conn: sqlite3.Connection,
     tenant_id: str,
     window_override: tuple[int, int] | None = None,
-    *, apply_mappings: bool = True,
+    *, apply_mappings: bool = True, lab_counts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """根据当前科研库 SQLite 贴源表、融合策略、人工挂接、质控修复和归档台账，构建一致性全景视图."""
     visits = conn.execute("SELECT * FROM raw_visits WHERE tenant_id = ? ORDER BY admit_date DESC, id DESC", (tenant_id,)).fetchall()
-    labs = conn.execute("SELECT * FROM raw_labs WHERE tenant_id = ? ORDER BY exam_date ASC", (tenant_id,)).fetchall()
+    # Candidate labs are sorted within each visit below. Use the patient index here
+    # and preserve its original tie order for records sharing a date.
+    labs = () if lab_counts is not None else conn.execute("""SELECT lab_id,batch_id,syxh,pat_id_card,exam_date,local_code,local_name,
+            loinc_code,loinc_std_name,val,val_text,unit,ref_range,range_low,range_high,abnormal_flag
+        FROM raw_labs WHERE tenant_id=? ORDER BY pat_id_card,rowid""", (tenant_id,)).fetchall()
     emrs = conn.execute("""
         SELECT d.*, c.corrected_text, coalesce(c.revision, 0) AS ocr_revision FROM raw_emr_docs d
         LEFT JOIN emr_ocr_corrections c ON c.tenant_id = d.tenant_id AND c.doc_id = d.doc_id
@@ -79,6 +111,11 @@ def compute_tenant_multimodal_state(
                             WHERE x.tenant_id = d.tenant_id AND x.doc_id = d.doc_id)
         WHERE d.tenant_id = ? ORDER BY d.created_at DESC, d.doc_id
     """, (tenant_id,)).fetchall()
+    reviewed_labs = {json.loads(payload)["lab_id"]: "REVIEWED_WINDOW" if kind=="UNIQUE" else "REVIEWED_VISIT"
+                     for payload,kind in conn.execute("""SELECT h.payload,d.kind FROM intake_holds h
+                     JOIN intake_decisions d ON h.tenant_id=d.tenant_id AND h.decision=d.id
+                     WHERE h.tenant_id=? AND d.status='LINKED'""",(tenant_id,))}
+    copies = dict(conn.execute("SELECT pacs_id,copy_id FROM pixel_jobs WHERE tenant_id=? AND status='APPROVED'",(tenant_id,)))
     pacs_rows = conn.execute("SELECT * FROM raw_pacs_series WHERE tenant_id = ? ORDER BY study_date DESC", (tenant_id,)).fetchall()
     policies = conn.execute("SELECT * FROM fusion_policies WHERE tenant_id = ? ORDER BY policy_id ASC", (tenant_id,)).fetchall()
     links = conn.execute("SELECT * FROM fusion_links WHERE tenant_id = ?", (tenant_id,)).fetchall()
@@ -89,7 +126,7 @@ def compute_tenant_multimodal_state(
     }
     from app.standards import approved, term_key
     from app.incremental import lab_context
-    lab_info = lab_context(conn, tenant_id)
+    lab_info = lab_context(conn, tenant_id) if labs else {}
     mappings = approved(conn, tenant_id) if apply_mappings else {}
     concepts = conn.execute("""SELECT * FROM concept_mappings WHERE tenant_id=?
         AND (map_id NOT IN ('MAP_'||tenant_id||'_001','MAP_'||tenant_id||'_002','MAP_'||tenant_id||'_003')
@@ -225,6 +262,7 @@ def compute_tenant_multimodal_state(
                 owner = visit_no
         return owner
 
+    shift_lab_date = lru_cache(maxsize=4096)(shift_date_str)
     for v in visits:
         syxh = v["syxh"]
         episode_id = event_id(tenant_id, syxh)
@@ -239,6 +277,8 @@ def compute_tenant_multimodal_state(
 
         used_temporal = False
         used_manual = False
+        study_match = {"TCIA_AR":"STUDY_TIMELINE","TCIA_NY":"SAME_DAY_STUDY"}.get(v["channel"])
+        reviewed = None
 
         # --- LIS 融合 ---
         matched_labs: list[dict[str, Any]] = []
@@ -249,7 +289,9 @@ def compute_tenant_multimodal_state(
                 align_tag = "MANUAL_LINK"
                 used_manual = True
             elif lb["syxh"] == syxh:
-                align_tag = "EXACT_APPLY_NO"
+                align_tag = reviewed_labs.get(lb["lab_id"], "EXACT_APPLY_NO")
+                if align_tag!="EXACT_APPLY_NO" and reviewed!="REVIEWED_WINDOW":
+                    reviewed = align_tag
             elif temporal_target("LIS", lb["pat_id_card"], lb["exam_date"]) == syxh:
                 diff = (dt.date.fromisoformat(lb["exam_date"]) - admit_dt).days
                 align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
@@ -258,33 +300,7 @@ def compute_tenant_multimodal_state(
                 continue
 
             attached_lab_ids.add(lb["lab_id"])
-            # MIMIC-IV can redact value while retaining a real valuenum.
-            hidden = lb["val_text"].strip() == "___"
-            text = "" if hidden else lb["val_text"]
-            mapping = mappings.get(("MEASUREMENT_LIS", lb["batch_id"], lb["local_code"], lb["local_name"], lb["unit"]), {})
-            matched_labs.append(
-                {
-                    "measurementId": lb["lab_id"],
-                    **lab_info.get(lb["lab_id"], {}),
-                    "measureTimeShifted": shift_date_str(lb["exam_date"], offset),
-                    "batchId": lb["batch_id"],
-                    "loincCode": mapping.get("stdCode") or lb["loinc_code"] or "LOINC-UNMAPPED",
-                    "loincStdName": mapping.get("stdName") or lb["loinc_std_name"] or lb["local_name"],
-                    **({"mappingRevision": mapping["id"], "standardVersion": mapping["version"]} if mapping else {}),
-                    **({"standardEdition": mapping["editionId"]} if mapping.get("editionId") else {}),
-                    "localItemName": lb["local_name"],
-                    "localCode": lb["local_code"],
-                    "valueAsNumber": lb["val"],
-                    "valueAsConcept": text or (str(lb["val"]) if lb["val"] is not None else None),
-                    **({"resultTextWithheld": True} if hidden and lb["val"] is None else {}),
-                    "unitStd": lb["unit"],
-                    "rangeLow": lb["range_low"],
-                    "rangeHigh": lb["range_high"],
-                    "refRange": lb["ref_range"],
-                    "abnormalFlag": lb["abnormal_flag"],
-                    "alignmentSource": align_tag,
-                }
-            )
+            matched_labs.append(lab_record(lb, offset, align_tag, mappings, lab_info, shift_lab_date))
 
         # --- EMR 融合 ---
         matched_emr_rows: list[sqlite3.Row] = []
@@ -326,7 +342,7 @@ def compute_tenant_multimodal_state(
                     continue
             else:
                 if p["syxh"] == syxh:
-                    align_tag = "STANDALONE" if asset else "EXACT_APPLY_NO"
+                    align_tag = "STANDALONE" if asset else study_match or "EXACT_APPLY_NO"
                 elif not p["syxh"] and temporal_target("PACS", p["pat_id_card"], p["study_date"]) == syxh:
                     diff = (dt.date.fromisoformat(p["study_date"]) - admit_dt).days
                     align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
@@ -356,6 +372,7 @@ def compute_tenant_multimodal_state(
                     "sliceThicknessMm": p["slice_thickness_mm"],
                     "instanceSliceCount": p["slice_count"],
                     "pixelDeidVerified": bool(p["pixel_deid_verified"]),
+                    **({"pixelCopyId":copies[p["pacs_id"]]} if p["pacs_id"] in copies else {}),
                     "sliceContinuityPass": bool(p["continuity_pass"]),
                     "hasPixels": bool(p["storage_rel_path"] or p["batch_id"] == "BATCH_SEED_001"),
                     "dicomwebWadoUri": f"/api/research/v1/pacs/series/{quote(p['pacs_id'], safe='')}/dicom?tenantId={quote(tenant_id, safe='')}",
@@ -518,9 +535,10 @@ def compute_tenant_multimodal_state(
         diagnosis = mappings.get(("CONDITION", v["batch_id"], v["local_diag_code"], v["local_diag_name"], ""), {})
         procedure = mappings.get(("PROCEDURE", v["batch_id"], v["local_proc_code"], v["local_proc_name"], ""), {})
         modalities: list[str] = [] if asset else ["HIS"]
-        empi["lisSampleCnt"] += len(matched_labs)
+        n_labs = len(matched_labs) if lab_counts is None else lab_counts.get(syxh, 0)
+        empi["lisSampleCnt"] += n_labs
         empi["pacsStudyCnt"] += len(matched_pacs_list)
-        if matched_labs:
+        if n_labs:
             modalities.append("LIS")
         if emr_notes:
             modalities.append("EMR")
@@ -550,6 +568,8 @@ def compute_tenant_multimodal_state(
         if used_manual or used_temporal:
             align_method = "MANUAL_LINK" if used_manual else "TEMPORAL_WINDOW"
             align_conf = 0.99 if used_manual else 0.94
+        elif reviewed or study_match:
+            align_method, align_conf = reviewed or study_match, None
         elif asset or modalities == ["HIS"]:
             align_method = "STANDALONE" if asset else "VISIT_ONLY"
             align_conf = None
@@ -588,7 +608,7 @@ def compute_tenant_multimodal_state(
                 "localProcCode": v["local_proc_code"],
                 "localProcName": v["local_proc_name"],
                 "localDiagName": v["local_diag_name"],
-                "lisMetricCount": len(matched_labs),
+                "lisMetricCount": n_labs,
                 "pathologySlideCount": slide_count,
                 "sourceImages": slides.get(episode_id, []),
                 "emrDocumentCount": len(emr_notes),
@@ -611,20 +631,21 @@ def compute_tenant_multimodal_state(
 
     # 3. 收集未融合孤儿记录（供医生在「数据融合」页面一键手动挂接到目标事件包）
     orphan_records: list[dict[str, Any]] = []
-    for lb in labs:
-        if lb["lab_id"] not in attached_lab_ids:
-            empi_info = idcard_to_empi.get(lb["pat_id_card"])
-            orphan_records.append(
-                {
-                    "modality": "LIS",
-                    "recordId": lb["lab_id"],
-                    "personId": empi_info["personId"] if empi_info else "UNMATCHED_PATIENT",
-                    "eventDate": lb["exam_date"],
-                    "summary": f"{lb['local_name']} {lb['val_text'] or lb['val']} {lb['unit']}",
-                    "reason": "缺少申请单外键且超出当前时间窗，或已被人工解绑",
-                    "candidateEpisodeIds": [e["episodeId"] for e in episodes if empi_info and e["personId"] == empi_info["personId"]],
-                }
-            )
+    unmatched = (lab for lab in labs if lab["lab_id"] not in attached_lab_ids)
+    for lb in sorted(unmatched, key=lambda row: row["exam_date"]):
+        empi_info = idcard_to_empi.get(lb["pat_id_card"])
+        orphan_records.append(
+            {
+                "modality": "LIS",
+                "recordId": lb["lab_id"],
+                "batchId": lb["batch_id"],
+                "personId": empi_info["personId"] if empi_info else "UNMATCHED_PATIENT",
+                "eventDate": lb["exam_date"],
+                "summary": f"{lb['local_name']} {lb['val_text'] or lb['val']} {lb['unit']}",
+                "reason": "缺少申请单外键且超出当前时间窗，或已被人工解绑",
+                "candidateEpisodeIds": [e["episodeId"] for e in episodes if empi_info and e["personId"] == empi_info["personId"]],
+            }
+        )
     for doc in emrs:
         if doc["doc_id"] not in attached_emr_ids:
             empi_info = idcard_to_empi.get(doc["pat_id_card"])
@@ -632,6 +653,7 @@ def compute_tenant_multimodal_state(
                 {
                     "modality": "EMR",
                     "recordId": doc["doc_id"],
+                    "batchId": doc["batch_id"],
                     "personId": empi_info["personId"] if empi_info else "UNMATCHED_PATIENT",
                     "eventDate": doc["doc_date"],
                     "summary": f"{doc['doc_type']} ({len(doc['raw_text'])}字)",
@@ -646,6 +668,7 @@ def compute_tenant_multimodal_state(
                 {
                     "modality": "PACS",
                     "recordId": p["pacs_id"],
+                    "batchId": p["batch_id"],
                     "personId": empi_info["personId"] if empi_info else "UNMATCHED_PATIENT",
                     "eventDate": p["study_date"],
                     "summary": f"[{p['modality']}] {p['std_protocol_name']} ({p['slice_count']}帧)",

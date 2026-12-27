@@ -62,6 +62,8 @@
 .onc-person-list em { color:#146557; background:#e1f4eb; font-size:11px; font-style:normal; border-radius:3px; padding:1px 5px; }
 .onc-person-list strong { color:var(--primary); font-size:12px; }
 .onc-detail { padding:18px 20px; scroll-margin:12px; }
+.onc-360 { margin-bottom:12px; }
+.onc-event[aria-current] { background:var(--primary-tint); outline:1px solid var(--primary-border); }
 .onc-person-head { display:flex; flex-wrap:wrap; gap:7px 18px; align-items:center; font-size:13px; }
 .onc-person-head strong { font:600 16px ui-monospace,monospace; overflow-wrap:anywhere; }
 .onc-person-head span:last-child { color:var(--quiet); margin-left:auto; }

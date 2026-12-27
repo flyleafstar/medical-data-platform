@@ -17,6 +17,7 @@ import tempfile
 from zipfile import ZipFile
 
 from PIL import Image
+import pydicom
 from oncology_reconcile import reconcile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -254,7 +255,12 @@ def exercise(a, study, export_dir=None):
                 with Image.open(io.BytesIO(b)) as img:
                     expected = s.get("frameSizes", {}).get(str(frame), (s["rows"], s["cols"]))
                     assert img.size == tuple(reversed(expected)) and img.format == "PNG"
-            q("GET", f"/oncology/frames/{s['seriesKey']}/0", expected=400)
+                display = pydicom.dcmread(io.BytesIO(q("GET", url+".dcm")))
+                assert list(display.pixel_array.shape[:2]) == list(expected)
+                assert display.ImageType[0] == "DERIVED"
+                assert not any(tag.is_private or tag.group == 0x0010 for tag in display.keys())
+            for ext in ("", ".dcm"):
+                q("GET", f"/oncology/frames/{s['seriesKey']}/0"+ext, expected=400)
     strict = save(a, study, ["repeat", "single"] if study == "msk" else ["matched"],
                   "肺癌 · 单癌种样本且两次以上明确评估" if study == "msk" else "乳腺癌 · 四期影像、长径及结局")
     dataset = save(a, study, [], dataset_name)
@@ -273,6 +279,7 @@ def exercise(a, study, export_dir=None):
     assert not q("GET", "/oncology/summary", client=a.viewer)["manifest"]
     if study == "ispy":
         q("GET", url, expected=403, client=a.viewer)
+        q("GET", url+".dcm", expected=403, client=a.viewer)
     assert "annotations" not in q("GET", path, client=a.viewer)
     assert q("POST", "/oncology/search", {"filters": {}}, client=a.viewer)["stats"]["total"] == ns
     a.ok(study + " 接入、质控、病程关联、独立发布", patients=ns, events=stats["events"])

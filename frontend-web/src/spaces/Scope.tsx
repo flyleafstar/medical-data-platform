@@ -17,6 +17,8 @@ export function ScopeEditor({schema,value,onChange}:{schema:Schema; value:Scope;
   const [domain,select]=useState(Object.keys(value.fields)[0]||"labs");
   const list=value.fields[domain]||[];
   const study=domain==="study";
+  const common=schema[domain].filter(f=>f!=="pixelCopyId");
+  const all=common.every(f=>list.includes(f));
   function update(names:string[]){
     const next={...value.fields};
     if(names.length) next[domain]=names;
@@ -31,10 +33,11 @@ export function ScopeEditor({schema,value,onChange}:{schema:Schema; value:Scope;
     </div>
     <div className="sp-between">
       <strong>申请使用的字段 · {domains[domain]}</strong>
-      <button type="button" className="btn btn-sm" onClick={()=>update(list.length===schema[domain].length?[]:schema[domain])}>
-        {list.length===schema[domain].length?"清空本类":"全选本类"}</button>
+      <button type="button" className="btn btn-sm" onClick={()=>update(all?[]:common)}>
+        {all?"清空本类":domain==="images"?"全选影像目录":"全选本类"}</button>
     </div>
     <Fields allowed={schema[domain]} value={list} onChange={update}/>
+    {domain==="images"&&<p>如需交付脱敏 PNG，须单独勾选副本字段。原始 DICOM 不随科研版本导出。</p>}
     {study?<p>全病程专题单独立项，按研究队列取数。切换数据类型前请清空已选字段。</p>:
       <div className="sp-grid">
         <label>限定科室<input value={value.department} placeholder="不限定" maxLength={80} onChange={e=>onChange({...value,department:e.target.value})}/></label>

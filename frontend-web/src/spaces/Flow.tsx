@@ -7,7 +7,7 @@ import type { Board, Project, Task } from "../projects/model";
 import { Episode360Drawer } from "../components/Episode360Drawer";
 import { Frame } from "./Frame";
 import { Steps } from "./Steps";
-import { access, auth, duties, path, projectMenu, stages, type Duty, type Space, type Step } from "./model";
+import { auth, overview, path, projectGroups, projectSteps, stages, type Space, type Step } from "./model";
 import { Manage } from "./Manage";
 import { Intake, Work } from "./Work";
 import { Extract } from "./Extract";
@@ -29,12 +29,11 @@ export function useFlow(){
 export function ProjectFrame({step,children}:{step:Step|"browse";children:ReactNode}){
   const app=usePlatform();
   const w=app.activeTenant;
-  const duty=w.projectDuty as Duty;
-  const keys=app.board?.space&&!app.board.space.available?["manage" as const]:access[duty];
+  const keys=projectSteps(w);
   const tid=w.tenantId;
-  if(step==="browse"?!keys.includes("govern"):!keys.includes(step))return <Navigate to={path(tid,keys[0])} replace/>;
-  return <Frame {...app} title={w.hospitalName} caption={duties[duty]} current={step==="browse"?"数据浏览":stages[step]}
-      menu={projectMenu(tid,duty,app.board?.space?.available)}>
+  if(!keys.length)return <Navigate to={overview(tid)} replace/>;
+  if(!keys.includes(step==="browse"?"govern":step))return <Navigate to={path(tid,keys[0])} replace/>;
+  return <Frame {...app} title={w.hospitalName} source={w}>
     {children}
     {app.drawerEpisode&&<Episode360Drawer key={app.drawerEpisode.episodeId}/>}
     <div className="toast-container" role="status">{app.toasts.map(t=>
@@ -54,6 +53,7 @@ export default function ProjectFlow(){
   const s=board.space, p=board.projects[0];
   const task=p?.tasks?.find(t=>t.state!=="CANCELLED");
   const step=(params.get("step")||"manage") as Step;
+  if(!Object.keys(stages).includes(step))return <Navigate to={overview(tid)} replace/>;
   const run:Flow["run"]=async(call,message,go)=>{
     if(lock.current)return;
     lock.current=true;wait(true);warn("");
@@ -75,7 +75,7 @@ export default function ProjectFlow(){
         <div><h1>{stages[step]}</h1><p>{s.title} · {s.state!=="ACTIVE"?auth[s.state]:s.authorization!=="APPROVED"?auth[s.authorization]:s.available?"已获批":"已到期"}</p></div>
         <button className="btn btn-sm" disabled={busy} onClick={()=>run(reload)}>{busy?"处理中…":"刷新"}</button>
       </div>
-      {s.available&&step!=="manage"&&<Steps menu={projectMenu(tid,s.duty)} current={stages[step]}/>}
+      {s.available&&step!=="manage"&&<Steps menu={Object.values(projectGroups(activeTenant)).flat()} current={stages[step]}/>}
       {error&&<div role="alert">{error} <button className="btn btn-sm" onClick={()=>warn("")}>关闭</button></div>}
       {p?.governanceId&&["fusion","extract"].includes(step)&&<div className="sp-strip">
         <span>治理批次　<strong>{board.assets.find(a=>a.id===p.governanceId)?.name}</strong></span>

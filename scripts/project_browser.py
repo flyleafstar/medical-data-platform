@@ -22,6 +22,22 @@ def link(page, text):
     return page.get_by_role("link",name=text,exact=True)
 
 
+def check_navigation(page, names):
+    menu = page.locator(".sidebar-nav")
+    original = menu.element_handle()
+    layout = """el => [...el.children].map(item => [item.textContent.trim(), item.offsetLeft,
+      item.offsetTop, item.offsetWidth, item.offsetHeight])"""
+    expected = menu.evaluate(layout)
+    tenant = parse_qs(urlsplit(page.url).query)["tenantId"]
+    for name in names:
+        link(menu, name).click()
+        expect(page.locator("main h1, .breadcrumb-current").first).to_have_text(name)
+        expect(menu.locator("[aria-current=page]")).to_have_text([name])
+        assert menu.evaluate("(el, first) => el === first", original), name
+        assert menu.evaluate(layout) == expected, name
+        assert parse_qs(urlsplit(page.url).query)["tenantId"] == tenant, name
+
+
 class ChromeCheck:
     def __init__(self, audit, browser, out):
         self.base = audit.server.base.split("/api/")[0]
@@ -93,6 +109,7 @@ class ChromeCheck:
         self.go(op,"projects")
         assert not any(url.endswith("/bootstrap") for url in initial_requests), "项目总览不得拉取全库明细"
         self.capture(op,"01-libraries")
+        check_navigation(op, ["数据总览", "数据浏览", "项目管理"])
         expect(button(op,"用此版本立项")).to_have_count(0)
         expect(op.locator(".pc-project-row.pc-row",has_text=project)).to_contain_text("30")
         link(op,"数据资产中心").click()

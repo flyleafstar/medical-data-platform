@@ -9,7 +9,8 @@
 .sp-console .brand-title{letter-spacing:.04em;font-size:17px}
 .sp-console .brand-sub{color:#9db4d4;font-size:11px;letter-spacing:.12em}
 .sp-console .sidebar-group-label{color:#8ea6c8;letter-spacing:.1em;font-size:11px;padding-top:18px}
-.sp-console .nav-item{color:#d5e0ef;gap:13px;border-radius:7px;font-weight:450}
+.sp-console .nav-item{color:#d5e0ef;gap:13px;border-radius:7px;font-weight:450;white-space:nowrap}
+.sp-console .nav-item.active .nav-icon{color:inherit}
 .sp-console .nav-icon{color:#9db4d5}
 .sp-console .nav-item:hover{background:#1b365b;color:white}
 .sp-console .nav-item.active{background:#2562d6;color:#fff;font-weight:600}
@@ -35,11 +36,16 @@
 .sp-steps>:not(:last-child):after{content:"";position:absolute;right:-3px;top:calc(50% - 4px);width:7px;height:7px;transform:rotate(45deg);border:solid #a7bad3;border-width:1.5px 1.5px 0 0;z-index:1}
 @media(min-width:821px){
  .sp-console .app-sidebar{width:206px}
- .sp-console .sidebar-nav{padding:4px 12px 20px;overflow:auto}
+ .sp-console .sidebar-nav{padding:4px 12px 10px;overflow:auto}
+ .sp-console .nav-item{flex-shrink:1;min-height:32px}
  .sp-frame .app-content{padding:0 clamp(18px,2vw,34px) 36px}
+}
+@media(min-width:821px) and (max-height:860px){
+ .sp-console .sidebar-group-label{padding-top:10px}
 }
 @media(max-width:820px){
  .sp-console .sidebar-brand svg{width:26px;height:26px}
+ .sp-console .nav-item,.sp-console .nav-item.active{font-weight:500}
  .sp-frame .sp-body{gap:12px;padding-top:15px}
  .sp-frame .sp-box{padding:15px}
  .sp-frame .app-topbar{height:auto;min-height:44px}

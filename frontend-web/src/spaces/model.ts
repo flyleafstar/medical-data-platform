@@ -89,11 +89,14 @@ export const journeyStages:Step[]=["intake","govern","fusion","extract","deliver
 export function overview(tid:string,tab="overview"){
   return "/?"+new URLSearchParams({tenantId:tid,tab});
 }
-export function projectMenu(tid:string, duty:Duty, available=true):Menu {
-  const steps:Step[]=available?access[duty]:["manage"];
-  const menu:Menu=[["数据总览",overview(tid)]];
-  if(steps.includes("govern"))menu.push(["数据浏览",overview(tid,"browse")]);
-  for(const k of steps)if(k!=="manage")menu.push([stages[k],path(tid,k)]);
-  if(steps.includes("manage"))menu.push(["项目管理",path(tid,"manage")]);
-  return menu;
+export function projectSteps(w:WorkspaceTenant):Step[]{
+  return w.available&&!w.sourceUnavailable?access[w.projectDuty as Duty]||[]:["manage"];
+}
+export function projectGroups(w:WorkspaceTenant):Record<string,Menu>{
+  const steps=projectSteps(w);
+  const tid=w.tenantId;
+  const group=(...keys:Step[]):Menu=>keys.filter(k=>steps.includes(k)).map(k=>[stages[k],path(tid,k)]);
+  const data:Menu=[["数据总览",overview(tid)]];
+  if(steps.includes("govern"))data.push(["数据浏览",overview(tid,"browse")]);
+  return {数据空间:data,治理流程:group("intake","govern","fusion"),科研交付:group("extract","versions","delivery","manage")};
 }

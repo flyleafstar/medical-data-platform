@@ -443,6 +443,7 @@ export interface WorkspaceTenant {
   imaging?: {series:number; stored:number; slides:number};
   projectId?: string;
   projectDuty?: string;
+  available?: boolean;
   oncologyStudy?: "msk" | "ispy";
   isSample?: boolean;
   sourceUnavailable?: boolean;

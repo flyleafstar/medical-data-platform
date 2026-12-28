@@ -9,7 +9,7 @@ import shutil
 import tempfile
 
 from playwright.sync_api import sync_playwright, expect
-from project_browser import ChromeCheck, button, link
+from project_browser import ChromeCheck, button, check_navigation, link
 from project_spaces_check import pc, prepare, OUT, SCOPE, authorize, new_account
 
 NAME = "MIMIC-IV Demo · 住院检验研究"
@@ -741,6 +741,8 @@ class Workflow(ChromeCheck):
         self.configure(owner)
         self.permit(a)
         self.ingest(owner,folder,a)
+        check_navigation(owner, ["数据总览", "数据浏览", "数据接入", "数据治理", "数据融合", "科研取数",
+                                 "科研数据集", "发布与导出", "项目管理", "我的项目", "我的任务", "历史科研库", "新建项目"])
         self.work(worker,b)
         self.review(a)
         self.extract(doctor)
@@ -759,6 +761,9 @@ class Workflow(ChromeCheck):
             assert hashlib.sha256(z.read("records.jsonl")).hexdigest()==manifest["jsonl"]
         ready(viewer)
         self.capture(viewer,"15-downloaded")
+        viewer.set_viewport_size({"width":390,"height":844})
+        check_navigation(viewer, ["数据总览", "科研数据集", "发布与导出"])
+        expect(viewer.locator(".sidebar-nav")).not_to_contain_text("数据治理")
         if os.getenv("CHECK_LOCAL_MODEL")=="1":
             self.aliases(owner,a)
         assert not self.errors,self.errors[:4]

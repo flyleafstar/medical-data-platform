@@ -359,6 +359,7 @@ export class GovernanceApiClient {
         tenantCode: String(w.tenantCode ?? ""),
         projectId: w.projectId ? String(w.projectId) : undefined,
         projectDuty: w.projectDuty ? String(w.projectDuty) : undefined,
+        available: w.available === true,
         sourceUnavailable: w.sourceUnavailable === true,
         isSample: w.isSample === true,
         oncologyStudy: w.oncologyStudy === "msk" || w.oncologyStudy === "ispy" ? w.oncologyStudy : undefined,

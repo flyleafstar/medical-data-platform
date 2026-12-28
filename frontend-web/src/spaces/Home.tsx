@@ -1,13 +1,14 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
-import type { ResearchProps } from "../context/PlatformContext";
+import type { WorkspaceProps } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { count } from "../types/batches";
 import { Frame } from "./Frame";
 import { Dashboard } from "./Dashboard";
 import { ScopeEditor, empty } from "./Scope";
-import { auth, duties, overview, path, projectMenu, type Menu, type Entry, type Home, type Schema, type Step } from "./model";
+import { tabs, navigation, canOpen, canCreate, homeTab } from "./navigation";
+import { auth, duties, overview, path, projectSteps, type Entry, type Home, type Schema, type Step } from "./model";
 
 function NewProject({schema}:{schema:Schema}){
   const navigate=useNavigate();
@@ -59,9 +60,7 @@ function next(w:Entry):[Step,string] {
   return w.projectDuty==="OWNER"?["extract","待取数"]:["fusion","已复核"];
 }
 
-const tabs:Record<string,string>={projects:"我的项目",tasks:"我的任务",history:"历史科研库",new:"新建项目"};
-
-export default function ProjectHome(props:ResearchProps){
+export default function ProjectHome({onNavigation,pending,...props}:WorkspaceProps){
   const [data,load]=useState<Home>();
   const [error,warn]=useState("");
   const [query,search]=useState("");
@@ -69,7 +68,7 @@ export default function ProjectHome(props:ResearchProps){
   const {state}=useLocation();
   const navigate=useNavigate();
   const role=props.session.user.role;
-  const editor=["ADMIN","OPERATOR"].includes(role);
+  const editor=canCreate(role);
   useEffect(()=>{
     api.reset();
     api.projects<Home>("home").then(load).catch(e=>{if(e.name!=="AbortError")warn(errorMessage(e));});
@@ -79,12 +78,11 @@ export default function ProjectHome(props:ResearchProps){
   const projects=all.filter(w=>w.projectId);
   const tasks=projects.filter(w=>w.myTaskCount||w.reviewCount||w.authorization==="RETURNED"&&w.projectDuty==="OWNER");
   const first=role==="REVIEWER"||projects.some(w=>w.projectDuty==="GOVERN")&&!projects.some(w=>w.projectDuty==="RESEARCH")?"tasks":"projects";
-  const keys=Object.keys(tabs).filter(k=>editor||k!=="new");
   const requested=params.get("tab")||"overview";
-  const tab=keys.includes(requested)?requested:requested==="work"?first:requested==="browse"?"browse":"overview";
+  const tab=homeTab(requested,role,first);
   const home=["overview","browse"].includes(tab);
   const remember="lingshu.source."+props.session.user.id;
-  const usable=(w:Entry)=>!w.sourceUnavailable&&(w.projectId?w.available:role!=="VIEWER"||!!w.caseCount||!!w.datasetCount);
+  const usable=(w:Entry)=>canOpen(w,role);
   const live=all.filter(usable);
   const target=params.get("tenantId");
   let previous="";
@@ -92,11 +90,15 @@ export default function ProjectHome(props:ResearchProps){
   const active=target?all.find(w=>w.tenantId===target):live.find(w=>w.tenantId===previous)||
     live.find(w=>w.projectId&&(w.batchCount||w.publishedCount))||live.find(w=>!w.isSample&&w.caseCount)||live[0]||all[0];
   const tid=active?.tenantId||"";
+  useLayoutEffect(()=>{
+    if(data||error)onNavigation({source:active,first});
+  },[data,error,active,first,onNavigation]);
   useEffect(()=>{
     if(home&&tid)try {sessionStorage.setItem(remember,tid);}catch {/* 仅保留地址中的选择 */}
   },[home,remember,tid]);
+  if(!data&&!error)return pending;
+  if(tab==="browse"&&active?.projectId&&!projectSteps(active).includes("govern"))return <Navigate replace to={overview(tid)}/>;
   if(requested==="images"){
-    if(!data&&!error)return <p role="status">正在定位数据…</p>;
     const p=new URLSearchParams(params);
     const datasetId=p.get("datasetId")||(state?.tenantId===target&&state.datasetId);
     const slides=p.get("kind")==="slides"||(!p.has("kind")&&!active?.imaging?.series&&active?.imaging?.slides);
@@ -109,24 +111,13 @@ export default function ProjectHome(props:ResearchProps){
     return <Navigate replace to={"/?"+p}/>;
   }
   const title=tab==="browse"?"数据浏览":home?"数据总览":tabs[tab];
-  const menu:Menu=active?.projectId?projectMenu(tid,active.projectDuty,usable(active)):[["数据总览",overview(tid)]];
-  if(active&&!active.projectId&&usable(active)){
-    const suffix="?tenantId="+encodeURIComponent(tid);
-    menu.push(["数据浏览",overview(tid,"browse")]);
-    if(active.oncologyStudy){
-      if(role!=="VIEWER")menu.push(["接入与质控","/ingestion"+suffix]);
-      menu.push(["全病程专题","/oncology"+suffix]);
-    }else{
-      if(editor)menu.push(["数据接入","/ingestion"+suffix],["数据治理","/quality"+suffix],["数据融合","/fusion"+suffix]);
-      if(role!=="VIEWER")menu.push(["标准映射","/governance"+suffix]);
-    }
-    menu.push(["科研数据集","/datasets"+suffix],["发布与导出","/release"+suffix]);
-  }
-  for(const key of keys)menu.push([tabs[key],"/?tab="+key+(tid?"&tenantId="+encodeURIComponent(tid):"")]);
+  const frame={...props,source:active,title:active?.projectId?active.hospitalName:title};
+  const menu=Object.values(navigation({source:active},role,"",params).groups).flat()
+    .map(([name,to]):[string,string]=>[name==="质量校验"?"数据治理":name,to]);
   const history=tab==="history";
   const list=history?all.filter(w=>!w.projectId):tab==="tasks"?tasks:projects;
   const shown=list.filter(w=>[w.hospitalName,w.ownerName,w.tenantCode].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
-  if(home)return <Frame {...props} current={title} title={title} menu={menu}>
+  if(home)return <Frame {...frame}>
     <div className="sp-between dash-title"><h1>{title}</h1>
       {data&&<label>当前数据
         <select aria-label="切换项目或科研库" value={tid} onChange={e=>navigate(overview(e.target.value,tab))}>
@@ -138,22 +129,22 @@ export default function ProjectHome(props:ResearchProps){
         </select></label>}
     </div>
     {error?<div role="alert">{error} <button onClick={()=>location.reload()}>重试</button></div>:
-      !data?<p role="status">读取项目和科研库…</p>:active&&usable(active)?
+      active&&usable(active)?
       <Dashboard key={tid} staff={role!=="VIEWER"} entry={active} menu={menu} next={next} browse={tab==="browse"}/>:
       <section className="sp-box sp-stack"><h2>{active?.hospitalName||"请选择有权限的项目或科研库"}</h2>
         <p>{active?.sourceUnavailable?"来源批次已失效，请联系负责人。":active?.projectId?"项目尚未获批、已暂停或到期。":"当前没有可查看的数据，请切换来源。"}</p>
-        <Link to={active?.projectId?path(tid,"manage"):"/?tab=projects"}>查看我的项目 →</Link>
+        <Link to={active?.projectId?path(tid,"manage"):overview(tid,"projects")}>查看我的项目 →</Link>
       </section>}
   </Frame>;
-  return <Frame {...props} current={title} title={title} menu={menu}>
+  return <Frame {...frame}>
     <div className="sp-between">
       <div><h1>{tabs[tab]}</h1><p>{history?"原有数据、发布状态和导出凭据在原库保留。":
         tab==="new"?"每个项目有独立成员、接入批次和数据集版本。":
         `${projects.length} 个项目 · ${tasks.length} 个项目有待办`}</p></div>
-      {editor&&tab!=="new"&&<Link to="/?tab=new" className="btn btn-primary">＋ 新建项目</Link>}
+      {editor&&tab!=="new"&&<Link to={overview(tid,"new")} className="btn btn-primary">＋ 新建项目</Link>}
     </div>
     {error?<div role="alert">{error} <button className="btn" onClick={()=>location.reload()}>重试</button></div>:
-    !data?<p role="status">读取项目目录…</p>:tab==="new"?<NewProject schema={data.schema}/>:
+    data&&tab==="new"?<NewProject schema={data.schema}/>:
     <section className="sp-box">
       <div className="sp-between"><strong>{history?"历史科研库":tab==="tasks"?"待我处理":"项目列表"} · {shown.length}</strong>
         <input type="search" aria-label="搜索列表" placeholder="名称、负责人或编号" value={query} onChange={e=>search(e.target.value)}/></div>
@@ -172,7 +163,7 @@ export default function ProjectHome(props:ResearchProps){
         </div>;
       })}
       {!shown.length&&<div className="sp-empty">{query?"没有符合条件的结果":tab==="tasks"?"暂无待办":
-        history?"没有历史库":"你还未加入独立项目"} {!history&&<Link to="/?tab=history">查看历史科研库</Link>}</div>}
+        history?"没有历史库":"你还未加入独立项目"} {!history&&<Link to={overview(tid,"history")}>查看历史科研库</Link>}</div>}
     </section>}
   </Frame>;
 }

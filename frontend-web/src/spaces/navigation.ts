@@ -1,0 +1,80 @@
+import type { Role } from "../pilot/api";
+import { centers, link } from "../projects/model";
+import type { WorkspaceTenant } from "../types/cdm";
+import { overview, projectGroups, stages, type Menu, type Step } from "./model";
+
+export const tabs:Record<string,string>={projects:"我的项目",tasks:"我的任务",history:"历史科研库",new:"新建项目"};
+export const canCreate=(role:Role)=>role==="ADMIN"||role==="OPERATOR";
+export const canOpen=(w:WorkspaceTenant,role:Role)=>!w.sourceUnavailable&&
+  (w.projectId?!!w.available:role!=="VIEWER"||!!w.caseCount||!!w.datasetCount);
+
+export function homeTab(tab:string,role:Role,first="projects"){
+  if(tab==="work")return first;
+  if(tab==="new"&&!canCreate(role))return "overview";
+  return tab==="browse"||Object.keys(tabs).includes(tab)?tab:"overview";
+}
+
+export function projectSection(page:string,q:URLSearchParams,duty?:string):Step|"browse"{
+  if(Object.keys(centers).includes(page))return "manage";
+  if(page==="flow")return (q.get("step")||"manage") as Step;
+  if(page==="release")return "delivery";
+  if(page==="datasets")return "versions";
+  if(page==="search"&&duty==="RESEARCH")return "extract";
+  if((page==="search"&&!q.has("term"))||(page==="oncology"&&!q.get("projectId")))return "browse";
+  if(page==="batches"&&q.get("step")==="govern")return "govern";
+  if(page==="batches"&&q.get("step")==="dataset"&&duty==="OWNER")return "versions";
+  if(page==="ingestion"||page==="batches")return "intake";
+  return ["identity","fusion","oncology"].includes(page)?"fusion":"govern";
+}
+
+const legacy:Record<string,string>={...centers,batches:"批次管理",ingestion:"数据接入",identity:"主索引纠错",
+  privacy:"隐私保护",quality:"质量校验",governance:"标准映射",fusion:"数据融合",archive:"数据归档",
+  datasets:"科研数据集",search:"数据检索",release:"发布与导出",system:"系统管理",oncology:"全病程专题",evidence:"批次治理工作台"};
+export function toolName(page:string,study?:string){
+  if(study&&page==="ingestion")return "接入与质控";
+  if(study&&page==="datasets")return "专题数据集";
+  return legacy[page];
+}
+
+export type Navigation = {source?:WorkspaceTenant;first?:string;projectId?:string;batchId?:string};
+type Groups=Record<string,Menu>;
+
+export function navigation({source:w,first,projectId,batchId}:Navigation,role:Role,page:string,q:URLSearchParams){
+  const tid=w?.tenantId||"";
+  const staff=role!=="VIEWER";
+  const editor=canCreate(role);
+  const tab=homeTab(q.get("tab")||"",role,first);
+  let current=tab==="overview"?"数据总览":tab==="browse"?"数据浏览":tabs[tab];
+  const home=!page||page==="home";
+  const groups:Groups=w?.projectId?projectGroups(w):{数据空间:[["数据总览",overview(tid)]]};
+  if(w?.projectId){
+    const step=projectSection(page,q,w.projectDuty);
+    if(!home)current=step==="browse"?"数据浏览":stages[step];
+  }else if(w&&canOpen(w,role)){
+    const project=staff?q.get("projectId")||undefined:undefined;
+    const jobId=project?q.get("jobId")||undefined:undefined;
+    const scoped=["privacy","quality","fusion"];
+    const batch=(scoped.includes(page)&&q.get("batchId"))||(project===projectId?batchId:undefined);
+    const study=w.oncologyStudy;
+    function tools(...pages:string[]):Menu{
+      return pages.map(key=>{
+        const center=Object.keys(centers).includes(key);
+        return [toolName(key,study),link(key,tid,key==="projects"?undefined:project,{
+          jobId:center||key==="release"?undefined:jobId,batchId:scoped.includes(key)?batch:undefined,
+        })];
+      });
+    }
+    groups.数据空间.push(["数据浏览",overview(tid,"browse")]);
+    groups.科研工作=study?tools("oncology","datasets","release"):
+      tools(...(editor?["archive"]:[]),"datasets","search","release");
+    if(staff){
+      groups.治理工具=study?tools("batches","ingestion"):editor?
+        tools("batches","ingestion","identity","privacy","quality","governance","fusion"):tools("batches","identity","governance");
+      groups.库内管理=tools(...Object.keys(centers));
+      if(!study)groups.工作空间=tools("system");
+    }
+    if(!home)current=toolName(page==="oncology"&&q.has("datasetId")?"datasets":page==="evidence"?"batches":page,study);
+  }
+  groups.项目协作=Object.keys(tabs).filter(k=>editor||k!=="new").map(k=>[tabs[k],overview(tid,k)]);
+  return {groups,current};
+}

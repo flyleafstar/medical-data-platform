@@ -68,6 +68,8 @@ try {
   await op.locator('.dash-records tbody tr').first().waitFor();
   assert.equal(new URL(op.url()).searchParams.get('batchId'), result.targetBatchId);
   assert.equal(await op.locator('.dash-records tbody tr').count(), 3);
+  const quality = await op.getByRole('navigation', {name:'工作导航'}).getByRole('link', {name:'质量校验'}).getAttribute('href');
+  assert.equal(new URL(quality, baseURL).searchParams.has('batchId'), false, '接入预览的批次不能用作治理批次');
   await op.goBack();
   await btn(op, '合成验收 visits.csv').click();
   await btn(op, '选择科研库').click();
@@ -118,7 +120,18 @@ try {
     await capture(page, route + '-mobile');
   }
   ok('390 像素宽度检查发布、检索、融合、上传、数据集');
-  await op.goto(target('ingestion'));
+  const menu = op.getByRole('navigation', {name:'工作导航'});
+  const items = await menu.locator('a').elementHandles();
+  for (const name of ['数据总览', '数据接入']) {
+    await menu.getByRole('link', {name, exact:true}).click();
+    await op.locator('main h1, .breadcrumb-current').filter({hasText:name}).first().waitFor({state:'attached'});
+    assert.deepEqual(await menu.locator('[aria-current=page]').allTextContents(), [name]);
+    assert.ok(await menu.evaluate((el, before) => {
+      const links = el.querySelectorAll('a');
+      return links.length === before.length && before.every((item, i) => links[i] === item);
+    }, items));
+  }
+  ok('手机端从科研数据集经总览到数据接入，菜单保留原位且仅选中一项');
   for (const [name, sample] of [['one.csv','合成,科室'], ['two.csv','样本"乙"']]) {
     const preview = op.waitForResponse(r => r.url().includes('/ingestion/preview-headers'));
     const csv = 'syxh,dept_name,admit_date\r\nV1,"' + sample.replaceAll('"','""') + '",2026-01-01\r\n';

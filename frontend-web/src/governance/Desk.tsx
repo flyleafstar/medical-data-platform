@@ -4,6 +4,7 @@ import { governanceClient as api } from "../api/governanceClient";
 import { useNavigationBatch, usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { path } from "../spaces/model";
+import { isSourceStep } from "../spaces/navigation";
 import { batchActions, catalogLink, count } from "../types/batches";
 import { domains, status, useEvidence, type Open, type Rule, type Selection, type Summary } from "./model";
 import { Mapping, Records } from "./Details";
@@ -26,8 +27,9 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
   const [version,bump]=useState(0);
   const [busy,wait]=useState(false);
   const [error,warn]=useState("");
-  const {value:s,error:failure}=useEvidence<Summary>({id,runId},version);
-  useNavigationBatch(!activeTenant.projectId&&s?.step==="govern"?s.batch:undefined);
+  const {value,error:failure}=useEvidence<Summary>({id,runId},version);
+  const s=value?.batch===id&&isSourceStep(value.step)?value:undefined;
+  useNavigationBatch(s?.batch,s?.step);
   function change(t:Tab, next:Selection={}){show(t);set(next);remember(undefined);warn("");}
   const open:Open=next=>{
     if(tab!=="trace")remember(tab);
@@ -45,7 +47,7 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
   const refresh=()=>{bump(v=>v+1);select(undefined);warn("");};
   if(!s)return <section className="sp-box gd"><div className="gd-line">{selector}
     <button className="btn btn-sm" onClick={refresh}>重新读取</button></div>
-    {failure?<p role="alert">{failure}</p>:<p role="status">正在核对批次来源、规则与命中记录…</p>}</section>;
+    {failure||value?<p role="alert">{failure||"批次范围与请求不符，请重新读取。"}</p>:<p role="status">正在核对批次来源、规则与命中记录…</p>}</section>;
   const t=s.totals;
   const official=s.rules.filter(r=>r.kind==="正式"||r.kind==="专题");
   const historical=s.history.find(r=>r.id===s.runId);

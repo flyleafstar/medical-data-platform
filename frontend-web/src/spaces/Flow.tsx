@@ -6,6 +6,7 @@ import { errorMessage } from "../pilot/api";
 import type { Board, Project, Task } from "../projects/model";
 import { Episode360Drawer } from "../components/Episode360Drawer";
 import { Frame } from "./Frame";
+import { flowStep } from "./navigation";
 import { Steps } from "./Steps";
 import { auth, overview, path, projectGroups, projectSteps, stages, type Space, type Step } from "./model";
 import { Manage } from "./Manage";
@@ -52,7 +53,7 @@ export default function ProjectFlow(){
   if(!board?.space)return <Navigate to="/" replace/>;
   const s=board.space, p=board.projects[0];
   const task=p?.tasks?.find(t=>t.state!=="CANCELLED");
-  const step=(params.get("step")||"manage") as Step;
+  const step=flowStep(params);
   if(!Object.keys(stages).includes(step))return <Navigate to={overview(tid)} replace/>;
   const run:Flow["run"]=async(call,message,go)=>{
     if(lock.current)return;

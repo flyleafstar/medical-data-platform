@@ -73,6 +73,33 @@ class Workflow(ChromeCheck):
         expect(p.locator("main h1")).to_have_text("项目管理")
         expect(p.locator(".sidebar-nav [aria-current=page]")).to_have_text("项目管理")
 
+    def navigation(self, p, viewer, previous):
+        tid = parse_qs(urlsplit(p.url).query)["tenantId"][0]
+        assert previous and previous != tid
+        p.goto("/research/?tenantId="+previous, wait_until="networkidle")
+        nav(p, "我的项目")
+        directory = "**/api/research/v1/projects"
+        held = []
+        p.route(directory, held.append)
+        with p.expect_request(directory):
+            link(self.row(p), NAME).click()
+        p.get_by_text("正在读取工作区…", exact=True).wait_for()
+        overview = link(p.locator(".sidebar-nav"), "数据总览")
+        for entry in (overview, p.locator(".sidebar-brand")):
+            assert parse_qs(urlsplit(entry.get_attribute("href")).query)["tenantId"] == [tid]
+        overview.click()
+        expect(p.get_by_label("切换项目或科研库")).to_have_value(tid)
+        held[0].continue_()
+        p.unroute(directory)
+        for page, route, title in [(p,"assets?step=govern","数据治理"), (p,"annotation/text?old=1","项目管理"),
+                                   (viewer,"tasks?step=govern","科研数据集")]:
+            self.last = page
+            page.goto("/research/"+route+"&tenantId="+tid, wait_until="networkidle")
+            expect(page.locator("main h1").first).to_have_text(title)
+            expect(page.locator(".sidebar-nav [aria-current=page]")).to_have_text([title])
+            assert parse_qs(urlsplit(page.url).query)["tenantId"] == [tid]
+        self.last = p
+
     def ingest(self,p,folder,review):
         self.last=p
         p.reload()
@@ -743,9 +770,11 @@ class Workflow(ChromeCheck):
     def scenario(self,folder):
         owner,a,b,viewer,worker,doctor=[self.login(k) for k in ("operator","review_a","review_b","viewer","steward","doctor")]
         owner.get_by_role("heading",name="数据总览",exact=True).wait_for()
+        previous = owner.get_by_label("切换项目或科研库").input_value()
         self.configure(owner)
         self.permit(a)
         self.ingest(owner,folder,a)
+        self.navigation(owner,viewer,previous)
         check_navigation(owner, ["数据总览", "数据浏览", "数据接入", "数据治理", "数据融合", "科研取数",
                                  "科研数据集", "发布与导出", "项目管理", "我的项目", "我的任务", "历史科研库", "新建项目"])
         self.work(worker,b)

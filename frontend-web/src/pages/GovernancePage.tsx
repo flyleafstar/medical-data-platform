@@ -7,8 +7,10 @@ import { Learning } from "../components/Learning";
 import { MappingRun } from "../components/MappingRun";
 import { WorkDrawer } from "../components/WorkDrawer";
 import { path } from "../spaces/model";
+import { batchScope, isSourceStep } from "../spaces/navigation";
 import { deskUrl } from "../governance/model";
-import type { Batch } from "../types/batches";
+import type { Batch, Picked } from "../types/batches";
+import { link as toolLink } from "../projects/model";
 import { Pager } from "../components/RecordBrowser";
 import { useNavigationBatch, usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
@@ -71,7 +73,7 @@ function link(tenantId:string, t:Term) {
 }
 
 export function GovernancePage() {
-  const {activeTenant, canEdit, reload, notify, reportError, refreshTrigger} = usePlatform();
+  const {activeTenant, canEdit, reload, notify, reportError, refreshTrigger, bumpRefresh} = usePlatform();
   const tenantId = activeTenant.tenantId;
   const [params, setParams] = useSearchParams();
   const term = params.get("term");
@@ -79,8 +81,9 @@ export function GovernancePage() {
   const focus = params.get("scope")==="loinc" && !term;
   const library=!!activeTenant.projectId&&params.get("scope")==="knowledge"&&!term;
   const filters = library?libraryTargets:focus?labTargets:targets;
-  const [catalog, setCatalog] = useState<Catalog & {governanceId?:string}>();
-  useNavigationBatch(catalog?.governanceId);
+  const [catalog, setCatalog] = useState<Catalog & {scope?:Picked}>();
+  const target=batchScope(batchId,catalog?.scope);
+  useNavigationBatch(catalog?.scope?.id,catalog?.scope?.step);
   const [error, setError] = useState("");
   const [browse,setBrowse] = useState(false);
   const [learning,learn]=useState(false);
@@ -100,14 +103,14 @@ export function GovernancePage() {
     setCatalog(undefined);
     void Promise.all([api.data<Catalog>("standards/catalog"),batchId?api.batches<{items:Batch[]}>():null])
       .then(([v,list])=>{
-        const scope=list?.items.find(a=>a.id===batchId&&a.step!=="dataset");
+        const scope=list?.items.find(a=>a.id===batchId&&isSourceStep(a.step));
         if(batchId&&!scope)throw new Error("当前项目未找到该批次");
         if(scope){
           const allowed=(t:Term)=>scope.sources.includes(t.batchId);
           v.items=v.items.filter(allowed);
           v.features.retired=v.features.retired?.filter(allowed);
         }
-        if(live)setCatalog({...v,governanceId:scope?.step==="govern"?scope.id:undefined});
+        if(live)setCatalog({...v,scope});
       })
       .catch(e=>{if(live)setError(errorMessage(e));});
     return ()=>{live=false;};
@@ -187,7 +190,7 @@ export function GovernancePage() {
   }
 
   return <>
-    {batchId&&<div className="scope-bar"><span>仅显示所选批次的来源词条</span>
+    {batchId&&<div className="scope-bar"><span>{target.pending?"批次范围待核对":"仅显示所选批次的来源词条"}</span>
       <Link to={deskUrl(tenantId,batchId,"mapping")}>返回批次映射 →</Link>
       <Link to={"/governance?"+new URLSearchParams({tenantId})}>查看全库</Link></div>}
     <div className="page-header">
@@ -196,7 +199,8 @@ export function GovernancePage() {
       <div className="page-actions">
         {activeTenant.projectId&&catalog&&<button className="btn" onClick={()=>learn(true)}>院内术语学习 · {catalog.features.vocabulary?.length||0}</button>}
         <button className="btn" onClick={()=>setBrowse(true)}>医学术语库</button>
-        {canEdit && <Link className="btn" to={"/quality?"+new URLSearchParams({tenantId})}>质量校验</Link>}
+        {canEdit&&!target.pending&&<Link className="btn"
+          to={toolLink("quality",tenantId,params.get("projectId")||undefined,{batchId:target.batchId})}>质量校验</Link>}
         <button className="btn" disabled={busy} onClick={()=>void run(reload)}>刷新</button>
       </div>
     </div>
@@ -209,7 +213,7 @@ export function GovernancePage() {
     {planning&&catalog&&<MappingLab features={catalog.features} reuse={library} presets={presets=>setCatalog({...catalog,features:{...catalog.features,presets}})} rows={planning} close={()=>plan(undefined)}
       submitted={async n=>{plan(undefined);notify("已提交，等待其他账号复核 · 涉及 "+number(n)+" 条源记录","success");await reload();}}/>}
     {browse && <WorkDrawer title="医学术语库" close={()=>setBrowse(false)}><Terminology/></WorkDrawer>}
-    {error ? <p role="alert">{error}</p> : !catalog ? <p role="status">正在汇总源词条…</p> :
+    {error ? <p role="alert">{error} <button className="btn-link" onClick={bumpRefresh}>重新读取</button></p> : !catalog ? <p role="status">正在汇总源词条…</p> :
     <section className="panel rb">
       <div className="rb-line mp-bar">
         {library?<div><strong>同一接口的不同接入批次</strong><small>逐项比对原码、名称、标本、方法和单位。人工填写和公开样本仅供查阅。</small></div>:<div><strong>映射依据</strong><small>

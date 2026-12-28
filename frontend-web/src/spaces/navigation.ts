@@ -1,5 +1,6 @@
 import type { Role } from "../pilot/api";
 import { centers, link } from "../projects/model";
+import type { Picked } from "../types/batches";
 import type { WorkspaceTenant } from "../types/cdm";
 import { overview, projectGroups, projectSteps, stages, type Menu, type Step } from "./model";
 
@@ -14,9 +15,11 @@ export function homeTab(tab:string,role:Role,first="projects"){
   return tab==="browse"||Object.keys(tabs).includes(tab)?tab:"overview";
 }
 
+export const isProjectAlias=(page:string)=>Object.keys(centers).includes(page)||page.split("/")[0]==="annotation";
+export const flowStep=(q:URLSearchParams)=>(q.get("step")||"manage") as Step;
+
 export function projectSection(page:string,q:URLSearchParams,w:WorkspaceTenant):Step|"browse"{
-  if(Object.keys(centers).includes(page))return "manage";
-  if(page==="flow")return (q.get("step")||"manage") as Step;
+  if(page==="flow"||isProjectAlias(page))return flowStep(q);
   if(page==="release")return "delivery";
   if(page==="datasets")return "versions";
   if(page==="search"&&w.projectDuty==="RESEARCH")return "extract";
@@ -38,11 +41,19 @@ export function toolName(page:string,study?:string){
   return legacy[page];
 }
 
-export type Navigation = {source?:WorkspaceTenant;first?:string;projectId?:string;batchId?:string};
+export type Navigation = {source?:WorkspaceTenant;first?:string;projectId?:string;batchId?:string;checked?:Picked & {key:string}};
 type Groups=Record<string,Menu>;
 
-export function navigation({source:w,first,projectId,batchId}:Navigation,role:Role,page:string,q:URLSearchParams){
-  const tid=w?.tenantId||"";
+export const isSourceStep=(step?:string)=>step==="ingest"||step==="govern";
+
+export function batchScope(id?:string,checked?:Picked){
+  if(!id)return {};
+  if(checked?.id!==id||!isSourceStep(checked.step))return {pending:true};
+  return {batchId:checked.step==="govern"?id:undefined};
+}
+
+export function navigation({source:w,first,projectId,batchId,checked}:Navigation,role:Role,page:string,q:URLSearchParams){
+  const tid=q.get("tenantId")||w?.tenantId||"";
   const staff=role!=="VIEWER";
   const editor=canCreate(role);
   const tab=homeTab(q.get("tab")||"",role,first);
@@ -56,13 +67,17 @@ export function navigation({source:w,first,projectId,batchId}:Navigation,role:Ro
     const project=staff?q.get("projectId")||undefined:undefined;
     const jobId=project?q.get("jobId")||undefined:undefined;
     const scoped=["privacy","quality","fusion"];
-    const batch=(scoped.includes(page)&&q.get("batchId"))||(project===projectId?batchId:undefined);
+    const verify=page==="evidence"||page==="governance";
+    const requested=((verify||scoped.includes(page))&&q.get("batchId"))||undefined;
+    const scope=verify?batchScope(requested,checked):{batchId:requested||(project===projectId?batchId:undefined)};
     const study=w.oncologyStudy;
     function tools(...pages:string[]):Menu{
       return pages.map(key=>{
+        if(scope.pending&&scoped.includes(key))return [toolName(key,study),""];
         const center=Object.keys(centers).includes(key);
         return [toolName(key,study),link(key,tid,key==="projects"?undefined:project,{
-          jobId:center||key==="release"?undefined:jobId,batchId:scoped.includes(key)?batch:undefined,
+          jobId:center||key==="release"?undefined:jobId,
+          batchId:scoped.includes(key)?scope.batchId:key==="governance"?requested:undefined,
         })];
       });
     }
@@ -78,5 +93,5 @@ export function navigation({source:w,first,projectId,batchId}:Navigation,role:Ro
     if(!home)current=toolName(page==="oncology"&&q.has("datasetId")?"datasets":page==="evidence"?"batches":page,study);
   }
   groups.项目协作=Object.keys(tabs).filter(k=>editor||k!=="new").map(k=>[tabs[k],overview(tid,k)]);
-  return {groups,current};
+  return {groups,current,tid};
 }

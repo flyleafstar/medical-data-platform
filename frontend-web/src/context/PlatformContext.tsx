@@ -1,11 +1,12 @@
 import type { RecordSummary } from "../types/records";
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { governanceClient } from "../api/governanceClient";
 import type { ResearchRelease } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import type { Session } from "../pilot/api";
-import type { Navigation } from "../spaces/navigation";
+import { isSourceStep, type Navigation } from "../spaces/navigation";
+import { overview } from "../spaces/model";
 import type { Board } from "../projects/model";
 import type { MultimodalEpisode, WorkspaceTenant } from "../types/cdm";
 
@@ -26,7 +27,7 @@ interface PlatformContextValue extends ResearchProps {
   release: ResearchRelease;
   reload: () => Promise<void>;
   activeTenant: WorkspaceTenant;
-  setNavigationBatch: (id?: string) => void;
+  setNavigationBatch: (batch?: Navigation["checked"]) => void;
   tenants: WorkspaceTenant[];
   switchTenant: (tenantId: string) => void;
   createWorkspace: (payload: {
@@ -47,8 +48,10 @@ interface PlatformContextValue extends ResearchProps {
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
 
-export const PlatformProvider: React.FC<React.PropsWithChildren<WorkspaceProps & {mode: "directory" | "versions" | "catalog" | "quality" | "tools"}>> =
-({ children, mode, onNavigation, pending, ...props }) => {
+export const PlatformProvider: React.FC<React.PropsWithChildren<WorkspaceProps & {
+  mode: "directory" | "versions" | "catalog" | "quality" | "tools";
+  setNavigationBatch: PlatformContextValue["setNavigationBatch"];
+}>> = ({ children, mode, onNavigation, setNavigationBatch, pending, ...props }) => {
   const { session } = props;
   const canEdit = ["ADMIN", "OPERATOR"].includes(session.user.role);
   const [tenants, setTenants] = useState<WorkspaceTenant[]>([]);
@@ -154,9 +157,7 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<WorkspaceProps &
 
   const activeTenant = tenants.find(t => t.tenantId === tenantId);
   const projectId = params.get("projectId") || undefined;
-  const [selectedBatch, setNavigationBatch] = useState<string>();
-  const batchId = board?.projects.find(p => p.id === projectId)?.governanceId ??
-    (params.get("batchId") === selectedBatch ? selectedBatch : undefined);
+  const batchId = board?.projects.find(p => p.id === projectId)?.governanceId;
   useLayoutEffect(() => {
     if (error) onNavigation({});
     else if (activeTenant) onNavigation({source: activeTenant, projectId, batchId});
@@ -165,7 +166,7 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<WorkspaceProps &
     <h1>多模态科研库</h1>
     <p role="alert">{error}</p>
     <button className="btn btn-primary" onClick={() => location.reload()}>重新连接</button>{" "}
-    <a className="btn" href="/research/?tab=work">返回项目与任务</a>
+    <a className="btn" href={"/research"+overview(tenantId,"work")}>返回项目与任务</a>
     <p><a href="/?workspace=pilot">返回院内工作台</a></p>
   </main>;
   if (!release || !activeTenant) return pending;
@@ -187,10 +188,12 @@ export function usePlatform(): PlatformContextValue {
 }
 
 // 规则追溯和标准映射都能打开接入批次，只有已核实的治理批次可用于质控、脱敏和融合。
-export function useNavigationBatch(id?: string) {
+export function useNavigationBatch(id?: string, step?: string) {
   const { setNavigationBatch } = usePlatform();
+  const { key } = useLocation();
   useLayoutEffect(() => {
-    setNavigationBatch(id);
+    if (!id || !isSourceStep(step)) return;
+    setNavigationBatch({key, id, step});
     return () => setNavigationBatch(undefined);
-  }, [id, setNavigationBatch]);
+  }, [key, id, step, setNavigationBatch]);
 }

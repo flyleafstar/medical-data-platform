@@ -22,8 +22,7 @@ export function Sidebar({scope,role}:{scope:Navigation;role:Role}){
   const {pathname,search}=useLocation();
   const params=new URLSearchParams(search);
   const {source}=scope;
-  const tid=source?.tenantId||"";
-  const {groups,current}=navigation(scope,role,pathname.replace(/^\/|\/$/g,""),params);
+  const {groups,current,tid}=navigation(scope,role,pathname.replace(/^\/|\/$/g,""),params);
   const nav=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{
     const reveal=()=>nav.current?.querySelector("[aria-current=page]")?.scrollIntoView({block:"nearest",inline:"nearest"});
@@ -45,10 +44,11 @@ export function Sidebar({scope,role}:{scope:Navigation;role:Role}){
         <div className="sidebar-group-label">{group}</div>
         {items.map(([name,to])=>{
           const Icon=icons[name]||IconArchive;
+          const label=<><span className="nav-icon"><Icon size={17}/></span>{name}</>;
+          if(!to)return <a key={name} role="link" aria-disabled="true" className="nav-item"
+            title="批次范围尚未确认，请等待核验或重试">{label}</a>;
           return <Link key={name} to={to} aria-current={current===name?"page":undefined}
-            className={current===name?"nav-item active":"nav-item"}>
-            <span className="nav-icon"><Icon size={17}/></span>{name}
-          </Link>;
+            className={current===name?"nav-item active":"nav-item"}>{label}</Link>;
         })}
       </Fragment>)}
     </nav>

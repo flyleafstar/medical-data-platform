@@ -34,5 +34,5 @@ export function useGovernanceScope(){
       <Link to={pathname+"?tenantId="+encodeURIComponent(tid)}>查看全库</Link></>:
       <Link to={catalogLink(tid,"govern")}>按治理批次查看 →</Link>}
   </div>;
-  return {id,banner,refs,orphans,persons,dicom,sources:data?.sources||[]};
+  return {id,batchId,projectId,banner,refs,orphans,persons,dicom,sources:data?.sources||[]};
 }

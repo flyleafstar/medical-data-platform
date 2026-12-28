@@ -60,7 +60,7 @@ function next(w:Entry):[Step,string] {
   return w.projectDuty==="OWNER"?["extract","待取数"]:["fusion","已复核"];
 }
 
-export default function ProjectHome({onNavigation,pending,...props}:WorkspaceProps){
+export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:WorkspaceProps & {viewerAlias:boolean}){
   const [data,load]=useState<Home>();
   const [error,warn]=useState("");
   const [query,search]=useState("");
@@ -97,6 +97,11 @@ export default function ProjectHome({onNavigation,pending,...props}:WorkspacePro
     if(home&&tid)try {sessionStorage.setItem(remember,tid);}catch {/* 仅保留地址中的选择 */}
   },[home,remember,tid]);
   if(!data&&!error)return pending;
+  if(viewerAlias&&active){
+    const to=active.projectId?path(tid,params.get("step")==="delivery"?"delivery":"versions"):
+      (active.oncologyStudy?"/oncology":"/search")+"?tenantId="+encodeURIComponent(tid);
+    return <Navigate replace to={to}/>;
+  }
   if(tab==="browse"&&active?.projectId&&!projectSteps(active).includes("govern"))return <Navigate replace to={overview(tid)}/>;
   if(requested==="images"){
     const p=new URLSearchParams(params);
@@ -133,7 +138,7 @@ export default function ProjectHome({onNavigation,pending,...props}:WorkspacePro
       <Dashboard key={tid} staff={role!=="VIEWER"} entry={active} menu={menu} next={next} browse={tab==="browse"}/>:
       <section className="sp-box sp-stack"><h2>{active?.hospitalName||"请选择有权限的项目或科研库"}</h2>
         <p>{active?.sourceUnavailable?"来源批次已失效，请联系负责人。":active?.projectId?"项目尚未获批、已暂停或到期。":"当前没有可查看的数据，请切换来源。"}</p>
-        <Link to={active?.projectId?path(tid,"manage"):overview(tid,"projects")}>查看我的项目 →</Link>
+        <Link to={active?.projectId?path(tid,"manage"):overview(target||tid,"projects")}>查看我的项目 →</Link>
       </section>}
   </Frame>;
   return <Frame {...frame}>

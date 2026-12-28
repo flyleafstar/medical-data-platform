@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Frame, Sidebar } from "./spaces/Frame";
 import ProjectFlow from "./spaces/Flow";
-import type { Navigation } from "./spaces/navigation";
+import { isProjectAlias, type Navigation } from "./spaces/navigation";
 import { centers } from "./projects/model";
 import { Layout } from "./components/Layout";
 import { PlatformProvider, usePlatform, type ResearchProps } from "./context/PlatformContext";
@@ -30,7 +30,8 @@ const SystemPage = lazy(() => import("./pages/SystemPage").then(module => ({ def
 function ResearchRoutes() {
   const { canEdit, session, activeTenant, board } = usePlatform();
   const study = activeTenant.oncologyStudy;
-  const studyKey = new URLSearchParams(useLocation().search).get("datasetId") || "timeline";
+  const params = new URLSearchParams(useLocation().search);
+  const studyKey = params.get("datasetId") || "timeline";
   if(board?.space)return <ProjectFlow/>;
   const home = session.user.role !== "VIEWER" ? "/projects" : study ? "/oncology" : "/search";
   return (
@@ -56,7 +57,7 @@ function ResearchRoutes() {
             <Route path="/archive" element={<ArchivePage />} />
           </>}
           {session.user.role !== "VIEWER" && <Route path="/identity" element={<IdentityPage />} />}
-          {session.user.role !== "VIEWER" && <Route path="/governance" element={<GovernancePage />} />}
+          {session.user.role !== "VIEWER" && <Route path="/governance" element={<GovernancePage key={params.get("batchId")} />} />}
           {session.user.role !== "VIEWER" && <Route path="/system" element={<SystemPage />} />}
           <Route path="/datasets" element={<DatasetsPage />} />
           <Route path="/search" element={<SearchPage />} />
@@ -72,15 +73,18 @@ function ResearchRoutes() {
 }
 
 function ResearchWorkspace(props: ResearchProps) {
-  const { pathname, search } = useLocation();
+  const { pathname, search, key } = useLocation();
   const path = pathname.replace(/^\/|\/$/g, "");
   const [scope,show]=useState<Navigation>({});
+  const [checked,setNavigationBatch]=useState<Navigation["checked"]>();
   useEffect(()=>{
     const clear=()=>show({});
     window.addEventListener("research-access-lost",clear);
     return ()=>window.removeEventListener("research-access-lost",clear);
   },[]);
-  const directory = path==="flow" || props.session.user.role !== "VIEWER" && (!path || path.split("/")[0]==="annotation" || Object.keys(centers).includes(path));
+  const alias = isProjectAlias(path);
+  const viewerAlias = alias && props.session.user.role === "VIEWER";
+  const directory = path==="flow" || alias;
   const params = new URLSearchParams(search);
   const mode = path==="flow" && ["versions","delivery"].includes(params.get("step")||"") ? "versions" : directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity","evidence"].includes(path) ? "catalog" : "tools";
   const tenant = params.get("tenantId");
@@ -89,10 +93,10 @@ function ResearchWorkspace(props: ResearchProps) {
   const pending=source?.projectId?<Frame {...props} source={source} title={source.hospitalName}>{message}</Frame>:message;
   const workspace={...props,onNavigation:show,pending};
   return <div className="app-shell sp-console">
-    <Sidebar scope={{...scope,source}} role={props.session.user.role}/>
-    {!path||path==="home"?
-      <Suspense fallback={pending}><ProjectHome {...workspace}/></Suspense>:
-      <PlatformProvider {...workspace} key={(path === "release" ? path : mode) + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
+    <Sidebar scope={{...scope,source,checked:checked?.key===key?checked:undefined}} role={props.session.user.role}/>
+    {!path||path==="home"||viewerAlias?
+      <Suspense fallback={pending}><ProjectHome {...workspace} viewerAlias={viewerAlias}/></Suspense>:
+      <PlatformProvider {...workspace} setNavigationBatch={setNavigationBatch} key={(path === "release" ? path : mode) + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
         <ResearchRoutes />
       </PlatformProvider>}
   </div>;

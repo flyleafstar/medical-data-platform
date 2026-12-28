@@ -13,6 +13,7 @@
 .sp-console .nav-item.active .nav-icon{color:inherit}
 .sp-console .nav-icon{color:#9db4d5}
 .sp-console .nav-item:hover{background:#1b365b;color:white}
+.sp-console .nav-item[aria-disabled]{background:none;color:#9db4d4;cursor:not-allowed}
 .sp-console .nav-item.active{background:#2562d6;color:#fff;font-weight:600}
 .sp-console .nav-item.active:before{display:none}
 .sp-console .sidebar-footer a{display:flex;align-items:center;gap:12px;color:#cbd8ee}

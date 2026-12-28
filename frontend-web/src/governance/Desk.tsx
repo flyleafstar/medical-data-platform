@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
-import { usePlatform } from "../context/PlatformContext";
+import { useNavigationBatch, usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { path } from "../spaces/model";
 import { batchActions, catalogLink, count } from "../types/batches";
@@ -27,6 +27,7 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
   const [busy,wait]=useState(false);
   const [error,warn]=useState("");
   const {value:s,error:failure}=useEvidence<Summary>({id,runId},version);
+  useNavigationBatch(!activeTenant.projectId&&s?.step==="govern"?s.batch:undefined);
   function change(t:Tab, next:Selection={}){show(t);set(next);remember(undefined);warn("");}
   const open:Open=next=>{
     if(tab!=="trace")remember(tab);

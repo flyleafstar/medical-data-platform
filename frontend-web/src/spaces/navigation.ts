@@ -1,7 +1,7 @@
 import type { Role } from "../pilot/api";
 import { centers, link } from "../projects/model";
 import type { WorkspaceTenant } from "../types/cdm";
-import { overview, projectGroups, stages, type Menu, type Step } from "./model";
+import { overview, projectGroups, projectSteps, stages, type Menu, type Step } from "./model";
 
 export const tabs:Record<string,string>={projects:"我的项目",tasks:"我的任务",history:"历史科研库",new:"新建项目"};
 export const canCreate=(role:Role)=>role==="ADMIN"||role==="OPERATOR";
@@ -14,15 +14,17 @@ export function homeTab(tab:string,role:Role,first="projects"){
   return tab==="browse"||Object.keys(tabs).includes(tab)?tab:"overview";
 }
 
-export function projectSection(page:string,q:URLSearchParams,duty?:string):Step|"browse"{
+export function projectSection(page:string,q:URLSearchParams,w:WorkspaceTenant):Step|"browse"{
   if(Object.keys(centers).includes(page))return "manage";
   if(page==="flow")return (q.get("step")||"manage") as Step;
   if(page==="release")return "delivery";
   if(page==="datasets")return "versions";
-  if(page==="search"&&duty==="RESEARCH")return "extract";
+  if(page==="search"&&w.projectDuty==="RESEARCH")return "extract";
   if((page==="search"&&!q.has("term"))||(page==="oncology"&&!q.get("projectId")))return "browse";
-  if(page==="batches"&&q.get("step")==="govern")return "govern";
-  if(page==="batches"&&q.get("step")==="dataset"&&duty==="OWNER")return "versions";
+  if(page==="batches"&&projectSteps(w).includes("intake")){
+    if(q.get("step")==="govern")return "govern";
+    if(q.get("step")==="dataset"&&projectSteps(w).includes("versions"))return "versions";
+  }
   if(page==="ingestion"||page==="batches")return "intake";
   return ["identity","fusion","oncology"].includes(page)?"fusion":"govern";
 }
@@ -48,7 +50,7 @@ export function navigation({source:w,first,projectId,batchId}:Navigation,role:Ro
   const home=!page||page==="home";
   const groups:Groups=w?.projectId?projectGroups(w):{数据空间:[["数据总览",overview(tid)]]};
   if(w?.projectId){
-    const step=projectSection(page,q,w.projectDuty);
+    const step=projectSection(page,q,w);
     if(!home)current=step==="browse"?"数据浏览":stages[step];
   }else if(w&&canOpen(w,role)){
     const project=staff?q.get("projectId")||undefined:undefined;

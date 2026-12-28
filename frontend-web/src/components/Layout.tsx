@@ -37,7 +37,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const title=toolName(section,activeTenant.oncologyStudy);
   if(activeTenant.projectId){
     const tid=activeTenant.tenantId;
-    const step=projectSection(page,params,activeTenant.projectDuty);
+    const step=projectSection(page,params,activeTenant);
     if(step==="delivery"||step==="extract"||(step==="versions"&&page!=="batches"))return <Navigate to={path(tid,step)} replace/>;
     return <ProjectFrame step={step}>
       <div className="sp-between"><strong>{title}</strong>

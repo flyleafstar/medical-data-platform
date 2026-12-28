@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 from project_browser import ChromeCheck, button, check_navigation, link
@@ -67,6 +68,10 @@ class Workflow(ChromeCheck):
         button(p,"批准范围").click()
         ready(p)
         self.capture(p,"03-authorized")
+        tid = parse_qs(urlsplit(p.url).query)["tenantId"][0]
+        p.goto(f"/research/batches?tenantId={tid}&step=govern", wait_until="networkidle")
+        expect(p.locator("main h1")).to_have_text("项目管理")
+        expect(p.locator(".sidebar-nav [aria-current=page]")).to_have_text("项目管理")
 
     def ingest(self,p,folder,review):
         self.last=p

@@ -26,6 +26,7 @@ interface PlatformContextValue extends ResearchProps {
   release: ResearchRelease;
   reload: () => Promise<void>;
   activeTenant: WorkspaceTenant;
+  setNavigationBatch: (id?: string) => void;
   tenants: WorkspaceTenant[];
   switchTenant: (tenantId: string) => void;
   createWorkspace: (payload: {
@@ -153,7 +154,9 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<WorkspaceProps &
 
   const activeTenant = tenants.find(t => t.tenantId === tenantId);
   const projectId = params.get("projectId") || undefined;
-  const batchId = board?.projects.find(p => p.id === projectId)?.governanceId;
+  const [selectedBatch, setNavigationBatch] = useState<string>();
+  const batchId = board?.projects.find(p => p.id === projectId)?.governanceId ??
+    (params.get("batchId") === selectedBatch ? selectedBatch : undefined);
   useLayoutEffect(() => {
     if (error) onNavigation({});
     else if (activeTenant) onNavigation({source: activeTenant, projectId, batchId});
@@ -169,7 +172,7 @@ export const PlatformProvider: React.FC<React.PropsWithChildren<WorkspaceProps &
   return (
     <PlatformContext.Provider value={{
       ...props, canEdit: activeTenant.projectDuty ? ["OWNER","GOVERN"].includes(activeTenant.projectDuty) : canEdit, board, index, release, reload, activeTenant, tenants, switchTenant, createWorkspace,
-      toasts, notify, reportError, drawerEpisode, openEpisodeDrawer: setDrawerEpisode,
+      setNavigationBatch, toasts, notify, reportError, drawerEpisode, openEpisodeDrawer: setDrawerEpisode,
       closeEpisodeDrawer: () => setDrawerEpisode(null), refreshTrigger, bumpRefresh,
     }}>
       {children}
@@ -181,4 +184,13 @@ export function usePlatform(): PlatformContextValue {
   const ctx = useContext(PlatformContext);
   if (!ctx) throw new Error("PlatformProvider 未初始化");
   return ctx;
+}
+
+// 规则追溯和标准映射都能打开接入批次，只有已核实的治理批次可用于质控、脱敏和融合。
+export function useNavigationBatch(id?: string) {
+  const { setNavigationBatch } = usePlatform();
+  useLayoutEffect(() => {
+    setNavigationBatch(id);
+    return () => setNavigationBatch(undefined);
+  }, [id, setNavigationBatch]);
 }

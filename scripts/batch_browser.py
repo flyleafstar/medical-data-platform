@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
@@ -130,6 +131,15 @@ def run(base, audit, out):
             p.wait_for_load_state("networkidle")
             capture("govern")
             gov_url = p.url
+            governance = parse_qs(urlsplit(gov_url).query)["id"][0]
+            for route in ("evidence", "governance"):
+                for batch in (batches["report.txt"], governance):
+                    go(route, "&batchId="+batch)
+                    for tool in ("质量校验", "隐私保护", "数据融合"):
+                        href = link(tool, p.locator(".sidebar-nav")).get_attribute("href")
+                        selected = parse_qs(urlsplit(href).query).get("batchId")
+                        assert selected == ([governance] if batch == governance else None), (route, tool)
+            p.goto(gov_url, wait_until="networkidle")
             for action,page in (("查看脱敏","privacy"),("处理质控","quality"),("查看融合","fusion")):
                 link(action).click()
                 expect(p.locator(".scope-bar")).to_contain_text("3 个融合事件")

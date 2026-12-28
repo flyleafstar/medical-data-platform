@@ -10,7 +10,7 @@ import { path } from "../spaces/model";
 import { deskUrl } from "../governance/model";
 import type { Batch } from "../types/batches";
 import { Pager } from "../components/RecordBrowser";
-import { usePlatform } from "../context/PlatformContext";
+import { useNavigationBatch, usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 
 const license = <p>This material contains content from LOINC (http://loinc.org). LOINC is copyright © Regenstrief Institute, Inc. and the Logical Observation Identifiers Names and Codes (LOINC) Committee and is available at no cost under the license at http://loinc.org/license. LOINC® is a registered United States trademark of Regenstrief Institute, Inc. <a href="https://loinc.org/license/" target="_blank" rel="noreferrer">使用许可</a></p>;
@@ -79,7 +79,8 @@ export function GovernancePage() {
   const focus = params.get("scope")==="loinc" && !term;
   const library=!!activeTenant.projectId&&params.get("scope")==="knowledge"&&!term;
   const filters = library?libraryTargets:focus?labTargets:targets;
-  const [catalog, setCatalog] = useState<Catalog>();
+  const [catalog, setCatalog] = useState<Catalog & {governanceId?:string}>();
+  useNavigationBatch(catalog?.governanceId);
   const [error, setError] = useState("");
   const [browse,setBrowse] = useState(false);
   const [learning,learn]=useState(false);
@@ -106,7 +107,7 @@ export function GovernancePage() {
           v.items=v.items.filter(allowed);
           v.features.retired=v.features.retired?.filter(allowed);
         }
-        if(live)setCatalog(v);
+        if(live)setCatalog({...v,governanceId:scope?.step==="govern"?scope.id:undefined});
       })
       .catch(e=>{if(live)setError(errorMessage(e));});
     return ()=>{live=false;};

@@ -21,7 +21,10 @@ export function useGovernanceScope(){
   useEffect(()=>{
     let live=true;
     setError("");
-    if(id)void api.batches<Scope>("scope",{id:batchId,projectId}).then(data=>{if(live)setScope({key,data});})
+    if(id)void api.batches<Scope>("scope",{id:batchId,projectId}).then(data=>{
+      if(!data.id||batchId&&data.id!==batchId)throw new Error("批次范围与请求不符，请重新读取。");
+      if(live)setScope({key,data});
+    })
       .catch(e=>{if(live){setError(errorMessage(e));setScope(undefined);}});
     return ()=>{live=false;};
   },[batchId,id,key,projectId]);
@@ -34,5 +37,5 @@ export function useGovernanceScope(){
       <Link to={pathname+"?tenantId="+encodeURIComponent(tid)}>查看全库</Link></>:
       <Link to={catalogLink(tid,"govern")}>按治理批次查看 →</Link>}
   </div>;
-  return {id,batchId,projectId,banner,refs,orphans,persons,dicom,sources:data?.sources||[]};
+  return {id,batchId:data?.id,projectId,banner,refs,orphans,persons,dicom,sources:data?.sources||[]};
 }

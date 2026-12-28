@@ -342,6 +342,13 @@ def route(ctl, route, body):
         refs = catalog.refs[row["id"]]
         if project and project["reference_id"]:
             refs = refs & catalog.refs.get(project["reference_id"], set())
+        if "termKey" in body:
+            term = required_text(body, "termKey")
+            issue = next((i for i in idx.state["qcIssues"] if i.get("termKey") == term
+                          and i["episodeId"] in refs and ("ruleCode" not in body or i["ruleCode"] == body["ruleCode"])), None)
+            if not issue:
+                raise RequestError(404, "当前批次未找到对应的质控工单，请返回核对")
+            return {"id": key, "termKey": term, "ruleCode": issue["ruleCode"]}
         images = {s["imageOccurrenceId"] for ref in refs for s in idx.cases[ref]["pacsSeriesList"]}
         return {"id": row["id"], "name": row["name"], "refs": sorted(refs),
                 "persons": sorted({idx.cases[r]["personId"] for r in refs}),

@@ -91,7 +91,8 @@ class Workflow(ChromeCheck):
         expect(p.get_by_label("切换项目或科研库")).to_have_value(tid)
         held[0].continue_()
         p.unroute(directory)
-        for page, route, title in [(p,"assets?step=govern","数据治理"), (p,"annotation/text?old=1","项目管理"),
+        for page, route, title in [(p,"assets?step=ingest","数据接入"), (p,"assets?step=govern","数据治理"),
+                                   (p,"assets?step=dataset","科研数据集"), (p,"annotation/text?old=1","项目管理"),
                                    (viewer,"tasks?step=govern","科研数据集")]:
             self.last = page
             page.goto("/research/"+route+"&tenantId="+tid, wait_until="networkidle")
@@ -99,6 +100,12 @@ class Workflow(ChromeCheck):
             expect(page.locator(".sidebar-nav [aria-current=page]")).to_have_text([title])
             assert parse_qs(urlsplit(page.url).query)["tenantId"] == [tid]
         self.last = p
+        for route in ("assets?step=govern&batchId=", "flow?step=fusion&batchId=missing"):
+            p.goto("/research/"+route+"&tenantId="+tid, wait_until="networkidle")
+            expect(p.get_by_role("alert")).to_contain_text("批次与当前项目或任务不符")
+            expect(p.locator("fieldset button")).to_have_count(0)
+        link(p,"返回当前治理任务 →").click()
+        ready(p)
 
     def ingest(self,p,folder,review):
         self.last=p
@@ -767,6 +774,47 @@ class Workflow(ChromeCheck):
         active=next(t["active"] for t in terms if t["knowledge"]["state"]=="LINKED")
         assert active["priorId"]==seed["active"]["id"] and "adviceId" not in active
 
+    def revoke_member(self,worker,tid):
+        p=self.last=self.browser.new_page(base_url=self.base,storage_state=worker.context.storage_state())
+        p.goto("/research/?tenantId="+tid,wait_until="networkidle")
+        expect(p.locator(".app-topbar")).to_contain_text("治理人员")
+        owner=self.audit.operator
+        space=owner.study("GET","/projects",workspace=tid)["space"]
+        uid=next(m["id"] for m in space["members"] if m["duty"]=="GOVERN")
+        with p.expect_response(lambda r:r.url.endswith("/dashboard") and r.status==403):
+            owner.study("POST","/projects/member",dict(projectId=space["id"],revision=space["revision"],
+                        userId=uid,duty="REMOVE"),workspace=tid)
+            button(p,"刷新").click()
+        expect(p.locator("main [role=alert]")).to_contain_text("不是此项目成员")
+        expect(p.get_by_label("切换项目或科研库")).to_have_value("")
+        expect(p.locator(f'option[value="{tid}"], .app-sidebar a[href*="{tid}"]')).to_have_count(0)
+        expect(p.locator(".app-topbar")).not_to_contain_text("治理人员")
+        nav(p,"我的项目")
+        expect(self.row(p)).to_have_count(0)
+        p.close()
+
+    def trace_issue(self,p,folder):
+        a=self.audit
+        a.new("跨批次质控")
+        his=a.upload(folder/"stays.zip")["batchId"]
+        lis=a.upload(folder/"labs.zip")["batchId"]
+        q=a.query
+        q("POST","/qc/rules",dict(enabled=True,ruleCode="STD-LAB",severity="WARNING",
+                                  expectedVersion=q("GET","/qc/preview")["version"]))
+        batch=next(i["id"] for i in q("GET","/batches")["items"] if i["step"]=="govern" and i["sources"]==[his])
+        self.go(p,self.base+f"/research/quality?tenantId={a.tid}&batchId={batch}&rule=STD-LAB")
+        issue=link(p,"核对映射").first
+        term=parse_qs(urlsplit(issue.get_attribute("href")).query)["term"]
+        issue.click()
+        row=p.locator(".rb-table tbody tr")
+        expect(row).to_have_count(1,timeout=15000)
+        expect(row.locator('[data-field="来源"] small')).to_have_text(lis)
+        href=row.locator('[data-field="源记录"] a').get_attribute("href")
+        assert parse_qs(urlsplit(href).query)["term"]==term
+        link(p,"返回质控工单 →").click()
+        expect(p.get_by_label("工单规则")).to_have_value("STD-LAB")
+        assert parse_qs(urlsplit(p.url).query)["batchId"]==[batch]
+
     def scenario(self,folder):
         owner,a,b,viewer,worker,doctor=[self.login(k) for k in ("operator","review_a","review_b","viewer","steward","doctor")]
         owner.get_by_role("heading",name="数据总览",exact=True).wait_for()
@@ -798,6 +846,8 @@ class Workflow(ChromeCheck):
         viewer.set_viewport_size({"width":390,"height":844})
         check_navigation(viewer, ["数据总览", "科研数据集", "发布与导出"])
         expect(viewer.locator(".sidebar-nav")).not_to_contain_text("数据治理")
+        self.revoke_member(worker,parse_qs(urlsplit(viewer.url).query)["tenantId"][0])
+        self.trace_issue(owner,folder)
         if os.getenv("CHECK_LOCAL_MODEL")=="1":
             self.aliases(owner,a)
         assert not self.errors,self.errors[:4]

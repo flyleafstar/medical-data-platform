@@ -86,10 +86,18 @@ try {
   await op.locator('.modal-body input[type=text]').first().fill('合成科研验收');
   const dataset = await submit(op, '确认保存数据集', '/datasets');
   await op.getByText('合成科研验收', {exact:true}).first().waitFor();
+  const viewer = await login('analyst');
+  await viewer.goto(target('assets'));
+  await viewer.getByRole('heading', {name:'当前科研库尚未发布'}).waitFor();
+  const selected = viewer.locator('.sidebar-nav [aria-current=page]');
+  assert.deepEqual(await selected.allTextContents(), ['数据检索']);
+  await viewer.locator('.sidebar-nav').getByRole('link', {name:'发布与导出'}).click();
+  await viewer.getByRole('heading', {name:'发布与导出', exact:true}).waitFor();
+  assert.deepEqual(await selected.allTextContents(), ['发布与导出']);
+  ok('查询岗位在未发布库只能查看等待提示和发布状态，菜单与当前页面一致');
   const first = await login('reviewer_a');
   await review(first, '审核并发布', '确认审核并发布科研库', '/release/publish');
   ok('操作员保存数据集，审核员独立发布');
-  const viewer = await login('analyst');
   await viewer.goto(target('release'));
   await btn(viewer, '新建导出申请').click();
   await viewer.getByLabel('科研数据集').selectOption(dataset.datasetId);
@@ -159,6 +167,17 @@ try {
     assert.equal(await modal.count(), 0);
   }
   ok('手机端带逗号和引号的 CSV 预览对齐，清空后无残留');
+  for (const [page, query] of [['evidence',''], ['evidence','&batchId='], ['governance','&batchId=%20'],
+    ['quality','&batchId='], ['privacy','&batchId='], ['fusion','&batchId=one&batchId=two'],
+    ['Fusion','&batchId='], ['%46usion','&batchId=']]) {
+    await op.goto(target(page) + query);
+    await op.getByRole('alert').filter({hasText:'请重新选择批次'}).waitFor();
+    assert.deepEqual(await menu.locator('[aria-disabled=true]:not([href])').allTextContents(),
+      ['隐私保护','质量校验','标准映射','数据融合']);
+    assert.equal(await op.locator('main button').count(), 0);
+    assert.equal(await op.locator('main').getByRole('link', {name:'质量校验'}).count(), 0);
+  }
+  ok('缺失必填批次、显式空值及重复编号均不进入全库工具');
   const catalog = op.waitForResponse('**/api/research/v1/batches');
   await op.goto(target('batches') + '&step=govern');
   const batch = (await (await catalog).json()).data.items.find(item => item.step === 'govern');

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Frame, Sidebar } from "./spaces/Frame";
 import ProjectFlow from "./spaces/Flow";
-import { isProjectAlias, type Navigation } from "./spaces/navigation";
+import { isProjectAlias, useResearchPage, type Navigation } from "./spaces/navigation";
 import { centers } from "./projects/model";
 import { Layout } from "./components/Layout";
 import { PlatformProvider, usePlatform, type ResearchProps } from "./context/PlatformContext";
@@ -73,8 +73,8 @@ function ResearchRoutes() {
 }
 
 function ResearchWorkspace(props: ResearchProps) {
-  const { pathname, search, key } = useLocation();
-  const path = pathname.replace(/^\/|\/$/g, "");
+  const { search, key } = useLocation();
+  const path = useResearchPage();
   const [scope,show]=useState<Navigation>({});
   const [checked,setNavigationBatch]=useState<Navigation["checked"]>();
   useEffect(()=>{

@@ -397,7 +397,7 @@ export const QualityPage: React.FC = () => {
                       </td>
                       <td>
                         {iss.episodeId && <button className="btn-link" onClick={()=>void inspect(iss).catch(reportError)}>查看记录</button>}
-                        {iss.termKey && <Link to={link("governance",activeTenant.tenantId,scope.projectId,{batchId:scope.batchId,term:iss.termKey})}> 核对映射</Link>}
+                        {iss.termKey && <Link to={link("governance",activeTenant.tenantId,scope.projectId,{batchId:scope.batchId,term:iss.termKey,qcRule:iss.ruleCode})}> 核对映射</Link>}
                         {iss.suggestedOperator==="REVIEW_IDENTITY" ?
                           <Link to={"/identity?"+new URLSearchParams({tenantId:activeTenant.tenantId,person:iss.personId})}>核对归属</Link> :
                         iss.status==="QUARANTINED" && canEdit ? <button className="btn-link" onClick={()=>

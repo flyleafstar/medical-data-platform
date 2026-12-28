@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import type { ResearchProps } from "../context/PlatformContext";
 import { IconArchive, IconDataset, IconFusion, IconGovernance, IconIngestion, IconPrivacy, IconQuality, IconSearch, IconSystem } from "../components/Icons";
 import { duties, overview, type Duty } from "./model";
-import { navigation, type Navigation } from "./navigation";
+import { navigation, useResearchPage, type Navigation } from "./navigation";
 import type { Role } from "../pilot/api";
 import type { WorkspaceTenant } from "../types/cdm";
 import { roleNames } from "../pilot/ui";
@@ -19,10 +19,9 @@ const icons:Record<string,typeof IconDataset>={
 };
 
 export function Sidebar({scope,role}:{scope:Navigation;role:Role}){
-  const {pathname,search}=useLocation();
-  const params=new URLSearchParams(search);
+  const params=new URLSearchParams(useLocation().search);
   const {source}=scope;
-  const {groups,current,tid}=navigation(scope,role,pathname.replace(/^\/|\/$/g,""),params);
+  const {groups,current,tid}=navigation(scope,role,useResearchPage(),params);
   const nav=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{
     const reveal=()=>nav.current?.querySelector("[aria-current=page]")?.scrollIntoView({block:"nearest",inline:"nearest"});
@@ -45,10 +44,10 @@ export function Sidebar({scope,role}:{scope:Navigation;role:Role}){
         {items.map(([name,to])=>{
           const Icon=icons[name]||IconArchive;
           const label=<><span className="nav-icon"><Icon size={17}/></span>{name}</>;
-          if(!to)return <a key={name} role="link" aria-disabled="true" className="nav-item"
-            title="批次范围尚未确认，请等待核验或重试">{label}</a>;
-          return <Link key={name} to={to} aria-current={current===name?"page":undefined}
-            className={current===name?"nav-item active":"nav-item"}>{label}</Link>;
+          const active=current===name;
+          const item={"aria-current":active?"page" as const:undefined,className:active?"nav-item active":"nav-item"};
+          return to?<Link key={name} to={to} {...item}>{label}</Link>:
+            <a key={name} role="link" aria-disabled="true" {...item} title="批次范围尚未确认，请等待核验或重试">{label}</a>;
         })}
       </Fragment>)}
     </nav>

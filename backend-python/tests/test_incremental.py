@@ -31,6 +31,30 @@ class IncrementTests(unittest.TestCase):
     def labs(self, **fields):
         return self.api(OP, "/records", {"view": "labs", **fields}, tid=EMPTY)
 
+    def test_mapping_trace_checks_the_issuing_visit_and_rule(self):
+        def call(path, body=None, status=200):
+            return self.api(OP, path, body, tid=EMPTY, status=status)
+
+        self.apply(self.csv(VISIT))
+        source = next(i["id"] for i in call("/batches")["items"] if i["step"] == "ingest")
+        self.apply(self.csv(LAB))
+        self.apply(self.csv(VISIT.replace("1,HIS", "3,HIS").replace("V1", "V2"),
+                            LAB.replace("2,LIS", "4,LIS").replace("V1", "V2").replace("L1", "L2")))
+        call("/qc/rules", dict(ruleCode="STD-LAB", severity="WARNING", enabled=True,
+                               expectedVersion=call("/qc/preview")["version"]))
+        issues = {i["episodeId"]: i["termKey"] for i in call("/qc/catalog")["qcIssues"] if i["ruleCode"] == "STD-LAB"}
+        batch = next(i for i in call("/batches")["items"] if i["step"] == "govern" and i["sources"] == [source])
+        path = "/batches/scope"
+        scope = call(path, {"id": batch["id"]})
+        visit, = scope["refs"]
+        trace = dict(id=batch["id"], termKey=issues.pop(visit), ruleCode="STD-LAB")
+        self.assertEqual(call(path, trace), trace)
+        other, = issues.values()
+        call(path, dict(trace, termKey=other), 404)
+        call(path, dict(trace, ruleCode="STD-DIAG"), 404)
+        self.api(VIEW, path, trace, tid=EMPTY, status=403)
+        self.assertEqual(call(path, {"id": batch["id"]}), scope)
+
     def test_full_late_change_retry_tombstone_snapshot_and_authorization(self):
         body = self.csv(VISIT, LAB)
         check = self.feed("preview", body)

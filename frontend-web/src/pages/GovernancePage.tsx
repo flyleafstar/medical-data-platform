@@ -77,12 +77,15 @@ export function GovernancePage() {
   const tenantId = activeTenant.tenantId;
   const [params, setParams] = useSearchParams();
   const term = params.get("term");
+  const projectId=params.get("projectId")||undefined;
+  const qcRule=params.get("qcRule")||undefined;
   const batchId = params.get("batchId")||"";
   const focus = params.get("scope")==="loinc" && !term;
   const library=!!activeTenant.projectId&&params.get("scope")==="knowledge"&&!term;
   const filters = library?libraryTargets:focus?labTargets:targets;
-  const [catalog, setCatalog] = useState<Catalog & {scope?:Picked}>();
+  const [catalog, setCatalog] = useState<Catalog & {scope?:Picked;related?:Term}>();
   const target=batchScope(batchId,catalog?.scope);
+  const quality=toolLink("quality",tenantId,projectId,{batchId:target.batchId,rule:qcRule,view:qcRule?"issues":undefined});
   useNavigationBatch(catalog?.scope?.id,catalog?.scope?.step);
   const [error, setError] = useState("");
   const [browse,setBrowse] = useState(false);
@@ -102,21 +105,33 @@ export function GovernancePage() {
     setError("");
     setCatalog(undefined);
     void Promise.all([api.data<Catalog>("standards/catalog"),batchId?api.batches<{items:Batch[]}>():null])
-      .then(([v,list])=>{
+      .then(async ([v,list])=>{
+        if(!live)return;
         const scope=list?.items.find(a=>a.id===batchId&&isSourceStep(a.step));
         if(batchId&&!scope)throw new Error("当前项目未找到该批次");
+        let related:Term|undefined;
         if(scope){
           const allowed=(t:Term)=>scope.sources.includes(t.batchId);
+          if(term&&scope.step==="govern"){
+            related=v.items.find(t=>t.key===term&&!allowed(t));
+            if(related){
+              const issue=await api.batches<{id:string;termKey:string;ruleCode:string}>("scope",
+                {id:batchId,projectId,termKey:term,ruleCode:qcRule});
+              if(issue.id!==batchId||issue.termKey!==term||qcRule&&issue.ruleCode!==qcRule)
+                throw new Error("质控工单与所选批次或词条不符，请返回核对。");
+            }
+          }
           v.items=v.items.filter(allowed);
           v.features.retired=v.features.retired?.filter(allowed);
         }
-        if(live)setCatalog({...v,scope});
+        if(live)setCatalog({...v,scope,related});
       })
       .catch(e=>{if(live)setError(errorMessage(e));});
     return ()=>{live=false;};
-  },[refreshTrigger,batchId]);
+  },[refreshTrigger,batchId,projectId,term,qcRule]);
 
-  const all = catalog?.items ?? [];
+  const related=catalog?.related?.key===term?catalog.related:undefined;
+  const all = related?[related]:catalog?.items ?? [];
   const reviewed = all.filter(t=>t.assessment);
   const known=all.filter(t=>t.knowledge).concat(catalog?.features.retired||[]);
   const words = query.trim().toLowerCase().split(/\s+/);
@@ -142,6 +157,7 @@ export function GovernancePage() {
     const group=key==="loinc"||key==="knowledge";
     if(group) {
       next.delete("term");
+      next.delete("qcRule");
       next.set("scope",key);
       setQuery(""); setBatch("");
     } else next.delete("scope");
@@ -190,7 +206,7 @@ export function GovernancePage() {
   }
 
   return <>
-    {batchId&&<div className="scope-bar"><span>{target.pending?"批次范围待核对":"仅显示所选批次的来源词条"}</span>
+    {batchId&&<div className="scope-bar"><span>{target.pending?"批次范围待核对":related?"跨批次工单 · 仅显示关联词条，来源 "+related.batchId:"仅显示所选批次的来源词条"}</span>
       <Link to={deskUrl(tenantId,batchId,"mapping")}>返回批次映射 →</Link>
       <Link to={"/governance?"+new URLSearchParams({tenantId})}>查看全库</Link></div>}
     <div className="page-header">
@@ -199,8 +215,7 @@ export function GovernancePage() {
       <div className="page-actions">
         {activeTenant.projectId&&catalog&&<button className="btn" onClick={()=>learn(true)}>院内术语学习 · {catalog.features.vocabulary?.length||0}</button>}
         <button className="btn" onClick={()=>setBrowse(true)}>医学术语库</button>
-        {canEdit&&!target.pending&&<Link className="btn"
-          to={toolLink("quality",tenantId,params.get("projectId")||undefined,{batchId:target.batchId})}>质量校验</Link>}
+        {canEdit&&!target.pending&&<Link className="btn" to={quality}>质量校验</Link>}
         <button className="btn" disabled={busy} onClick={()=>void run(reload)}>刷新</button>
       </div>
     </div>
@@ -231,8 +246,9 @@ export function GovernancePage() {
       </div>
       {canEdit&&!term&&!library&&<NextMapping rows={rows} local={catalog.features.model?.mode==="local"} inspect={setSelected} plan={plan}/>}
       {term && <div className="rb-line rb-note">{params.get("rule")&&activeTenant.projectId?
-        <Link to={path(tenantId,"govern",{rule:params.get("rule")!,...(params.has("trial")?{trial:params.get("trial")!}:{})})}>返回质控试跑 →</Link>:"已定位所选源词条"}
-        <button className="btn-link" onClick={()=>setParams(batchId?{tenantId,batchId}:{tenantId})}>{batchId?"全部批次词条":"查看全库"}</button></div>}
+        <Link to={path(tenantId,"govern",{rule:params.get("rule")!,...(params.has("trial")?{trial:params.get("trial")!}:{})})}>返回质控试跑 →</Link>:rows.length?"已定位所选源词条":"当前范围及筛选条件下未找到所选词条"}
+        {canEdit&&qcRule&&<Link to={quality}>返回质控工单 →</Link>}
+        <button className="btn-link" onClick={()=>setParams({tenantId,...(projectId&&{projectId}),...(batchId&&{batchId})})}>{batchId?"全部批次词条":"查看全库"}</button></div>}
       <div className="rb-line rb-tabs">
         {["",...Object.keys(domains)].map(key=><button key={key} aria-pressed={!focus&&!library&&domain===key}
           onClick={()=>tab(key)}>{domains[key as keyof typeof domains] || "全部类型"}</button>)}

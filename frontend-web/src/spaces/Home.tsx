@@ -62,6 +62,7 @@ function next(w:Entry):[Step,string] {
 
 export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:WorkspaceProps & {viewerAlias:boolean}){
   const [data,load]=useState<Home>();
+  const [lost,deny]=useState<{tid:string;message:string}>();
   const [error,warn]=useState("");
   const [query,search]=useState("");
   const [params]=useSearchParams();
@@ -73,8 +74,8 @@ export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:
     api.reset();
     api.projects<Home>("home").then(load).catch(e=>{if(e.name!=="AbortError")warn(errorMessage(e));});
     return ()=>api.reset();
-  },[]);
-  const all=data?.workspaces||[];
+  },[lost]);
+  const all=data?.workspaces.filter(w=>w.tenantId!==lost?.tid)||[];
   const projects=all.filter(w=>w.projectId);
   const tasks=projects.filter(w=>w.myTaskCount||w.reviewCount||w.authorization==="RETURNED"&&w.projectDuty==="OWNER");
   const first=role==="REVIEWER"||projects.some(w=>w.projectDuty==="GOVERN")&&!projects.some(w=>w.projectDuty==="RESEARCH")?"tasks":"projects";
@@ -87,9 +88,20 @@ export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:
   const target=params.get("tenantId");
   let previous="";
   try {previous=sessionStorage.getItem(remember)||"";}catch {/* 可禁用浏览器存储 */}
-  const active=target?all.find(w=>w.tenantId===target):live.find(w=>w.tenantId===previous)||
+  const active=target?all.find(w=>w.tenantId===target):lost?undefined:live.find(w=>w.tenantId===previous)||
     live.find(w=>w.projectId&&(w.batchCount||w.publishedCount))||live.find(w=>!w.isSample&&w.caseCount)||live[0]||all[0];
   const tid=active?.tenantId||"";
+  useLayoutEffect(()=>{
+    if(!data)return;
+    const clear=(event:Event)=>{
+      load(undefined);
+      deny({tid,message:(event as CustomEvent<string>).detail||"科研库权限已变更，请重新选择。"});
+      try {sessionStorage.removeItem(remember);}catch {/* 可禁用浏览器存储 */}
+      navigate(overview("",tab),{replace:true});
+    };
+    window.addEventListener("research-access-lost",clear);
+    return ()=>window.removeEventListener("research-access-lost",clear);
+  },[data,tid,remember,tab,navigate]);
   useLayoutEffect(()=>{
     if(data||error)onNavigation({source:active,first});
   },[data,error,active,first,onNavigation]);
@@ -122,6 +134,7 @@ export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:
   const history=tab==="history";
   const list=history?all.filter(w=>!w.projectId):tab==="tasks"?tasks:projects;
   const shown=list.filter(w=>[w.hospitalName,w.ownerName,w.tenantCode].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const notice=error||(!active&&lost?.message);
   if(home)return <Frame {...frame}>
     <div className="sp-between dash-title"><h1>{title}</h1>
       {data&&<label>当前数据
@@ -133,7 +146,7 @@ export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:
           </optgroup>)}
         </select></label>}
     </div>
-    {error?<div role="alert">{error} <button onClick={()=>location.reload()}>重试</button></div>:
+    {notice?<div role="alert">{notice} <button onClick={()=>location.reload()}>重试</button></div>:
       active&&usable(active)?
       <Dashboard key={tid} staff={role!=="VIEWER"} entry={active} menu={menu} next={next} browse={tab==="browse"}/>:
       <section className="sp-box sp-stack"><h2>{active?.hospitalName||"请选择有权限的项目或科研库"}</h2>

@@ -1,3 +1,4 @@
+import { useMatch } from "react-router-dom";
 import type { Role } from "../pilot/api";
 import { centers, link } from "../projects/model";
 import type { Picked } from "../types/batches";
@@ -15,8 +16,17 @@ export function homeTab(tab:string,role:Role,first="projects"){
   return tab==="browse"||Object.keys(tabs).includes(tab)?tab:"overview";
 }
 
+export function useResearchPage(){
+  return (useMatch("/*")?.params["*"]||"").replace(/\/+$/,"").toLowerCase();
+}
+
 export const isProjectAlias=(page:string)=>Object.keys(centers).includes(page)||page.split("/")[0]==="annotation";
-export const flowStep=(q:URLSearchParams)=>(q.get("step")||"manage") as Step;
+export function flowStep(q:URLSearchParams){
+  const step=q.get("step")||"manage";
+  if(step==="ingest")return "intake";
+  if(step==="dataset")return "versions";
+  return step as Step;
+}
 
 export function projectSection(page:string,q:URLSearchParams,w:WorkspaceTenant):Step|"browse"{
   if(page==="flow"||isProjectAlias(page))return flowStep(q);
@@ -46,6 +56,13 @@ type Groups=Record<string,Menu>;
 
 export const isSourceStep=(step?:string)=>step==="ingest"||step==="govern";
 
+const scoped=["privacy","quality","fusion"];
+export function invalidBatch(page:string,q:URLSearchParams){
+  if(page!=="evidence"&&page!=="governance"&&!scoped.includes(page))return false;
+  const ids=q.getAll("batchId");
+  return ids.length ? ids.length!==1||!ids[0].trim() : page==="evidence";
+}
+
 export function batchScope(id?:string,checked?:Picked){
   if(!id)return {};
   if(checked?.id!==id||!isSourceStep(checked.step))return {pending:true};
@@ -63,17 +80,17 @@ export function navigation({source:w,first,projectId,batchId,checked}:Navigation
   if(w?.projectId){
     const step=projectSection(page,q,w);
     if(!home)current=step==="browse"?"数据浏览":stages[step];
-  }else if(w&&canOpen(w,role)){
+  }else if(w&&!w.sourceUnavailable){
     const project=staff?q.get("projectId")||undefined:undefined;
     const jobId=project?q.get("jobId")||undefined:undefined;
-    const scoped=["privacy","quality","fusion"];
     const verify=page==="evidence"||page==="governance";
     const requested=((verify||scoped.includes(page))&&q.get("batchId"))||undefined;
     const scope=verify?batchScope(requested,checked):{batchId:requested||(project===projectId?batchId:undefined)};
+    const locked=invalidBatch(page,q)?[...scoped,"governance"]:scope.pending?scoped:[];
     const study=w.oncologyStudy;
     function tools(...pages:string[]):Menu{
       return pages.map(key=>{
-        if(scope.pending&&scoped.includes(key))return [toolName(key,study),""];
+        if(locked.includes(key))return [toolName(key,study),""];
         const center=Object.keys(centers).includes(key);
         return [toolName(key,study),link(key,tid,key==="projects"?undefined:project,{
           jobId:center||key==="release"?undefined:jobId,
@@ -81,7 +98,7 @@ export function navigation({source:w,first,projectId,batchId,checked}:Navigation
         })];
       });
     }
-    groups.数据空间.push(["数据浏览",overview(tid,"browse")]);
+    if(canOpen(w,role))groups.数据空间.push(["数据浏览",overview(tid,"browse")]);
     groups.科研工作=study?tools("oncology","datasets","release"):
       tools(...(editor?["archive"]:[]),"datasets","search","release");
     if(staff){

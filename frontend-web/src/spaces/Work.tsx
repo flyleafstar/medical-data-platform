@@ -125,8 +125,13 @@ export function Work({fusion}:{fusion:boolean}){
   const [query,search]=useSearchParams();
   const toolsPanel=useRef<HTMLElement>(null);
   const panel=useState("");
+  const [historyOpen,setHistoryOpen]=useState(false);
   const batches=board.assets.filter(a=>a.step!=="dataset");
-  const batchId=query.get("batchId")||p.governanceId||batches[0]?.id;
+  const requested=query.getAll("batchId");
+  if(requested.length&&(requested.length!==1||!batches.some(a=>a.id===requested[0])||fusion&&requested[0]!==p.governanceId))
+    return <div className="scope-bar" role="alert">批次与当前项目或任务不符，请重新选择。
+      <Link to={path(tid,"govern")}>返回当前治理任务 →</Link></div>;
+  const batchId=requested[0]||p.governanceId||batches[0]?.id;
   const desk=!fusion&&batchId&&<BatchDesk key={batchId} id={batchId}
     onDraft={s.duty!=="REVIEW"&&batchId===p.governanceId?()=>panel[1]("draft"):undefined}
     onWork={task&&batchId===p.governanceId?()=>toolsPanel.current?.scrollIntoView({block:"start"}):undefined} selector={
@@ -137,7 +142,6 @@ export function Work({fusion}:{fusion:boolean}){
           {b.id===p.governanceId?"当前任务 · ":b.step==="ingest"?"接入 · ":"治理 · "}{b.name}{b.inactive&&" · 已暂停"}</option>)}
       </optgroup>)}
     </select>}/>;
-  const [historyOpen,setHistoryOpen]=useState(false);
   const advisor=!fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study&&board.assets.some(a=>a.step==="ingest")&&<>
     <IntakeReview/><PixelReview/><QualityAdvisor key={tid} panel={panel}/>
   </>;

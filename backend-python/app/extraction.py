@@ -4,6 +4,8 @@ import json
 import math
 import uuid
 
+from app import research_table, stay_cohort, variable_sources
+from app.stay_cohort import in_window
 from app.batch_index import fingerprint
 from app.batch_service import conflict, option, page_of
 from app.crypto_utils import now_str
@@ -44,7 +46,7 @@ def dates(data):
 
 
 def limits(data):
-    if not isinstance(data, dict) or set(data) - {"fields","department","start","end"}:
+    if not isinstance(data, dict) or set(data) - {"fields","department","start","end","variables"}:
         raise ValueError("请指定申请使用的数据范围")
     fields = data.get("fields")
     if not isinstance(fields, dict) or not fields or not fields.keys() <= SCHEMA.keys():
@@ -55,11 +57,15 @@ def limits(data):
     department = required_text(data, "department", 0, 80) if "department" in data else ""
     if "study" in fields and (start or end or department or len(fields) != 1):
         raise ValueError("专题项目独立立项，按研究自身的时间口径取数")
-    return {"fields": fields, "start": start, "end": end, "department": department}
+    scope = {"fields":fields,"start":start,"end":end,"department":department}
+    if "variables" in data:
+        stay_cohort.authorize(scope)
+        scope["variables"] = columns(data["variables"], variable_sources.GRANTS)
+    return scope
 
 
 def rule(data, scope):
-    if not isinstance(data, dict) or set(data) - {"domain","code","unit","minimum","maximum","query","start","end"}:
+    if not isinstance(data, dict) or set(data) - {"domain","code","unit","minimum","maximum","query","start","end","encounter"}:
         raise ValueError("请核对入组规则")
     domain = option(data, "domain", scope["fields"])
     start, end = dates(data)
@@ -85,13 +91,9 @@ def rule(data, scope):
         raise ValueError("比较检验数值前请指定项目编码和单位")
     if q.get("minimum", -math.inf) > q.get("maximum", math.inf):
         raise ValueError("下限不能超过上限")
+    if "encounter" in data:
+        q["encounter"] = stay_cohort.validate(data["encounter"], q, scope)
     return q
-
-
-def in_window(date, spec):
-    if not spec["start"] and not spec["end"]:
-        return True
-    return bool(date and date[:4].isdecimal() and spec["start"] <= date[:10] <= (spec["end"] or "9999-12-31"))
 
 
 def matches(row, date, spec):
@@ -146,8 +148,7 @@ def population(ctl, members, indexed):
     return {"patients":indexed - unlinked, "events":len(members), "unlinked":unlinked}
 
 
-def find_cohort(ctl, plan, body, scope, preview):
-    criteria = rule(body.get("criteria"), scope)
+def basic(ctl, plan, scope, criteria, preview):
     members, patients, count = [], set(), 0
     for key in sorted(plan.target):
         hits = sum(matches(r, d, criteria) for _,d,r in records(
@@ -162,6 +163,20 @@ def find_cohort(ctl, plan, body, scope, preview):
     data = {"criteria":criteria, **counts, "hits":count}
     if preview:
         ctl.audit("COHORT_PREVIEW", plan.id, counts)
+    return data, members
+
+
+def find_cohort(ctl, plan, body, scope, preview):
+    if preview and body.get("view")=="variable-options":
+        return variable_sources.catalog(ctl,plan,scope)
+    if preview and body.get("view") == "items":
+        return stay_cohort.options(ctl, plan, scope)
+    criteria = rule(body.get("criteria"), scope)
+    if "encounter" in criteria:
+        data, members = stay_cohort.screen(ctl, plan, scope, criteria, body, preview)
+    else:
+        data, members = basic(ctl, plan, scope, criteria, preview)
+    if preview:
         return data
     name = required_text(body, "name", 1, 80)
     if ctl.conn.execute("SELECT 1 FROM project_cohorts WHERE tenant_id=? AND name=?", (ctl.tid,name)).fetchone():
@@ -176,11 +191,21 @@ def find_cohort(ctl, plan, body, scope, preview):
 def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
     """Group projected rows by event. Row keys and linkage stay inside the protected manifest."""
     domain, fields, mode = spec["domain"], spec["fields"], spec["rows"]
+    screening = "encounter" in criteria
+    if screening:
+        stay_cohort.authorize(scope)
+        times, source = stay_cohort.timing(idx.ctl, sources, criteria)
+        if criteria.get("timeSource", "") != source:
+            conflict("住院或检验时间依据已变化，请重新入组")
     for key in members:
         if key not in idx.x.valid:
             conflict("原成员已不再通过质控，请重新核验")
         ep = idx.x.cases[key]
-        if keep is not None and mode != "hit" and not any(
+        if screening:
+            decision, values, hits = stay_cohort.assess(ep, scope, sources, criteria, times)
+            if not hits:
+                conflict("住院取值依据已变化，请重新入组")
+        elif keep is not None and mode != "hit" and not any(
             matches(r, d, criteria) for _, d, r in records(idx, key, criteria["domain"], scope, sources)
         ):
             conflict("原入组条件已不满足，请按最新资料重新入组")
@@ -189,7 +214,7 @@ def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
         for rid, date, row in records(idx, key, domain, scope, sources, selected):
             if selected is not None and rid not in selected:
                 continue
-            if mode == "hit" and not matches(row, date, criteria):
+            if mode == "hit" and (rid not in hits if screening else not matches(row, date, criteria)):
                 continue
             if mode == "item" and (row["localCode"],row["unitStd"]) != (criteria["code"],criteria["unit"]):
                 continue
@@ -200,6 +225,8 @@ def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
         if pairs:
             entry = {"episodeId":key, "personId":key if idx.ctl.oncology else ep["personId"],
                      "_selected":dict(sorted(pairs.items()))}
+            if screening:
+                entry["_decision"] = fingerprint([decision, values])
             revisions = set()
             if domain == "visits":
                 if any(f.startswith("primaryIcd") for f in fields):
@@ -246,9 +273,17 @@ def run(ctl, route, body):
                               (ctl.tid,key)).fetchone()
     if not cohort or cohort["evidence"] != plan.proof:
         conflict("入组名单已失效或不属于本项目，请重新选人")
-    criteria = json.loads(cohort["criteria"])["criteria"]
+    saved = json.loads(cohort["criteria"])
+    criteria = saved["criteria"]
     members = json.loads(cohort["members"])
     if route == "POST /projects/participants":
+        if "episodeId" in body:
+            if "encounter" not in criteria or body["episodeId"] not in members:
+                raise RequestError(404, "这次住院不在当前名单中")
+            stay_cohort.authorize(scope)
+            check = {**body, "preview": saved["screenProof"], "group": "included"}
+            report, _ = stay_cohort.screen(ctl, plan, scope, criteria, check, True)
+            return report["page"]
         allowed = scope["fields"][criteria["domain"]]
         fields = [k for k in ("personId","episodeId") if k in allowed]
         if not fields:
@@ -260,17 +295,36 @@ def run(ctl, route, body):
             return {f:values[f] for f in fields}
         ctl.audit("COHORT_OPEN", key, {"page":page["page"]})
         return {**page, "fields":fields, "rows":[participant(m) for m in page["rows"]]}
-    spec = specification(body.get("selection"), scope, criteria)
-    selected = list(project_rows(idx, members, scope, spec, criteria, plan.gov["sources"]))
+    selection = body.get("selection")
+    study = isinstance(selection,dict) and selection.get("domain")=="analysis"
+    if study:
+        reviewed = sorted(plan.target)
+        if "encounter" in criteria:
+            _, current = stay_cohort.screen(ctl,plan,scope,criteria,{"preview": saved["screenProof"]},True)
+        else:
+            _, current = basic(ctl,plan,scope,criteria,False)
+        if current!=members:
+            conflict("入组名单与预览不符，请重新选人")
+        spec, selected = research_table.project(idx,members,scope,selection,plan.gov["sources"],reviewed)
+    else:
+        spec = specification(selection,scope,criteria)
+        selected = list(project_rows(idx, members, scope, spec, criteria, plan.gov["sources"]))
     if not selected:
         raise ValueError("取数范围内没有可用记录")
     rows = [r for ep in selected for r in ep["_selected"].values()]
     filters = {"projectId":pid, "fromBatch":plan.gov["id"], "batchStep":"govern", "cohortId":key,
                "cohort":plan.gov["cohort"], "criteria":criteria, "selection":spec, "sources":plan.gov["sources"]}
+    if study:
+        filters["reviewed"] = reviewed
     proof = fingerprint([plan.proof,filters,selected])
     if route == "POST /projects/preview-extract":
         ctl.audit("EXTRACT_PREVIEW",key,{"records":len(rows),"fields":spec["fields"]})
         counts = population(ctl, [e["episodeId"] for e in selected], len({e["personId"] for e in selected}))
+        if study:
+            if "proof" in body and body["proof"]!=proof:
+                conflict("取值依据已变化，请重新预览")
+            table = research_table.view(ctl,selected,spec,body,key,proof)
+            return {**counts,**table,"proof":proof}
         return {**counts, "total":len(rows),
                 "rows":rows[:10], "fields":spec["fields"], "proof":proof}
     if body.get("preview") != proof or body.get("confirm") is not True:

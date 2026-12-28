@@ -11,6 +11,8 @@ export const countNames:Record<string,string> = {
   units:"材料总数",
   trainEpisodes:"训练组",valEpisodes:"验证组",testEpisodes:"测试组",patientCount:"患者数",
 };
+export const batchActions:Record<string,string> = {BATCH_CREATE:"创建",BATCH_ASSIGN:"调整分工",BATCH_EDIT:"编辑",BATCH_ARCHIVE:"归档",BATCH_RESTORE:"恢复",
+  BATCH_CHECK:"核验",BATCH_FINISH:"完成任务",BATCH_REOPEN:"重新打开"};
 type Counts = Record<string,number>;
 export interface Batch {
   id:string; step:Step; name:string; owner:string; note:string; updated:string; created:string;

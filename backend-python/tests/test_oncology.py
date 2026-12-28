@@ -196,6 +196,18 @@ class OncologyHttpTests(unittest.TestCase):
         self.assertEqual(stats["patients"], 3)
         return self.call(OP, "/oncology/search", {})["patients"][0]["ref"]
 
+    def test_trace_keeps_the_source_cohort(self):
+        ref = self.load()
+        with self.svc.db.session() as c:
+            c.execute("UPDATE oncology_members SET cohort='BREAST' WHERE tenant_id=? AND ref=?", (self.tid, ref))
+        for batch in self.call(OP, "/batches")["items"]:
+            if batch["step"] == "ingest" or batch["cohort"] == "BREAST":
+                body = dict(id=batch["id"], view="rows", query=ref)
+                row, = self.call(OP, "/batches/evidence", body)["rows"]
+                self.assertEqual(row["case"]["cohort"], "BREAST")
+                found = self.call(OP, "/oncology/search", {"filters": dict(ref=ref, cohort=row["case"]["cohort"])})
+                self.assertEqual(found["patients"][0]["ref"], ref)
+
     def test_only_empty_workspace_editor_and_fixed_source(self):
         self.api(OP, "/oncology/import", {"study": "msk"}, status=409)
         self.call(A, "/oncology/import", {"study": "msk"}, status=403)

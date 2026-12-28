@@ -128,3 +128,13 @@
 .px-pair .px-draw {touch-action:none;cursor:crosshair}
 .px-zoom :is(img,svg) {width:220%;max-width:none}
 @media(max-width:680px){.px-pair{grid-template-columns:minmax(0,1fr)}}
+
+.qa-item {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-top:1px solid var(--border-default)}
+.qa-item .qa-check {border:0}
+.qa-rows {display:grid;gap:6px;justify-items:end;min-width:128px}
+.qa-rows button {font-size:12px}
+.qa-rows button:disabled {color:var(--text-muted);cursor:default}
+@media(max-width:850px){
+  .qa-item {display:block}
+  .qa-rows {display:flex;justify-content:space-between;gap:12px;padding-bottom:12px}
+}

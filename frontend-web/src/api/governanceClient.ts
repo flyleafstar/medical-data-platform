@@ -224,7 +224,7 @@ export class GovernanceApiClient {
     "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
     "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
     "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview" | "qc/scan" | "qc/draft" | "qc/trial" | "qc/effects" | "qc/baseline" |
-    "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object, signal?: AbortSignal) {
+    "qc/builtin" | "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object, signal?: AbortSignal) {
     return (await this.requestOnlineOnly<T>("/" + path, {
       signal, method: body ? "POST" : "GET", headers: this.headers(!!body), body: body && JSON.stringify(body),
     })).data;
@@ -249,10 +249,19 @@ export class GovernanceApiClient {
     })).data;
   }
 
-  async batches<T>(action = "", body?: object): Promise<T> {
-    return (await this.requestOnlineOnly<T>("/batches" + (action ? "/" + action : ""), {
-      method: body ? "POST" : "GET", headers: this.headers(Boolean(body)), body: body ? JSON.stringify(body) : undefined,
-    })).data;
+  async batches<T>(action = "", body?: object, signal?:AbortSignal): Promise<T> {
+    const lifetime = this.lifetime.signal;
+    const path = "/batches" + (action ? "/" + action : "");
+    const init = { signal, method: body ? "POST" : "GET", headers: this.headers(Boolean(body)),
+      body: body ? JSON.stringify(body) : undefined };
+    try {
+      return (await this.requestOnlineOnly<T>(path, init)).data;
+    } catch (e) {
+      // Only the unaudited summary can be replayed. Detail reads append to the access log.
+      if (action !== "evidence" || !body || "view" in body || lifetime.aborted || signal?.aborted ||
+          !(e instanceof ApiError) || ![0, 502].includes(e.status)) throw e;
+      return (await this.requestOnlineOnly<T>(path, init)).data;
+    }
   }
 
   async oncology<T>(path: string, body?: object, method = body ? "POST" : "GET"): Promise<T> {

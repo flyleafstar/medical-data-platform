@@ -64,6 +64,7 @@ class ResearchApiTests(unittest.TestCase):
             raw = r.read()
             if status is not None:
                 self.assertEqual(r.status, status, raw[:250])
+            self.assertEqual(r.headers.get("Connection"), "close")
             self.assertNotIn("Access-Control-Allow-Origin", r.headers)
             if "application/json" not in r.headers["Content-Type"]:
                 return raw

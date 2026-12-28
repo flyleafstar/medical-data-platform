@@ -355,6 +355,7 @@ export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:bo
   const latest=d.versions.find(v=>v.status==="PUBLISHED");
   const present=raw&&Object.values(d.counts).some(Boolean);
   const [step,hint]=next({...w,...d.workflow});
+  const study=!browse&&(d.workflow?.stayScreen??w.stayScreen);
   if(raw&&target?.tenantId===tid&&target.episode&&browse&&!d.study)
     return data?<Journey key={loc.key} focus={target} version={d.version} back={()=>navigate(-1)}/>:pending;
   return <>
@@ -364,7 +365,9 @@ export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:bo
           params.set("tenantId",tid);params.set("cohort",e.target.value);params.delete("page");change(params);
         }}>{Object.entries(d.cohorts).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>}
         {w.projectId&&w.projectDuty!=="READ"&&<Link to={path(tid,"manage")}>项目范围 →</Link>}
-        {w.projectId&&raw&&!browse&&step!=="versions"&&<Link className="dash-next" to={path(tid,step)}>{hint} →</Link>}
+        {study&&<Link className="dash-next" to={path(tid,"extract",{mode:"stay"})}>按住院筛选 →</Link>}
+        {study&&<Link className="dash-next" to={path(tid,"extract",{mode:"variables"})}>科研变量表 →</Link>}
+        {w.projectId&&raw&&!browse&&step!=="versions"&&(!study||step!=="extract")&&<Link className="dash-next" to={path(tid,step)}>{hint} →</Link>}
         {latest&&w.projectDuty!=="GOVERN"&&<Link to={path(tid,"versions",{datasetId:latest.datasetId})}>
           已发布 {latest.versionTag} · {count(latest.records)} 行 →</Link>}
       </div>

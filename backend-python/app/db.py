@@ -332,6 +332,14 @@ CREATE TABLE IF NOT EXISTS qc_rules (
     PRIMARY KEY (tenant_id, rule_code)
 );
 
+CREATE TABLE IF NOT EXISTS governance_runs (
+    tenant_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    audit_id INTEGER PRIMARY KEY REFERENCES audit_chain(audit_id),
+    report BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS governance_run_batch ON governance_runs(tenant_id,batch_id,audit_id);
+
 CREATE TABLE IF NOT EXISTS quality_changes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id TEXT NOT NULL,

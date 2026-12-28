@@ -13,6 +13,7 @@ import "./styles/records.css";
 
 const ProjectHome = lazy(() => import("./spaces/Home"));
 const ProjectFlow = lazy(() => import("./spaces/Flow"));
+const EvidencePage = lazy(() => import("./governance/Desk"));
 const BatchesPage = lazy(() => import("./pages/BatchesPage"));
 const Center = lazy(() => import("./projects/Center"));
 const OncologyPage = lazy(() => import("./pages/OncologyPage").then(module => ({ default: module.OncologyPage })));
@@ -34,6 +35,7 @@ function ResearchRoutes() {
     <Layout>
       <Suspense fallback={<p role="status">正在载入科研工具…</p>}>
         <Routes>
+          {session.user.role !== "VIEWER" && <Route path="/evidence" element={<EvidencePage />} />}
           {session.user.role !== "VIEWER" && <Route path="/batches" element={<BatchesPage />} />}
           {session.user.role !== "VIEWER" && Object.keys(centers).map(path =>
             <Route path={"/"+path} key={path} element={<Center key={path} />} />)}
@@ -73,7 +75,7 @@ function ResearchWorkspace(props: ResearchProps) {
   if(!path || path==="home")return <Suspense fallback={<p role="status">正在读取项目…</p>}><ProjectHome {...props}/></Suspense>;
   const directory = path==="flow" || props.session.user.role !== "VIEWER" && (!path || path.split("/")[0]==="annotation" || Object.keys(centers).includes(path));
   const params = new URLSearchParams(search);
-  const mode = path==="flow" && ["versions","delivery"].includes(params.get("step")||"") ? "versions" : directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity"].includes(path) ? "catalog" : "tools";
+  const mode = path==="flow" && ["versions","delivery"].includes(params.get("step")||"") ? "versions" : directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity","evidence"].includes(path) ? "catalog" : "tools";
   const tenant = params.get("tenantId");
   return <PlatformProvider {...props} key={(path === "release" ? path : mode) + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
     <ResearchRoutes />

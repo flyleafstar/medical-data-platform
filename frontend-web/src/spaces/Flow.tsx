@@ -77,7 +77,7 @@ export default function ProjectFlow(){
       </div>
       {s.available&&step!=="manage"&&<Steps menu={projectMenu(tid,s.duty)} current={stages[step]}/>}
       {error&&<div role="alert">{error} <button className="btn btn-sm" onClick={()=>warn("")}>关闭</button></div>}
-      {p?.governanceId&&["govern","fusion","extract"].includes(step)&&<div className="sp-strip">
+      {p?.governanceId&&["fusion","extract"].includes(step)&&<div className="sp-strip">
         <span>治理批次　<strong>{board.assets.find(a=>a.id===p.governanceId)?.name}</strong></span>
         <span>{task?.assignee||"待领取"} · {p.passed} / {p.total} 通过质控</span>
       </div>}

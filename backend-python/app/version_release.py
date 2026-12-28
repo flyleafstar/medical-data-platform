@@ -11,6 +11,7 @@ from app.batch_service import conflict, page_of
 from app.crypto_utils import now_str
 from app.dataset_service import list_research_datasets
 from app.extraction import population, project_rows
+from app import research_table
 from app.governance import RequestError, positive_int, required_text
 
 
@@ -72,7 +73,8 @@ def load(ctl, key, *, published=True, index=None, preview=False):
     frozen = json.loads(zlib.decompress(snapshots.read(ctl.conn,ctl.tid,ds)))
     keep = {ep["episodeId"]:ep["_selected"] for ep in frozen}
     selection = criteria["selection"]
-    if preview and selection["domain"] == "labs" and selection["rows"] in ("hit","item"):
+    # Ranking a stay needs every candidate, even when the frozen table contains a single result.
+    if preview and "encounter" not in criteria["criteria"] and selection["domain"] == "labs" and selection["rows"] in ("hit","item"):
         from app.lab_pages import overview
         if pages := overview(ctl):
             rule = criteria["criteria"]
@@ -82,8 +84,15 @@ def load(ctl, key, *, published=True, index=None, preview=False):
     for bid in [*criteria["sources"], criteria["fromBatch"]]:
         if not (batch := idx.items.get(bid)) or batch["inactive"]:
             conflict("来源或治理批次已停用")
-    rows = project_rows(idx,keep,json.loads(ctl.space["scope"]),criteria["selection"],
-                        criteria["criteria"],criteria["sources"],keep)
+    scope = json.loads(ctl.space["scope"])
+    if selection["domain"]=="analysis":
+        data = dict(domain="analysis",plan=selection["plan"])
+        current, rows = research_table.project(idx,keep,scope,data,criteria["sources"],criteria["reviewed"])
+        if current != selection:
+            conflict("研究表定义或检验映射已变化，请重新核对")
+        ds["_entries"] = frozen
+    else:
+        rows = project_rows(idx,keep,scope,selection,criteria["criteria"],criteria["sources"],keep)
     if {ep["episodeId"]:snapshots.digest(snapshots.encoded(ep)) for ep in rows} != manifest["rows"]:
         conflict("已选记录发生更正、撤回或归属变化，请核对后另存新版")
     fields = criteria["selection"]["fields"]
@@ -148,6 +157,8 @@ def handle(ctl, route, body):
             ctl.audit("DATASET_OPEN",key,{"revision":row["revision"],"copyId":copy,"frame":n})
             return dict(frame=n,frames=len(records),png=base64.b64encode(png).decode("ascii"))
         ctl.audit("DATASET_OPEN",key,{"revision":row["revision"], "page":body.get("page",1)})
+        if selection["domain"]=="analysis":
+            return research_table.view(ctl,ds["_entries"],selection,body,key)
         return {**page_of(rows,body),"fields":fields,**({"previewCopies":True} if preview else {})}
     if row["revision"] != positive_int(body,"revision",2**63-1):
         conflict("此版本已处理，请刷新")
@@ -189,6 +200,12 @@ def artifact(ds, rows, fmt, ctl=None):
         z.writestr("records.jsonl",lines)
         z.writestr("records.csv",table)
         extra = {}
+        if ds["filterCriteria"]["selection"]["domain"]=="analysis":
+            dictionary, lineage = research_table.supplement(ds)
+            for name, raw in (("dictionary.json",snapshots.encoded(dictionary)),
+                              ("lineage.jsonl",b"".join(snapshots.encoded(r)+b"\n" for r in lineage))):
+                z.writestr(name,raw)
+                extra[name] = snapshots.digest(raw)
         if "pixelCopyId" in fields:
             from app.pixel_service import write_copies
             extra = {"pixelFormat":"display-only-png-8bit", "pixels":write_copies(ctl,z,rows)}

@@ -4,7 +4,7 @@ import { count } from "../types/batches";
 
 export const duties = {OWNER:"负责人", GOVERN:"治理人员", REVIEW:"审核人", RESEARCH:"研究人员", READ:"查询人员"};
 export type Duty = keyof typeof duties;
-export const domains:Record<string,string> = {visits:"就诊", labs:"检验", notes:"脱敏文书", images:"影像索引", slides:"病理索引", study:"全病程专题"};
+export const domains:Record<string,string> = {visits:"就诊", labs:"检验", notes:"脱敏文书", images:"影像索引", slides:"病理索引", study:"全病程专题", analysis:"科研变量表"};
 export const fields:Record<string,string> = {
   personId:"患者代号", episodeId:"事件代号", anchorEventDate:"事件日期", deptName:"科室", patientGender:"性别",
   patientAgeBand:"年龄段", primaryIcd10Code:"主要诊断编码", primaryIcd10Name:"主要诊断", primaryProcIcd9:"手术编码",
@@ -19,17 +19,27 @@ export const fields:Record<string,string> = {
 };
 export const rows:Record<string,string> = {hit:"仅命中记录", item:"入组事件内的同项同单位检验", all:"入组事件内该类全部记录"};
 export type Schema = Record<string,string[]>;
-export type Scope = {fields:Schema; start:string; end:string; department:string};
+export type Scope = {fields:Schema; variables?:string[]; start:string; end:string; department:string};
 export type Staff = Person & {role:string};
 export type Member = Staff & {duty:Duty};
-export type Criteria = {domain:string; start:string; end:string; query?:string; code?:string; unit?:string; minimum?:number; maximum?:number};
-export type Selection = {domain:string; rows:string; fields:string[]; period:string; start:string; end:string};
+export const picks={first:"首次有效值",last:"末次有效值",any:"任一次符合",min:"最低值",max:"最高值"};
+export const windows={hours:"入院后指定时段",stay:"实际住院期间",linked:"同次住院关联记录"};
+export type Encounter={window:keyof typeof windows;pick:keyof typeof picks;fromHour?:number;toHour?:number};
+export type Criteria = {domain:string; start:string; end:string; query?:string; code?:string; unit?:string; minimum?:number; maximum?:number;encounter?:Encounter};
+export const stayFields=["personId","episodeId","measureTimeShifted","localCode","unitStd","valueAsNumber"];
+export const canScreen=(scope?:Scope|null)=>stayFields.every(f=>scope?.fields.labs?.includes(f));
+export type LabGroup={code:string; unit:string; key:string; metrics:string[]};
+export type VariablePlan={labs:LabGroup[]; treatment:string; firstHours:number; beforeHours:number; afterHours:number;
+  diagnosis:boolean; outcome:string; days:number};
+export type Column={label:string; rule:string; unit:string; type:string};
+export type Selection = {domain:string; rows:string; fields:string[]; period:string; start:string; end:string;
+  plan?:VariablePlan; dictionary?:Record<string,Column>};
 type Population = {patients:number; events:number; unlinked?:number};
 export function population({patients,events,unlinked=0}:Population){
   if(unlinked && unlinked===events)return `${count(unlinked)} 份独立资料 · 未关联患者`;
   return `${count(patients)} 人 · ${count(events)} 次事件`+(unlinked?`（含 ${count(unlinked)} 份独立资料）`:"");
 }
-export type Cohort = Population & {id:string; name:string; criteria:Criteria; hits:number; valid:boolean; createdAt:string; by:string};
+export type Cohort = Population & {id:string; name:string; criteria:Criteria; hits:number; screening?:{rows:Record<string,number>}; valid:boolean; createdAt:string; by:string};
 export type Table = {fields:string[]; rows:Record<string,unknown>[]; total:number};
 export type Preview = Table & Population & {proof:string};
 export type Version = Population & {
@@ -42,7 +52,7 @@ export type Space = {
   scope:Scope|null; members:Member[]; cohorts:Cohort[]; versions:Version[]; schema:Schema;
 };
 export type Entry = WorkspaceTenant & {
-  projectId:string; projectDuty:Duty; projectStatus:string; authorization:string; available:boolean; due:string;
+  projectId:string; projectDuty:Duty; stayScreen?:boolean; projectStatus:string; authorization:string; available:boolean; due:string;
   publishedCount:number; draftCount:number; batchCount:number; job?:string; jobState?:string; jobPhase:string; exportReviews:number; mappingReviews:number; qualityReviews:number; intakeReviews:number; pixelReviews:number;
 };
 export type Home = {workspaces:Entry[]; schema:Schema};
@@ -54,8 +64,15 @@ export function path(tid:string, step:Step, more:Record<string,string> = {}) {
   return "/flow?" + new URLSearchParams({tenantId:tid,step,...more});
 }
 
+export function eventPeriod(c:Criteria|undefined, mode:string){
+  if(!c?.encounter)return "入组事件全程";
+  return mode==="hit"?"沿用入组时间窗":"按住院号关联";
+}
+
 export function describe(c:Criteria) {
-  return [domains[c.domain], c.query, c.code, c.minimum != null && "≥ "+c.minimum, c.maximum != null && "≤ "+c.maximum,
+  const e=c.encounter;
+  const period=e&&(e.window==="hours"?(e.fromHour===0?"入院后前 "+e.toHour+" 小时":"入院后 "+e.fromHour+" 小时起至 "+e.toHour+" 小时前"):windows[e.window]);
+  return [period, e&&picks[e.pick],domains[c.domain], c.query, c.code, c.minimum != null && "≥ "+c.minimum, c.maximum != null && "≤ "+c.maximum,
     c.unit, (c.start || c.end) && `${c.start||"起始"} 至 ${c.end||"末次"}`].filter(Boolean).join(" · ");
 }
 

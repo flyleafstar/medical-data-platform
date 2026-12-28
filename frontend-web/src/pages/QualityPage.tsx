@@ -93,12 +93,9 @@ export const QualityPage: React.FC = () => {
     notify(action[status],status==="QUARANTINED" ? "warning" : "success");
   };
 
-  const filteredRules =
-    domainFilter === "ALL"
-      ? rules
-      : rules.filter((r) => r.targetDomain === domainFilter);
-
   const issues = scope.id ? allIssues.filter(i=>i.episodeId&&scope.refs.has(i.episodeId)) : allIssues;
+  const visibleRules = domainFilter==="ALL" ? rules : rules.filter(r=>r.targetDomain===domainFilter);
+  const filteredRules = scope.id ? visibleRules.map(r=>({...r,hitCount:issues.filter(i=>i.ruleCode===r.ruleCode).length})) : visibleRules;
   const fromNote = state?.scan && state.tenantId===activeTenant.tenantId && canEdit;
   const linked = fromNote && issues.find(i=>i.status==="OPEN" && i.suggestedOperator==="REVIEW_OCR"
     && i.episodeId===state.episodeId && i.recordKey===state.scan);
@@ -178,7 +175,6 @@ export const QualityPage: React.FC = () => {
         <button
           type="button"
           className={`tab-btn${activeTab === "rules" ? " active" : ""}`}
-          disabled={Boolean(scope.id)} title={scope.id?"规则适用于全库，请退出批次视图后编辑":undefined}
           onClick={() => setActiveTab("rules")}
         >
           质控规则引擎 (GOV_QC_RULE)
@@ -276,7 +272,7 @@ export const QualityPage: React.FC = () => {
                       }}>{rule.hitCount}</button></td>
                       <td style={{ whiteSpace: "nowrap" }}>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: 8, whiteSpace: "nowrap" }}>
-                          {activeTenant.projectId&&rule.engineExprType==="LOCAL"?
+                          {activeTenant.projectId&&rule.executable?
                           <Link to={path(activeTenant.tenantId,"govern",{rule:rule.ruleCode})}>申请变更</Link>:
                           <button
                             type="button"

@@ -5,7 +5,7 @@ import json
 from app import mapping_model as model, quality_drafts
 from app.batch_index import fingerprint
 from app.governance import RequestError, positive_int, required_text, utc_now
-from app.quality_checks import ADVISORY, CHECKS, IDENTIFIER, definition, evaluate, source_item, supported
+from app.quality_checks import ADVISORY, BUILTIN, CHECKS, IDENTIFIER, definition, evaluate, source_item, supported
 from app.standards import term_key
 
 EDITION = "QC-1"
@@ -87,6 +87,10 @@ def scan(ctl, single=None, *, expand=False):
     state = ctl.clinical_state()
     episodes = state["episodes"]
     rules = {r["rule_code"]: r for r in ctl.conn.execute("SELECT * FROM qc_rules WHERE tenant_id=?", (ctl.tid,))}
+    if single in BUILTIN:
+        if single not in rules:
+            raise RequestError(404, "本项目未配置此内置规则")
+        episodes = [dict(e, qcContext=state["qcContext"][e["episodeId"]]) for e in episodes]
     history = histories(ctl)
     reusable = sources(rules, history)
     releases = list(ctl.conn.execute("""SELECT r.dataset_id,r.revision,d.name,d.version_tag,d.episode_ids_json
@@ -109,11 +113,14 @@ def scan(ctl, single=None, *, expand=False):
         past = history[code]
         pending = past.pop(0) if past and past[0]["status"] == "PENDING" else None
         # Bind to affected identities as well as counts. Independent rule reviews can coexist.
-        proof = fingerprint([EDITION, ctl.tid, code, enabled, severity, measured, digest, versions,
-                             quarantine, past[0]["id"] if past else 0])
+        basis = [EDITION, ctl.tid, code, enabled, severity, measured, digest, versions,
+                 quarantine, past[0]["id"] if past else 0]
+        if code in BUILTIN:
+            basis.extend([BUILTIN[code], ctl.release["version"]])
+        proof = fingerprint(basis)
         aims = [k for k, group in AIMS.items() if code in group and measured["stats"]["hits"]
                 and not enabled and not pending and not overlap and severity in (None, "WARNING")]
-        items.append(dict(code=code, name=name, domain=domain, guide=GUIDE[base], aims=aims, **measured,
+        items.append(dict(code=code, name=name, domain=domain, guide=BUILTIN[code][2] if code in BUILTIN else GUIDE[base], aims=aims, **measured,
                           termCount=len(terms), local=local_code, conflict=overlap and not enabled,
                           advisory=bool(local_code) or base in ADVISORY, enabled=enabled, severity=severity,
                           proof=proof, quarantined=quarantine,
@@ -131,9 +138,9 @@ def propose(ctl, body):
     if not ctl.actor.editor:
         raise RequestError(403, "请由项目负责人或治理人员送审")
     code = required_text(body, "code")
-    if not supported(code) or set(body) - {"code", "proof", "basis", "severity", "adviceId", "trialId"}:
+    if not (supported(code) or code in BUILTIN) or set(body) - {"code", "proof", "basis", "severity", "adviceId", "trialId"}:
         raise RequestError(400, "只支持预设检查、级别与核对依据")
-    if "adviceId" in body and ("trialId" in body or code not in CHECKS):
+    if ("adviceId" in body and ("trialId" in body or code not in CHECKS)) or (code in BUILTIN and "trialId" in body):
         raise RequestError(400, "请选择本次试跑或推荐其中一种依据")
     trial = scan(ctl, None if "adviceId" in body else code)
     item = next(i for i in trial["items"] if i["code"] == code)
@@ -148,7 +155,7 @@ def propose(ctl, body):
     if item["quarantined"]:
         raise RequestError(409, "请先核对并重新打开本规则下的隔离工单")
     severity = body.get("severity", "WARNING")
-    if severity not in ("WARNING", "BLOCKER") or item["severity"] and severity != item["severity"]:
+    if severity not in ((item["severity"],) if item["severity"] else ("WARNING", "BLOCKER")):
         raise RequestError(400, "请选择提示或阻断，已有规则保留原级别")
     if severity == "BLOCKER" and item["advisory"] and not item["enabled"]:
         raise RequestError(400, "原码规则和本地对照未收录项只能提示")
@@ -184,7 +191,7 @@ def review(ctl, body, service):
         raise RequestError(403, "本人可撤回，审批须由另一名项目审核人完成")
     proposal = json.loads(row["proposal"])
     if decision == "APPROVED":
-        item = scan(ctl, code)["items"][0] if supported(code) else None
+        item = scan(ctl, code)["items"][0] if supported(code) or code in BUILTIN else None
         if not item or item["stale"] or item["conflict"] or item["proof"] != proposal["proof"]:
             raise RequestError(409, "规则、范围或影响已变化，请退回后重新试跑")
         payload = dict(ruleCode=code, enabled=proposal["enabled"], severity=proposal["severity"])
@@ -262,6 +269,11 @@ def require_project(ctl):
 
 def handle(ctl, route, body, service):
     require_project(ctl)
+    if route == "POST /qc/builtin":
+        code = required_text(body, "code")
+        if set(body) != {"code"} or code not in BUILTIN:
+            raise RequestError(400, "请选择内置规则")
+        return scan(ctl, code)
     if route == "GET /qc/scan":
         report = scan(ctl)
         row = ctl.conn.execute("""SELECT audit_id,diff_summary_json FROM audit_chain WHERE tenant_id=?
@@ -276,7 +288,7 @@ def handle(ctl, route, body, service):
         return quality_drafts.trial(ctl, body, scan)
     if route == "POST /qc/terms":
         code = required_text(body, "code")
-        if not supported(code) or set(body) != {"code", "proof"}:
+        if not (supported(code) or code in BUILTIN) or set(body) != {"code", "proof"}:
             raise RequestError(400, "请选择试跑过的检查")
         item = scan(ctl, code, expand=True)["items"][0]
         if item["proof"] != body["proof"]:

@@ -87,6 +87,13 @@ public-workflow:
 project-check:
 	bash -c 'source scripts/toolchain-env.sh && $(PUBLIC_PYTHON) -u scripts/project_check.py'
 
+.PHONY: research-variables-check research-variables-browser
+research-variables-check:
+	bash -c 'source scripts/toolchain-env.sh && $(PUBLIC_PYTHON) -u scripts/variable_check.py $(VARIABLE_ARGS)'
+
+research-variables-browser:
+	bash scripts/oncology_browser.sh variables
+
 project-spaces-check:
 	bash -c 'source scripts/toolchain-env.sh && $(PUBLIC_PYTHON) -u scripts/project_spaces_check.py'
 

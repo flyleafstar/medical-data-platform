@@ -10,6 +10,7 @@ from pathlib import Path
 COLUMNS = {
     "admissions": {"subject_id", "hadm_id", "admittime", "dischtime"},
     "patients": {"subject_id", "gender", "anchor_year"},
+    "emar": {"subject_id", "hadm_id", "emar_id", "charttime", "medication", "event_txt"},
     "services": {"subject_id", "hadm_id", "transfertime", "curr_service"},
     "diagnoses_icd": {"subject_id", "hadm_id", "seq_num", "icd_code", "icd_version"},
     "d_icd_diagnoses": {"icd_code", "icd_version", "long_title"},
@@ -132,6 +133,23 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
     if counts["admissions"]:
         modalities.add("HIS")
 
+    if "emar" in by_name:
+        if "admissions" not in by_name:
+            raise ValueError("请将 emar 与对应 admissions 同批接入")
+        valid = {v["syxh"] for v in visits}
+        given = set()
+        for row in rows("emar"):
+            visit = "MIMIC_H_" + row["hadm_id"]
+            if visit not in valid:
+                continue
+            if visit_patients[visit] != "MIMIC_P_" + row["subject_id"]:
+                raise ValueError("给药记录与住院患者不一致")
+            if row["event_txt"] == "Administered" and row["medication"].strip():
+                if not row["emar_id"] or row["emar_id"] in given:
+                    raise ValueError("已执行给药缺少唯一记录号")
+                given.add(row["emar_id"])
+        counts["linkedAdministrations"] = len(given)
+
     seen = set()
     for index, row in enumerate(rows("labevents")):
         counts["labRows"] += 1
@@ -187,6 +205,8 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
             note += (f"，已关联 {counts['linkedLabs']} 行，缺少住院号 {counts['noAdmissionId']} 行，"
                      f"无对应住院 {counts['unmatchedVisit']} 行。未关联行" +
                      ("进入异常复核" if holds is not None else "仅保留在原件中"))
+        elif table == "emar":
+            note += f"，住院关联且状态为 Administered 的具名记录 {len(given)} 行，取数时核验时间"
         elif table not in ("admissions",):
             note += "，仅用于匹配本批次记录"
         manifest.append({

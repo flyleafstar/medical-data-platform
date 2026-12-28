@@ -55,8 +55,8 @@ HIS_FIELD_MAP = {
     "phone": ["phone", "mobile", "tel", "电话", "手机号"],
     "address": ["address", "addr", "住址"],
     "dept_name": ["dept_name", "dept", "department", "科室", "就诊科室"],
-    "admit_date": ["admit_date", "visit_start_date", "admission_date", "入院日期", "就诊日期"],
-    "discharge_date": ["discharge_date", "visit_end_date", "出院日期"],
+    "admit_date": ["admit_date", "visit_start_date", "admission_date", "admit_time", "入院时间", "入院日期", "就诊日期"],
+    "discharge_date": ["discharge_date", "visit_end_date", "discharge_time", "出院时间", "出院日期"],
     "local_diag_code": ["local_diag_code", "primary_icd10_code", "diag_code", "icd_code", "诊断编码"],
     "local_diag_name": ["local_diag_name", "primary_icd10_name", "diag_name", "diagnosis", "诊断", "主诊断"],
     "diag_laterality": ["diag_laterality", "laterality", "laterality_std", "侧别", "解剖侧别"],
@@ -68,7 +68,7 @@ LIS_FIELD_MAP = {
     "lab_id": ["lab_id", "measurement_id", "report_id", "检验号", "检验流水号"],
     "syxh": ["syxh", "visit_occurrence_id", "visit_no", "就诊编号", "就诊号"],
     "pat_id_card": ["pat_id_card", "id_card", "person_id", "sfzh", "patient_id", "患者编号", "患者ID", "身份证号"],
-    "exam_date": ["exam_date", "measure_time_shifted", "test_date", "report_date", "检验日期", "报告日期"],
+    "exam_date": ["exam_date", "measure_time_shifted", "test_date", "exam_time", "report_date", "检验时间", "检验日期", "报告日期"],
     "local_code": ["local_code", "item_code", "项目编码", "检验编码"],
     "loinc_code": ["loinc_code", "loinc", "来源LOINC编码"],
     "loinc_std_name": ["loinc_std_name", "来源LOINC名称"],
@@ -464,7 +464,7 @@ def ingest_uploaded_files(
         pathology_files: list[dict[str, Any]] = []
 
         paired = profile in ("ar","ny")
-        sheets, holds = [], []
+        sheets, holds, events = [], [], []
         existing_mimic = {key for key, row in existing.items() if row["channel"] == "MIMIC_IV"}
         staged_files, mimic_stats = mimic_import.collect(
             staged_files, batch_id, new_visits, new_labs, manifest, visit_patients, modalities_found, existing_mimic,
@@ -478,6 +478,14 @@ def ingest_uploaded_files(
 
             if ext in (".csv", ".tsv", ".xlsx", ".xls"):
                 headers, rows = sf.get("table") or file_inputs.parse_csv(raw_bytes, ext, header)
+                if Path(rel).name.lower().removesuffix(".gz") == "research_events.csv":
+                    if events or header != 1 or not rows or set(headers) != {"patient_id","visit_id","kind","code","event_time","value"}:
+                        raise ValueError("每批限一张非空的 research_events.csv，请核对标准表头")
+                    events = rows
+                    manifest.append(dict(relativePath=rel, ext=ext, size=size, modality="HIS", researchEvents=True,
+                        mappingStatus="MAPPED", headers=headers, headerRow=1, unmappedColumns=[], rowCount=len(rows),
+                        detail=f"科研事件表 · 同批住院关联 {len(rows)} 条，按批准范围用于变量取值"))
+                    continue
                 if paired:
                     sheets.append((sf,headers,rows))
                     continue
@@ -731,6 +739,9 @@ def ingest_uploaded_files(
                     manifest[-1]["fieldMapping"] = col_map
                     if use and template_id:
                         manifest[-1]["templateId"] = template_id
+                if ext in (".csv", ".tsv") and domain in ("HIS", "LIS"):
+                    # Locate the authenticated source row without copying unshifted timestamps.
+                    manifest[-1].update(tableIndex=idx, headerRow=header)
                 if "sheet" in sf:
                     manifest[-1]["sheet"] = sf["sheet"]
                 if sf.get("table_ext"):
@@ -793,6 +804,9 @@ def ingest_uploaded_files(
             modalities_found.add("HIS")
             if new_emrs:
                 modalities_found.add("EMR")
+        if events:
+            from app.variable_sources import validate_events
+            validate_events(events, new_visits)
         if profile and not paired:
             new_labs = separate_labs(new_labs, visit_patients, holds)
         manifest = file_inputs.group_manifest(manifest)

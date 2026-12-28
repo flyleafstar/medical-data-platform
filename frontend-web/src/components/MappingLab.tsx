@@ -6,12 +6,12 @@ import { WorkDrawer } from "./WorkDrawer";
 import { Evidence, type DictionaryValue } from "./Terminology";
 import { Pager } from "./RecordBrowser";
 
-const actions = {MAP:"核对映射", HOLD:"找出缺口", UNIT:"检查单位", DEVICE:"核对设备类型", REUSE:"复用项目映射", LEARN:"核对院内换码"};
+export const actions = {MAP:"核对映射", HOLD:"找出缺口", UNIT:"检查单位", DEVICE:"核对设备类型", REUSE:"复用项目映射", LEARN:"核对院内换码"};
 const state = {READY:"可送审", HOLD:"待核实", INFO:"仅供参考", ACTIVE:"已生效", PENDING:"待复核"};
 const specimens:Record<string,string>={"Ser/Plas":"血清或血浆", Bld:"全血", Urine:"尿液"};
 const count = (n:number)=>n.toLocaleString("zh-CN");
-type Rule = {action:keyof typeof actions; concept:string; unit:string; specimen:string; editionId:string};
-type Preset = {id:number;name:string;author:string;created:string;rule:Rule};
+export type Rule = {action:keyof typeof actions; concept:string; unit:string; specimen:string; editionId:string};
+export type Preset = {id:number;name:string;author:string;created:string;rule:Rule};
 type Item = {key:string; state:keyof typeof state; count:number; code:string; reason:string};
 type Trial = {items:Item[]; matched:number; ready:number; excluded:number; proof:string; totals:Partial<Record<Item["state"],number>>};
 type Model = {mode:"local"|"external"|"off"; model:string; host?:string; dailyLimit?:number; remaining?:number};
@@ -24,7 +24,7 @@ type Suggestion = DictionaryValue & {adviceId:number};
 type Advice = {remaining?:number; status:string; message:string; called:boolean; code?:string; rule?:Rule; options?:number; suggestion?:Suggestion};
 type Book = {id:string; domain:string; available:boolean};
 const blank:Rule={action:"MAP",concept:"",unit:"",specimen:"",editionId:""};
-const describe=(r:Rule)=>[actions[r.action],r.concept,specimens[r.specimen],r.unit,r.editionId].filter(Boolean).join(" · ");
+export const describe=(r:Rule)=>[actions[r.action],r.concept,specimens[r.specimen],r.unit,r.editionId].filter(Boolean).join(" · ");
 
 export function NextMapping({rows,local,inspect,plan}:{rows:Term[];local:boolean;inspect:(t:Term)=>void;plan:(r:Term[])=>void}){
   const todo=rows.filter(t=>!t.active&&!t.pending&&!t.native).sort((a,b)=>b.count-a.count);
@@ -85,12 +85,12 @@ export function EvidenceLinks({term:t,model,preview,budget}:{term:Term;model?:Mo
   </>;
 }
 
-type Props={features:Features; rows:Term[]; reuse?:boolean; close:()=>void; submitted:(n:number)=>Promise<void>;
+type Props={initial?:Preset;features:Features; rows:Term[]; reuse?:boolean; close:()=>void; submitted:(n:number)=>Promise<void>;
   presets:(items:Preset[])=>void};
-export function MappingLab({features:f,rows,reuse,close,submitted,presets}:Props){
+export function MappingLab({initial,features:f,rows,reuse,close,submitted,presets}:Props){
   const learn=rows.every(t=>t.knowledge?.state==="LEARNED");
-  const [rule,set]=useState<Rule>({...blank,action:learn?"LEARN":reuse?"REUSE":"MAP"});
-  const [preset,choose]=useState<Preset>();
+  const [rule,set]=useState<Rule>(initial?.rule||{...blank,action:learn?"LEARN":reuse?"REUSE":"MAP"});
+  const [preset,choose]=useState<Preset|undefined>(initial);
   const [name,title]=useState("");
   const [retiring,confirm]=useState(false);
   const [books,load]=useState<Book[]>([]);

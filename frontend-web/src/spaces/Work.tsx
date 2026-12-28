@@ -1,5 +1,7 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { BatchDesk } from "../governance/Desk";
+import { deskUrl } from "../governance/model";
 import { governanceClient as api } from "../api/governanceClient";
 import { ImportStudy } from "../components/oncology/ImportStudy";
 import { usePlatform } from "../context/PlatformContext";
@@ -47,6 +49,7 @@ export function Intake(){
         <div>{count(a.counts.records)} 条记录<p>{count(a.counts.cases)} 次关联事件</p></div>
         <div className="sp-row">
           <button type="button" className="btn-link" onClick={()=>show(a)}>预览数据</button>
+          <Link to={deskUrl(tid,a.id)}>规则与追溯</Link>
           <Link to={link("batches",tid,p.id,{step:"ingest",id:a.id})}>查看明细</Link>
         </div>
       </div>)}
@@ -119,11 +122,27 @@ export function Work({fusion}:{fusion:boolean}){
   const {task,p,tid,s,board,run}=useFlow();
   const {activeTenant}=usePlatform();
   const [details,show]=useState(false);
+  const [query,search]=useSearchParams();
+  const toolsPanel=useRef<HTMLElement>(null);
+  const panel=useState("");
+  const batches=board.assets.filter(a=>a.step!=="dataset");
+  const batchId=query.get("batchId")||p.governanceId||batches[0]?.id;
+  const desk=!fusion&&batchId&&<BatchDesk key={batchId} id={batchId}
+    onDraft={s.duty!=="REVIEW"&&batchId===p.governanceId?()=>panel[1]("draft"):undefined}
+    onWork={task&&batchId===p.governanceId?()=>toolsPanel.current?.scrollIntoView({block:"start"}):undefined} selector={
+    <select className="gd-batch" aria-label="选择治理范围" value={batchId}
+      onChange={e=>search({tenantId:tid,step:"govern",batchId:e.target.value})}>
+      {(["govern","ingest"] as const).map(k=><optgroup label={k==="govern"?"治理批次":"接入批次"} key={k}>
+        {batches.filter(b=>b.step===k).map(b=><option key={b.id} value={b.id}>
+          {b.id===p.governanceId?"当前任务 · ":b.step==="ingest"?"接入 · ":"治理 · "}{b.name}{b.inactive&&" · 已暂停"}</option>)}
+      </optgroup>)}
+    </select>}/>;
   const [historyOpen,setHistoryOpen]=useState(false);
   const advisor=!fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study&&board.assets.some(a=>a.step==="ingest")&&<>
-    <IntakeReview/><PixelReview/><QualityAdvisor key={tid}/>
+    <IntakeReview/><PixelReview/><QualityAdvisor key={tid} panel={panel}/>
   </>;
-  if(!task)return <>{advisor}<div className="sp-box">还没有治理批次。{s.duty==="OWNER"?<Link to={path(tid,"intake")}>请选择接入批次 →</Link>:"请等待负责人分配任务。"}</div></>;
+  if(!task)return <>{desk}{advisor}<div className="sp-box">还没有治理批次。{s.duty==="OWNER"?<Link to={path(tid,"intake")}>请选择接入批次 →</Link>:"请等待负责人分配任务。"}</div></>;
+  if(!fusion&&batchId!==p.governanceId)return <>{desk}{query.has("rule")&&<QualityAdvisor key={tid} panel={panel}/>}<Link to={path(tid,"govern")}>返回当前治理任务 →</Link></>;
   const gov=board.assets.find(a=>a.id===p.governanceId);
   const params={batchId:p.governanceId,jobId:task.id};
   const i=p.inventory;
@@ -133,9 +152,11 @@ export function Work({fusion}:{fusion:boolean}){
   const tools=study?[["oncology","查看专题病程"]]:fusion?[["fusion","关联明细与时间窗"],["identity","主索引纠错"]]:
     [["privacy","核对脱敏"],["governance","标准映射"],["quality","处理质控问题"]];
   return <>
-    <section className="sp-box sp-stack">
-      <h2>{fusion?"融合核对":"治理检查"}</h2>
-      <div className="sp-metrics">{metrics.map(([k,v])=><div key={k}><p>{k}</p><strong>{count(Number(v||0))}</strong></div>)}</div>
+    {desk}
+    <section className="sp-box sp-stack" ref={toolsPanel}>
+      <div className="sp-between"><h2>{fusion?"融合核对":"本批处理"}</h2>
+        {!fusion&&<span>{task.assignee||"待领取"} · {taskNames[task.state]}</span>}</div>
+      {fusion&&<div className="sp-metrics">{metrics.map(([k,v])=><div key={k}><p>{k}</p><strong>{count(Number(v||0))}</strong></div>)}</div>}
       {fusion&&!study&&<p>共 {count(p.total)} 次事件，其中 {count(i.linked)} 次关联到其他资料。同一事件可对应多条记录。</p>}
       <div className="sp-row">
         {tools.filter(([k])=>s.duty!=="REVIEW"||k==="governance").map(([k,label])=><Link key={k} className="btn" to={link(k,tid,p.id,params)}>{label}</Link>)}
@@ -150,8 +171,8 @@ export function Work({fusion}:{fusion:boolean}){
       </div>}
       {details&&<InspectionList p={p} t={task}/>}
     </section>
-    {advisor}
     <Actions fusion={fusion}/>
+    {advisor}
     <details className="sp-box" onToggle={e=>setHistoryOpen(e.currentTarget.open)}>
       <summary>来源批次和处理记录</summary>
       {board.assets.filter(a=>gov?.sources.includes(a.id)).map(a=><p key={a.id}>{a.name} · {a.created}</p>)}

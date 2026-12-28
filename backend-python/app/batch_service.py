@@ -195,7 +195,9 @@ class Catalog:
             self.metadata(row, body)
             detail = row["name"] + " · " + row["owner"]
         elif action == "check":
+            from app.batch_evidence import record
             spec["check"] = self.check(row)
+            record(self, row, "批次核验")
             c = row["counts"]
             detail = f'通过 {c["passed"]}，阻断 {c["blocked"]}，待融合 {c["orphans"]}'
         else:
@@ -315,9 +317,12 @@ class Catalog:
 def route(ctl, route, body):
     if ctl.actor.role == "VIEWER":
         raise RequestError(403, "查询者只能查看已发布的科研数据集")
-    readonly = {"GET /batches", "POST /batches/detail", "POST /batches/scope"}
+    readonly = {"GET /batches", "POST /batches/detail", "POST /batches/scope", "POST /batches/evidence"}
     if route not in readonly and not ctl.actor.editor:
         raise RequestError(403, "需要科研编辑权限")
+    if route in ("POST /batches/evidence", "POST /batches/execute"):
+        from app.batch_evidence import handle
+        return handle(ctl, body, route.endswith("/execute"))
     idx = Index(ctl)
     catalog = Catalog(ctl, idx)
     if route == "GET /batches":

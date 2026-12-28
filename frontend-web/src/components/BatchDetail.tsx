@@ -1,16 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { deskUrl } from "../governance/model";
 import { link } from "../projects/model";
 import { governanceClient as api } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
-import { catalogLink, count, countNames, revision, stateNames, steps,
+import { batchActions, catalogLink, count, countNames, revision, stateNames, steps,
   type Batch, type Catalog, type Members } from "../types/batches";
 import type { MultimodalEpisode } from "../types/cdm";
 import type { BatchFormSpec } from "./BatchForm";
-
-const actions:Record<string,string> = {BATCH_CREATE:"创建",BATCH_ASSIGN:"调整分工",BATCH_EDIT:"编辑",BATCH_ARCHIVE:"归档",BATCH_RESTORE:"恢复",
-  BATCH_CHECK:"核验",BATCH_FINISH:"完成任务",BATCH_REOPEN:"重新打开"};
 
 function Roster({row}:{row:Batch}){
   const {activeTenant,openEpisodeDrawer}=usePlatform();
@@ -84,6 +82,7 @@ export function BatchDetail({row,catalog,open,save,busy,back}:{row:Batch;catalog
   }
   const url="?"+new URLSearchParams({tenantId:tid,batchId:row.id});
   const nextActions = <>
+    {row.step!=="dataset"&&<Link className="btn btn-primary" to={deskUrl(tid,row.id)}>规则与数据追溯</Link>}
     {row.projectJobs?.map(job=>
       <Link key={job.taskId} className="btn btn-primary" to={link("tasks",tid,job.projectId,{jobId:job.taskId})}>
         项目任务 · {job.project}
@@ -150,7 +149,7 @@ export function BatchDetail({row,catalog,open,save,busy,back}:{row:Batch;catalog
           d.label?.toLowerCase()===row.label?.toLowerCase()).map(d=>d.id))}
         {row.step==="dataset"&&group("关联接入批次",row.sources)}
         <h4>最近管理记录</h4>
-        {row.history.map((e,i)=><div className="batch-log" key={i}><strong>{actions[e.action]||e.action}</strong>
+        {row.history.map((e,i)=><div className="batch-log" key={i}><strong>{batchActions[e.action]||e.action}</strong>
           <span>{e.operator} · {e.date}</span>{e.detail&&<p>{e.detail}</p>}</div>)}
         {!row.history.length&&<p>暂无手工管理操作。</p>}
       </>}

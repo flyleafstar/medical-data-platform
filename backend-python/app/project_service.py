@@ -338,6 +338,9 @@ class Projects:
                 conflict(self.plan.errors[0])
             if not task["complete"]:
                 conflict("请先处理治理阻塞项，确保范围内有通过质控的成员")
+        if action == "govern" or action == "approve" and not self.p["reference_id"]:
+            from app.batch_evidence import record
+            record(self.idx.catalog, self.plan.gov, verb)
         assignments = ",".join(f"{field}=?" for field in values)
         self.conn.execute(f"""UPDATE project_tasks SET {assignments},revision=revision+1
             WHERE tenant_id=? AND project_id=? AND task_id=?""", (*values.values(), self.tid, self.pid, key))

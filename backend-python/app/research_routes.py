@@ -31,8 +31,9 @@ def identity(headers) -> Actor:
 # These routes read clinical data and only record access. Mutations use a separate
 # transaction and never reuse a projection, including release and export checks.
 BROWSE = {"POST /dashboard", "POST /records", "POST /records/episode", "POST /records/journey",
-          "GET /bootstrap", "GET /qc/catalog", "GET /qc/scan", "GET /qc/preview", "POST /qc/effects",
-          "GET /catalog", "GET /projects", "GET /projects/home", "GET /release", "GET /datasets", "POST /projects/content"}
+          "GET /bootstrap", "GET /qc/catalog", "GET /qc/scan", "POST /qc/builtin", "POST /batches/evidence", "GET /qc/preview", "POST /qc/effects",
+          "GET /catalog", "GET /projects", "GET /projects/home", "GET /release", "GET /datasets", "POST /projects/content",
+          "POST /projects/preview-cohort", "POST /projects/participants", "POST /projects/preview-extract"}
 
 
 class ResearchRoutes:
@@ -351,7 +352,7 @@ class ResearchRoutes:
             from app import quality_effects
             self._send_envelope(quality_effects.handle(ctl, route, self._read_json()))
             return
-        if route in ("GET /qc/scan", "POST /qc/trial", "POST /qc/terms", "POST /qc/propose", "POST /qc/review"):
+        if route in ("GET /qc/scan", "POST /qc/builtin", "POST /qc/trial", "POST /qc/terms", "POST /qc/propose", "POST /qc/review"):
             from app import quality_advisor
             self._send_envelope(quality_advisor.handle(ctl, route, self._read_json(), service))
             return
@@ -495,6 +496,7 @@ class ResearchRoutes:
                 self.service.db.append_audit(conn, self.tid, "RESEARCH", "REQUEST_DENIED", self.command,
                                              self.actor.name, {"status": int(status)})
         self.send_response(status)
+        self.send_header("Connection", "close")  # 告知网关不要复用即将关闭的单次请求连接。
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")

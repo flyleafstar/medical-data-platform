@@ -35,11 +35,14 @@ function ApprovedImage({datasetId,row,close}:{datasetId:string;row:Record<string
   </section>;
 }
 
-export function DataTable({data,open}:{data:Table;open?:(key:string)=>void}){
+type Inspect={evidence?:(id:string)=>void};
+
+export function DataTable({data,open,evidence}:Inspect & {data:Table;open?:(key:string)=>void}){
   return <div className="sp-scroll" tabIndex={0} role="region" aria-label="数据明细">
-    <table><thead><tr>{open&&<th>影像</th>}{data.fields.map(f=><th key={f}>{fields[f]||f}</th>)}</tr></thead>
+    <table><thead><tr>{open&&<th>影像</th>}{evidence&&<th>入组依据</th>}{data.fields.map(f=><th key={f}>{fields[f]||f}</th>)}</tr></thead>
       <tbody>{data.rows.map((row,i)=><tr key={i}>
         {open&&<td><button className="btn-link" onClick={()=>open(String(row.pixelCopyId))}>查看脱敏图</button></td>}
+        {evidence&&<td><button className="btn-link" onClick={()=>evidence(String(row.episodeId))}>看依据</button></td>}
         {data.fields.map(f=><td key={f}>
         {row[f]===null?"—":f==="alignmentSource"?sourceLabel(String(row[f])):typeof row[f]==="boolean"?row[f]?"是":"否":String(row[f])}
       </td>)}</tr>)}</tbody>
@@ -47,7 +50,7 @@ export function DataTable({data,open}:{data:Table;open?:(key:string)=>void}){
   </div>;
 }
 
-export function Contents({id,participants:p}:{id:string;participants?:Project}){
+export function Contents({id,participants:p,evidence}:Inspect & {id:string;participants?:Project}){
   const [page,move]=useState(1);
   const [data,load]=useState<Table & {previewCopies?:boolean}>();
   const [copy,select]=useState("");
@@ -70,6 +73,6 @@ export function Contents({id,participants:p}:{id:string;participants?:Project}){
       <Pager page={page} size={15} total={data.total} onPage={move}/>
     </div>
     {row&&<ApprovedImage key={id+copy} datasetId={id} row={row} close={()=>select("")}/>}
-    <DataTable data={data} open={data.previewCopies?select:undefined}/>
+    <DataTable data={data} open={data.previewCopies?select:undefined} evidence={evidence}/>
   </div>;
 }

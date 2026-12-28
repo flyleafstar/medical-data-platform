@@ -7,6 +7,8 @@ import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { count } from "../types/batches";
 import type { MultimodalEpisode } from "../types/cdm";
+import { Records } from "../governance/Details";
+import { useEvidence, type Selection, type Summary } from "../governance/model";
 import { useFlow } from "./Flow";
 import { QualityEffects } from "./QualityEffects";
 
@@ -25,30 +27,39 @@ type Check={local:string;conflict:boolean;aims:string[];overlap:Overlap[]; advis
   stale:boolean; pending?:Decision; history:Decision[]};
 type Scan={items:Check[];reusable:Origin[]; recent?:Advice; version:number; model:string; edition:string; events:number; unlinked:number; published:number};
 const summary=(s:Stats)=>`命中 ${count(s.hits)} / ${count(s.records)} 条 · ${count(s.events)} 次事件 · ${count(s.people)} 人`;
-const status=(i:Check)=>i.pending?i.stale?"待退回":"待复核":i.enabled?"已启用":i.severity?"已停用":i.stats.hits?"待核对":"无命中";
-const action=(d:Decision)=>(d.enabled?"启用":"停用")+(d.severity==="BLOCKER"?"阻断":"提示");
+const status=(i:Check)=>i.pending?i.stale?"待退回":"待复核":i.enabled?"已启用":i.severity?"已停用":!i.stats.records?"无资料":i.stats.hits?"待核对":"无命中";
+const grade=(level:string)=>level==="CRITICAL"?"严重":level==="BLOCKER"?"阻断":"提示";
+const action=(d:Decision)=>(d.enabled?"启用":"停用")+grade(d.severity);
 
 type Trial={origin?:Origin;trialId:number; source:string; model:string; item:Check};
 type Draft={id?:number; base:string; local:string; source:string; model:string; message:string};
 
-export function QualityAdvisor(){
+export function QualityAdvisor({panel}:{panel:[string,(key:string)=>void]}){
   const {tid,board,s}=useFlow();
   const [params,setParams]=useSearchParams();
   const [scan,show]=useState<Scan>();
+  const [builtin,inspectBuiltin]=useState<Check>();
   const [all,expand]=useState(false);
+  const [detail,inspect]=useState<Selection>();
   const [aim,choose]=useState("ALL");
   const [error,warn]=useState("");
   const [busy,wait]=useState(false);
   const [advice,suggest]=useState<Advice>();
   const [code,open]=useState(params.has("trial")?"":params.get("rule")||"");
-  const [dialog,display]=useState("");
+  const [dialog,display]=panel;
   const [trial,preview]=useState<Trial>();
   const trialId=params.get("trial"),rule=params.get("rule");
   useEffect(()=>{
     let live=true;
-    warn("");show(undefined);suggest(undefined);preview(undefined);
+    warn("");show(undefined);suggest(undefined);preview(undefined);inspectBuiltin(undefined);open(trialId?"":rule||"");
     void api.data<Scan>("qc/scan").then(async v=>{
       if(!live)return;
+      if(rule&&!trialId&&!v.items.some(i=>i.code===rule)){
+        try{
+          const result=await api.data<Scan>("qc/builtin",{code:rule});
+          if(live)inspectBuiltin(result.items[0]);
+        }catch(e){if(live)warn(errorMessage(e));}
+      }
       if(trialId&&rule){
         try{
           const t=await api.data<Trial>("qc/trial",{code:rule,trialId:Number(trialId)});
@@ -58,9 +69,10 @@ export function QualityAdvisor(){
       if(live)show(v);
     }).catch(e=>{if(live)warn(errorMessage(e));});
     return ()=>{live=false;};
-  },[tid,board]);
+  },[tid,board,rule,trialId]);
   if(!scan)return <section className="sp-box">{error?<p role="alert">{error}</p>:<span role="status">正在试跑项目质控检查…</span>}</section>;
-  const selected=trial?.item||scan.items.find(i=>i.code===code);
+  if(detail)return <ProjectRecords filter={detail} open={inspect} close={()=>inspect(undefined)}/>;
+  const selected=trial?.item||(builtin?.code===code?builtin:scan.items.find(i=>i.code===code));
   const current=advice||(params.has("rule")?scan.recent:undefined);
   const available=scan.items.some(i=>i.aims.includes(aim));
   const pending=scan.items.filter(i=>i.pending).length;
@@ -96,12 +108,19 @@ export function QualityAdvisor(){
     {error&&<p role="alert">{error}</p>}
     {s.duty!=="REVIEW"&&scan.model&&!available&&<p>当前目标没有可新增的提示建议。</p>}
     <div className="qa-list">
-      {rows.map(i=><button className="qa-check" key={i.code} disabled={busy} onClick={()=>open(i.code)}>
+      {rows.map(i=><div key={i.code} className="qa-item"><button className="qa-check" disabled={busy} onClick={()=>open(i.code)}>
         <span><strong>{i.name}</strong><small>{i.domain} · {i.code}</small></span>
         <span>命中 {count(i.stats.hits)} / {count(i.stats.records)} 条
           <small>{count(i.stats.events)} 次事件 · {count(i.stats.people)} 人</small></span>
         <span className={i.pending?"sp-warn":i.enabled?"sp-ok":""}>{status(i)}　›</span>
-      </button>)}
+      </button>
+        <div className="qa-rows">
+          <button className="btn-link" disabled={!i.stats.hits} aria-label={i.name+" 查看命中记录"}
+            onClick={()=>inspect({rule:i.code,group:"hits"})}>命中明细</button>
+          <button className="btn-link" disabled={i.stats.records===i.stats.hits} aria-label={i.name+" 查看未命中记录"}
+            onClick={()=>inspect({rule:i.code,group:"missed"})}>未命中 {count(i.stats.records-i.stats.hits)} 条 ›</button>
+        </div>
+      </div>)}
       {!rows.length&&<p>当前项目未命中检查。展开全部可查看各类资料的检查范围。</p>}
     </div>
     <div className="sp-between"><p>{scan.model?"模型仅在点击起草或推荐时参与。":"本地规则试跑。"} 各项可能重叠，未关联资料不计入。</p>
@@ -111,6 +130,18 @@ export function QualityAdvisor(){
     {dialog==="draft"&&<Composer scan={scan} close={()=>display("")} done={t=>{display("");preview(t);}}/>}
     {selected&&<Inspector key={selected.code} item={selected} scan={scan} trial={trial} advice={!trial&&current?.proof===selected.proof?current:undefined}
       close={()=>{open("");suggest(undefined);preview(undefined);if(params.has("rule")){const next=new URLSearchParams(params);next.delete("rule");next.delete("trial");setParams(next,{replace:true});}}}/>}
+  </section>;
+}
+
+function ProjectRecords({filter,open,close}:{filter:Selection;open:(f:Selection)=>void;close:()=>void}){
+  const {value:s,error}=useEvidence<Summary>({id:"project-qa"});
+  return <section className="gd" aria-label="全项目质控明细">
+    <div className="gd-pad"><h2>全项目质控明细</h2>
+      <p className="gd-note">合并当前项目各批次的已关联记录。可按来源批次缩小范围。</p>
+      {!s&&<><button className="btn-link" onClick={close}>返回质控建议</button>
+        {error?<p role="alert">{error}</p>:<p role="status">正在核对全项目记录…</p>}</>}
+    </div>
+    {s&&<Records s={s} key={JSON.stringify(filter)+s.proof} filter={filter} compare={false} fromCompare={false} open={open} back={close}/>}
   </section>;
 }
 
@@ -126,7 +157,7 @@ function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:
   const edit=!review&&!p&&!i.quarantined&&!i.conflict;
   const approve=review&&p&&!p.mine;
   const active=p?p.enabled:!i.enabled;
-  const blocking=(p?.severity||level)==="BLOCKER";
+  const blocking=(p?.severity||level)!=="WARNING";
   async function send(decision?:keyof typeof outcomes){
     wait(true);warn("");
     try{
@@ -146,7 +177,8 @@ function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:
     }catch(e){warn(errorMessage(e));}finally{wait(false);}
   }
   return <WorkDrawer title="质控规则试跑" close={close} busy={busy}>
-    <div><strong>{i.name}</strong><p>{scan.edition} · {i.code} · {status(i)}</p></div>
+    <div><strong>{i.name}</strong><p>{scan.edition} · {i.code} · {status(i)}</p>
+      <p>下方试跑覆盖本项目全部关联记录。复核通过后，变更对项目内所有批次生效，不改写已留存结果。</p></div>
     {trial&&<div className="sp-strip">试跑 #{trial.trialId} · {trial.source} {trial.model} · 仅提示，尚未生效</div>}
     {trial?.origin&&<OriginInfo origin={trial.origin}/>}
     {i.conflict&&<p className="sp-warn">已有全项目规则或原码规则覆盖同一范围，请先核对正在使用或待审的规则。</p>}
@@ -167,14 +199,14 @@ function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:
       {edit&&!trial&&!i.severity&&!advice&&!i.advisory&&<label>执行级别
         <select value={level} disabled={busy} onChange={e=>set(e.target.value)}>
           <option value="WARNING">提示 · 保留可用数据</option><option value="BLOCKER">阻断 · 未处理事件暂停使用</option></select></label>}
-      <p className="sp-warn">适用于本项目全部批次和后续接入{i.local&&"，仅检查原码 "+i.local+"，区分大小写"}。{active?"启用":"停用"}{blocking?"阻断":"提示"}后，异常范围变化会要求重新核验治理批次。
+      <p className="sp-warn">适用于本项目全部批次和后续接入{i.local&&"，仅检查原码 "+i.local+"，区分大小写"}。{active?"启用":"停用"}{grade(p?.severity||level)}后，异常范围变化会要求重新核验治理批次。
         {scan.published>0&&(active&&blocking&&i.overlap.length?` 与 ${i.overlap.length} 个发布版的事件重叠。阻断后，相关版本会暂停交付并撤销导出授权。`:
           ` 将重新核验 ${scan.published} 个发布版。`)}</p>
       {active&&blocking&&i.overlap.map((v,j)=><strong key={j}>{v.label} · 涉及 {count(v.events)} 次事件</strong>)}
       <label>{edit?"送审依据":p?.mine?"撤回原因":"审核意见"}<textarea value={note} maxLength={300} disabled={busy}
         placeholder="说明已核对的来源、影响和处理依据" onChange={e=>write(e.target.value)}/></label>
       <div className="sp-row">
-        {edit&&<button className="btn btn-primary" disabled={busy||note.trim().length<4} onClick={()=>send()}>申请{active?"启用":"停用"}{blocking?"阻断":"提示"}</button>}
+        {edit&&<button className="btn btn-primary" disabled={busy||note.trim().length<4} onClick={()=>send()}>申请{active?"启用":"停用"}{grade(level)}</button>}
         {p?.mine&&<button className="btn" disabled={busy||note.trim().length<2} onClick={()=>send("WITHDRAWN")}>撤回申请</button>}
         {approve&&<><button className="btn" disabled={busy||note.trim().length<2} onClick={()=>send("REJECTED")}>退回规则</button>
           <button className="btn btn-primary" disabled={busy||i.stale||note.trim().length<2} onClick={()=>send("APPROVED")}>通过并{action(p)}</button></>}

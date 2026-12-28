@@ -239,3 +239,30 @@ test("DICOM frames are scoped to the active workspace, including after a switch"
   client.reset("B");
   assert.equal(client.studyDicomUrl("SR_test", 6), "/api/research/v1/oncology/frames/SR_test/6.dcm?tenantId=B");
 });
+
+test("only a disconnected batch summary retries once within its original session", async () => {
+  const gateway = () => Response.json({message:"连接中断"}, {status:502});
+  let calls = [];
+  globalThis.fetch = async (url,init) => {
+    calls.push([url, init.body, init.headers]);
+    return calls.length===1 ? gateway() : ok({batch:"one"});
+  };
+  assert.equal((await client.batches("evidence",{id:"one"})).batch,"one");
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0],calls[1]);
+
+  let n=0;
+  globalThis.fetch = async () => { n++; throw new TypeError("offline"); };
+  await assert.rejects(client.batches("evidence",{id:"one"}), e=>e.status===0);
+  assert.equal(n,2);
+  for (const [op, body] of [["evidence",{view:"rows"}], ["evidence",{view:"terms"}], ["execute",{proof:"trial"}], ["change",{action:"check"}]]) {
+    n=0;
+    globalThis.fetch = async () => { n++; return gateway(); };
+    await assert.rejects(client.batches(op,{id:"one", ...body}), e=>e.status===502);
+    assert.equal(n,1);
+  }
+  n=0;
+  globalThis.fetch = async () => { n++; client.reset("B"); return gateway(); };
+  await assert.rejects(client.batches("evidence",{id:"one"}));
+  assert.equal(n,1);
+});

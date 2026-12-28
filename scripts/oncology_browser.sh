@@ -31,6 +31,9 @@ fi
 if [ "${1:-}" = "learning" ]; then
   exec "$py" -B -u scripts/learning_check.py
 fi
+if [ "${1:-}" = "variables" ]; then
+  exec "$py" -B -u scripts/variable_check.py --browser
+fi
 if [ "${1:-}" = "spaces" ]; then
   exec "$py" -u scripts/project_spaces_browser.py
 fi

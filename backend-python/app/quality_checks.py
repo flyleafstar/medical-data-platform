@@ -4,7 +4,26 @@ import re
 from app.lab_reference import valid_loinc
 
 ADVISORY = {"LAB-UCUM", "PACS-TYPE"}
-BUILTIN = {"CROSS-LATERALITY-001", "WS445-TIME-001", "DQD-GENDER-014", "LOINC-UNIT-008", "DQD-PLAUS-029"}
+BUILTIN = {
+    "WS445-TIME-001": ("HIS", "入出院时间顺序", "入院、出院日期齐全时，出院日期早于入院日期。"),
+    "DQD-GENDER-014": ("HIS", "性别与诊断词核对", "来源性别为男且诊断名称含“妊娠”。需人工核实源记录。"),
+    "LOINC-UNIT-008": ("LIS", "空腹血糖单位", "原码 JY_FPG 的单位为 mg/dL。普通葡萄糖不适用，不自动换算。"),
+    "DQD-PLAUS-029": ("LIS", "糖化血红蛋白范围", "原码 JY_HBA1C 的数值小于 2.5 或大于 25。旧规则未区分单位，需人工核实。"),
+    "CROSS-LATERALITY-001": ("PACS", "诊断与影像侧别", "诊断和影像都标明左右侧，且两者不一致。"),
+}
+
+
+def builtin_result(code, row, context=None):
+    """None means no applicable input. Share these predicates with the formal issue engine."""
+    if code == "LOINC-UNIT-008":
+        return row["unitStd"] == "mg/dL" if row["localCode"] == "JY_FPG" else None
+    if code == "DQD-PLAUS-029":
+        val = row["valueAsNumber"]
+        return not 2.5 <= val <= 25 if row["localCode"] == "JY_HBA1C" and val is not None else None
+    if code == "CROSS-LATERALITY-001":
+        source, side = context["side"], row["lateralityStd"]
+        return source != side if source in ("LEFT", "RIGHT") and side in ("LEFT", "RIGHT") else None
+    return context[code]
 
 
 def unknown_unit(r):
@@ -54,6 +73,8 @@ def supported(code):
 
 
 def definition(code):
+    if code in BUILTIN:
+        return BUILTIN[code][:2]
     base, _, local = code.partition("@")
     domain, name, _ = CHECKS[base]
     return domain, f"{name} · 原码 {local}" if local else name
@@ -61,11 +82,14 @@ def definition(code):
 
 def evaluate(code, ep):
     base, _, local = code.partition("@")
-    domain, _, fails = CHECKS[base]
+    domain, _ = definition(code)
     rows = ep[DETAILS[domain]] if domain in DETAILS else [ep] if domain in ep["modalitiesBitmap"] else []
     if local:
         rows = [r for r in rows if r["localCode"] == local]
-    return len(rows), [row for row in rows if fails(row)]
+    if code in BUILTIN:
+        results = [(row, builtin_result(code, row, ep["qcContext"])) for row in rows]
+        return sum(result is not None for _, result in results), [row for row, result in results if result]
+    return len(rows), [row for row in rows if CHECKS[base][2](row)]
 
 
 def inspect(code, ep):

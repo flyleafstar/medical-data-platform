@@ -186,6 +186,9 @@ def trial(ctl, body, terms, submit=False):
         if not changes:
             raise RequestError(409, "本次没有可以送审的映射")
         return changes
-    ctl.audit("MAPPING_TRIAL", proof, {"rule": rule, "presetId":preset, "terms": len(items), "rows": totals})
+    # Scope future trial receipts to their actual source batches without copying clinical rows.
+    matches_by_key = {i["key"]: [terms[i["key"]]["batchId"], i["state"], i["count"]] for i in items}
+    ctl.audit("MAPPING_TRIAL", proof, {"rule": rule, "presetId":preset, "terms": len(items), "rows": totals,
+              "batches": sorted({terms[k]["batchId"] for k in keys}), "matches": matches_by_key})
     return {"items": items, "totals": totals, "matched": sum(totals.values()), "ready": len(changes),
             "excluded": sum(terms[k]["count"] for k in keys) - sum(totals.values()), "proof": proof}

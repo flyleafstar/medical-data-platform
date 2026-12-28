@@ -1,0 +1,40 @@
+.vr-editor .sp-check:has(input:disabled){color:#63748b;cursor:default}
+.vr-lab{display:grid;gap:14px;min-width:0;background:#f4f8fc;border-left:3px solid #84a8ca;padding:14px 16px}
+.vr-lab .sp-row:last-child{gap:10px 24px}
+.vr-preview{scroll-margin-top:18px}
+.vr-results{min-width:0}
+.vr-results .sp-metrics{padding:14px 18px;background:#f4f8fb;border-radius:6px}
+.vr-results .sp-row{max-width:100%}
+.vr-defs{margin-top:12px;max-height:340px;overflow:auto}
+.vr-defs>div{display:grid;grid-template-columns:minmax(150px,1fr) 2fr 108px;gap:14px;align-items:center;padding:10px;border-top:1px solid #dfe8f1;font-size:13px}
+.vr-defs>div>:last-child{justify-self:end}
+.vr-results small{display:block;color:var(--text-secondary);font-weight:400;font-size:12px}
+.vr-grid table{border-collapse:separate;border-spacing:0}
+.sp-scroll.vr-grid :is(th,td){white-space:nowrap;text-align:right;padding:9px 14px}
+.vr-grid th{z-index:2}
+.vr-grid :is(th,td):first-child{position:sticky;left:0;text-align:left;border-right:1px solid var(--border-default)}
+.vr-grid th:first-child{z-index:3}
+.vr-grid td:first-child{background:#f7fafd}
+.vr-grid td button{border:none;color:#1e5397;cursor:pointer;background:transparent;font:inherit;padding:3px 0;width:100%;text-align:inherit}
+.vr-grid td button:hover{text-decoration:underline}
+.vr-grid td.vr-null,.vr-grid .vr-null button{color:#91580f}
+.vr-grid td.vr-null{background:#fffaf1}
+.vr-evidence{overflow-wrap:anywhere}
+.vr-source{padding:14px 16px;background:#f3f7fb;border-left:3px solid #80a7bd}
+.vr-source p{margin:5px 0}
+@media(max-width:700px){
+  .sp-frame .st-modes{gap:14px;font-size:13px;flex-wrap:wrap}
+  .vr-defs>div{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .vr-defs>div>:nth-child(2){grid-area:2/1/3/-1}
+  .vr-editor .sp-grid{grid-template-columns:1fr}
+  .vr-editor .sp-wide{grid-column:1}
+  .vr-grid :is(th,td):first-child{position:static}
+  .vr-grid th:first-child{position:sticky;left:auto}
+  .vr-results .sp-metrics{padding:12px;grid-template-columns:1fr 1fr}
+}
+.vr-visit label{margin-bottom:12px}
+.vr-visit>div{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 10px;border-bottom:1px solid var(--border-default);overflow-wrap:anywhere}
+.vr-visit button{font:inherit;color:#1e5397;border:0;background:transparent;padding:8px 0;cursor:pointer;min-width:0;text-align:right}
+.vr-visit .vr-null{background:#fffaf1}
+.vr-visit .vr-null button{color:#91580f}
+.vr-visit button:hover{text-decoration:underline}

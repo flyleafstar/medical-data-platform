@@ -4,8 +4,9 @@ import { governanceClient as api, type ResearchExport } from "../api/governanceC
 import { exportNames, releaseNames } from "../projects/model";
 import { count } from "../types/batches";
 import { useFlow } from "./Flow";
+import { VariableGrid } from "./VariableGrid";
 import { Contents } from "./DataTable";
-import { describe, domains, fields, path, population, rows, type Version } from "./model";
+import { describe, domains, eventPeriod, fields, path, population, rows, type Version } from "./model";
 
 function VersionDetails({v}:{v:Version}){
   const {tid,s,run}=useFlow();
@@ -14,6 +15,7 @@ function VersionDetails({v}:{v:Version}){
   const [comment,note]=useState("");
   const published=v.status==="PUBLISHED";
   const spec=v.selection;
+  const table=spec.domain==="analysis";
   const action=published?"revoke":"publish";
   return <article className="sp-box sp-stack">
     <div className="sp-between"><h2>{v.name}　{v.versionTag}</h2>
@@ -24,8 +26,9 @@ function VersionDetails({v}:{v:Version}){
     </div>
     <div>
       {v.criteria&&<p>入组　{v.cohortName} · {describe(v.criteria)}</p>}
-      <p>记录　{domains[spec.domain]} · {rows[spec.rows]} · {spec.period==="event"?"入组事件全程":spec.start+" 至 "+spec.end}</p>
-      <p>字段　{spec.fields.map(k=>fields[k]||k).join("、")}</p>
+      {table?<p>科研变量表 · 每次住院一行 · {spec.fields.length-2} 个变量{spec.plan?.treatment&&" · 首次执行 "+spec.plan.treatment}</p>:
+        <p>记录　{domains[spec.domain]} · {rows[spec.rows]} · {spec.period==="event"?(eventPeriod(v.criteria,spec.rows)):spec.start+" 至 "+spec.end}</p>}
+      <p>字段　{spec.fields.map(k=>spec.dictionary?.[k]?.label||fields[k]||k).join("、")}</p>
       {v.reviewer&&<p>处理记录　{v.reviewer} · {v.comment}</p>}
       {v.sha256&&<details><summary>版本依据</summary>
         <p>批次　{v.batchId}</p><p>快照　{v.sha256}</p><p>映射依据　{v.mappings||0} 条 · 发布修订号 {v.revision}</p>
@@ -33,11 +36,15 @@ function VersionDetails({v}:{v:Version}){
     </div>
     <div className="sp-row">
       <button className="btn" aria-expanded={open} onClick={()=>show(!open)}>{open?"收起数据":"查看数据"}</button>
+      {v.criteria?.encounter&&v.cohortId&&(s.duty==="RESEARCH"||s.duty==="OWNER")&&
+        <Link className="btn" to={path(tid,"extract",{mode:"stay",cohortId:v.cohortId})}>追溯入组名单</Link>}
+      {table&&v.cohortId&&(s.duty==="RESEARCH"||s.duty==="OWNER")&&
+        <Link className="btn" to={path(tid,"extract",{mode:"variables",cohortId:v.cohortId,version:v.datasetId})}>复用变量定义</Link>}
       {published&&<Link to={path(tid,"delivery",{datasetId:v.datasetId})} className="btn btn-primary">申请导出</Link>}
     </div>
     {open&&spec.domain==="images"&&(!spec.fields.includes("pixelCopyId")?
       <small>本版仅含所选影像字段，不含原片或脱敏图像。</small>:!published&&<small>本版尚未发布，暂不提供脱敏图像预览。</small>)}
-    {open&&<Contents id={v.datasetId}/>}
+    {open&&(table?<VariableGrid body={{datasetId:v.datasetId}}/>:<Contents id={v.datasetId}/>)}
     {s.duty==="REVIEW"&&!published&&!v.canPublish&&v.status==="DRAFT"&&<p className="sp-warn">请由未参与资料编辑或版本冻结的审核人发布。</p>}
     {s.duty==="REVIEW"&&(published||v.canPublish)&&<div className="sp-row sp-divider">
       <label className="sp-grow">{published?"撤回理由":"发布意见"}<input value={comment} maxLength={500} onChange={e=>note(e.target.value)}
@@ -125,7 +132,8 @@ export function Delivery(){
         {versions.map(item=><option key={item.datasetId} value={item.datasetId}>{item.name} · {item.versionTag} · {count(item.records)} 行</option>)}
       </select></label>
       {v&&<>
-        <p>{v.selection.fields.map(f=>fields[f]).join("、")}</p>
+        <p>{v.selection.fields.map(f=>v.selection.dictionary?.[f]?.label||fields[f]||f).join("、")}</p>
+        {v.selection.domain==="analysis"&&<p>建议选择 ZIP，内含 CSV、JSONL、变量字典和逐格追溯编号。缺失值留空，诊断编码按文本读取。</p>}
         <div className="sp-grid">
           <label>格式<select name="format"><option value="zip">ZIP · 数据与清单</option>
             <option value="csv">CSV</option><option value="jsonl">JSONL</option></select></label>

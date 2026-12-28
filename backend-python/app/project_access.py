@@ -6,6 +6,7 @@ from urllib.parse import unquote
 from app.governance import Controls, RequestError, required_text, utc_now
 from app.project_scope import ProjectIndex
 from app.project_service import Projects, allow, deadline
+from app.stay_cohort import REQUIRED as STAY_FIELDS
 
 
 def membership(conn, tid, actor):
@@ -57,7 +58,7 @@ def directory(conn, actor):
         AND e.status IN ('PENDING_FIRST','PENDING_SECOND') AND e.expires_at>?
         AND e.requested_by<>m.user_id AND COALESCE(e.first_reviewer,'')<>m.user_id GROUP BY e.tenant_id""",
         (actor.id, utc_now().isoformat())))
-    rows = conn.execute("""SELECT s.tenant_id,s.project_id,p.title,p.owner_name,p.due,p.state,
+    rows = conn.execute("""SELECT s.tenant_id,s.project_id,s.scope,p.title,p.owner_name,p.due,p.state,
         p.revision,m.duty,s.status,t.task_id,t.state AS task_state,t.assignee_id,t.evidence,
         (SELECT count(*) FROM import_batches i WHERE i.tenant_id=s.tenant_id) incoming,
         (SELECT count(*) FROM standard_changes c WHERE c.tenant_id=s.tenant_id AND c.status='PENDING') mappings,
@@ -82,6 +83,8 @@ def directory(conn, actor):
         result[r["tenant_id"]] = {
             "projectId": r["project_id"], "projectDuty": r["duty"], "projectStatus": r["state"],
             "authorization": r["status"], "available": live(r), "due": r["due"], "publishedCount": r["published"],
+            "stayScreen": live(r) and r["duty"] in ("OWNER", "RESEARCH") and r["task_state"]=="APPROVED"
+                          and STAY_FIELDS.issubset(json.loads(r["scope"])["fields"].get("labs", ())),
             "draftCount": 0 if limited else r["drafts"], "batchCount": 0 if limited else r["incoming"],
             "job": r["task_id"] if not limited else None, "jobState": r["task_state"] if not limited else None,
             "jobPhase": "FUSION" if r["task_state"] == "WORKING" and r["evidence"] else "GOVERN",
@@ -183,9 +186,7 @@ def guard(ctl, route, body):
                      ("PUT /workspaces/", "DELETE /datasets/", "GET /datasets/")):
         raise RequestError(403, "请在本项目内使用入组名单、取数清单和数据集版本")
     if route == "POST /qc/rules":
-        from app.quality_checks import supported
-        if supported(body.get("ruleCode")):
-            raise RequestError(403, "请到治理工作台试跑后交由其他审核人复核")
+        raise RequestError(403, "项目规则请到治理工作台试跑后交由其他审核人复核")
     if route == "POST /batches/create" and body.get("step") != "govern":
         raise RequestError(403, "请先保存入组名单，再按清单冻结")
     if route in ("POST /records", "POST /records/episode") and body.get("datasetId"):

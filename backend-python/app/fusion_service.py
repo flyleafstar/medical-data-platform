@@ -13,7 +13,7 @@ from typing import Any
 
 from app.crypto_utils import patient_offset, deidentify_clinical_text, now_str, shift_date_str, sm3_hex
 from app.db import ResearchDatabase, has_legacy_tasks
-from app.quality_checks import IDENTIFIER, definition, inspect, source_item, supported
+from app.quality_checks import IDENTIFIER, builtin_result, definition, inspect, source_item, supported
 
 DIAG_STD_MAP = [
     ("左上肺", "C34.102", "左肺上叶恶性肿瘤"),
@@ -233,6 +233,7 @@ def compute_tenant_multimodal_state(
 
     episodes: list[dict[str, Any]] = []
     qc_issues: list[dict[str, Any]] = []
+    qc_context = {}
 
     policy_by_visit = {v["syxh"]: _pick_policy_for_visit(v["dept_name"], policies) for v in visits}
     windows = defaultdict(list)
@@ -428,8 +429,14 @@ def compute_tenant_multimodal_state(
 
         # 规则 1: HIS <-> PACS 侧别冲突
         his_lat = v["diag_laterality"]
+        facts = qc_context[episode_id] = {
+            "side": his_lat,
+            "WS445-TIME-001": disch_dt < admit_dt if admit_dt and disch_dt else None,
+            "DQD-GENDER-014": (v["sex_name"] == "男" and "妊娠" in v["local_diag_name"])
+            if v["sex_name"] and v["local_diag_name"] else None,
+        }
         for p in matched_pacs_raw:
-            if his_lat in ("LEFT", "RIGHT") and p["laterality"] in ("LEFT", "RIGHT") and his_lat != p["laterality"]:
+            if builtin_result("CROSS-LATERALITY-001", {"lateralityStd": p["laterality"]}, facts):
                 _register_issue(
                     f"QC_{syxh}_LATERALITY",
                     "CROSS-LATERALITY-001",
@@ -442,7 +449,7 @@ def compute_tenant_multimodal_state(
                 )
 
         # 规则 2: 入出院日期反转
-        if admit_dt and disch_dt and disch_dt < admit_dt:
+        if facts["WS445-TIME-001"]:
             _register_issue(
                 f"QC_{syxh}_DATE",
                 "WS445-TIME-001",
@@ -455,7 +462,7 @@ def compute_tenant_multimodal_state(
             )
 
         # 规则 3: 男患妊娠
-        if v["sex_name"] == "男" and "妊娠" in (v["local_diag_name"] or ""):
+        if facts["DQD-GENDER-014"]:
             _register_issue(
                 f"QC_{syxh}_SEX_DIAG",
                 "DQD-GENDER-014",
@@ -469,7 +476,7 @@ def compute_tenant_multimodal_state(
 
         # 规则 4 & 5: LIS 单位与极值
         for lb in matched_labs:
-            if lb["localCode"] == "JY_FPG" and lb["unitStd"] == "mg/dL":
+            if builtin_result("LOINC-UNIT-008", lb):
                 _register_issue(
                     f"QC_{lb['measurementId']}_UNIT",
                     "LOINC-UNIT-008",
@@ -480,7 +487,7 @@ def compute_tenant_multimodal_state(
                     f"{lb['valueAsNumber']} {lb['unitStd']}",
                     "UNIT_CONVERT_MGDL_TO_MMOLL",
                 )
-            if lb["localCode"] == "JY_HBA1C" and lb["valueAsNumber"] is not None and (lb["valueAsNumber"] > 25.0 or lb["valueAsNumber"] < 2.5):
+            if builtin_result("DQD-PLAUS-029", lb):
                 _register_issue(
                     f"QC_{lb['measurementId']}_EXTREME",
                     "DQD-PLAUS-029",
@@ -532,6 +539,7 @@ def compute_tenant_multimodal_state(
             std_code, std_name = v["local_diag_code"], v["local_diag_name"] or "未提供诊断"
         elif not v["local_diag_name"] or v["local_diag_name"] == "未知":
             std_code, std_name = "", v["source_table"] if asset else "未提供诊断"
+        facts["sourceDiagnosis"] = std_code
         diagnosis = mappings.get(("CONDITION", v["batch_id"], v["local_diag_code"], v["local_diag_name"], ""), {})
         procedure = mappings.get(("PROCEDURE", v["batch_id"], v["local_proc_code"], v["local_proc_name"], ""), {})
         modalities: list[str] = [] if asset else ["HIS"]
@@ -736,6 +744,7 @@ def compute_tenant_multimodal_state(
         "episodes": episodes,
         "orphanRecords": orphan_records,
         "qcIssues": qc_issues,
+        "qcContext": qc_context,
         "empiRecords": empi_records,
         "dicomDeidRecords": dicom_deid_records,
         "fusionPolicies": policy_dtos,

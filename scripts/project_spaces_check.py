@@ -11,6 +11,7 @@ import shutil
 import tempfile
 from zipfile import ZipFile
 
+import stay_check
 from project_check import pc, pointer
 from public_workflow import masked, PURPOSE
 
@@ -290,6 +291,38 @@ def govern(audit, actor=None):
     return p
 
 
+def evidence(audit, key, actor, doctor):
+    def read(who=actor, status=200, **filters):
+        return audit.query("POST", "/batches/evidence", dict(id=key, **filters), client=who, expected=status)
+    read(doctor, 403)
+    read(audit.viewer, 403)
+    report = read(audit.review_a)
+    saved = report["history"][0]
+    assert saved["action"]=="复核通过" and saved["digest"] == report["proof"]
+    code = "STD-LAB"
+    lab = next(r for r in report["rules"] if r["code"]==code)
+    assert (lab["beforeHits"], lab["resolved"], lab["hits"]) == (79307, 49843, 29464)
+    for group, total in (("before",79307), ("resolved",49843), ("hits",29464), ("missed",49843), ("introduced",0)):
+        page = read(view="rows", rule=code, group=group, size=1, proof=report["proof"])
+        assert page["total"] == total
+    past = read(runId=saved["id"], view="rows", rule=code, group="missed", size=10)
+    assert past["total"] == 49843 and all(code in r["checked"] and code not in r["hits"] for r in past["rows"])
+    terms = read(view="terms", domain="MEASUREMENT_LIS", group="mapped")
+    assert (terms["total"],terms["records"]) == (36,49843)
+    glucose, = read(view="terms", query="50931")["rows"]
+    assert (glucose["target"],glucose["count"]) == ("2345-7",2304)
+    live = read(view="rows", term=glucose["key"], size=1)
+    past = read(audit.review_b, runId=saved["id"], view="rows", term=glucose["key"], size=1)
+    assert live["total"] == past["total"] == 2304
+    assert live["rows"][0]["id"] == past["rows"][0]["id"]
+    assert live["rows"][0]["current"]["recordId"] and not past["rows"][0]["current"]
+    plan = next(p for p in report["trials"] if p["presetId"] and p["matched"]==50)
+    scope = read(view="terms",trialId=plan["id"])
+    assert scope["records"] == plan["rows"] == 65978
+    audit.ok("批次规则、对比与复核留存逐条核对", before=lab["beforeHits"], after=lab["hits"],
+             mapped=terms["records"], glucose=live["total"], matched=scope["records"])
+
+
 def action(audit, project, endpoint, actor=None, **params):
     body = dict(projectId=project["id"], token=project["token"], **params)
     return audit.query("POST", "/projects/" + endpoint, body, client=actor)
@@ -388,6 +421,7 @@ def exercise(a, folder, raw, code, minimum, actor, scientist, other=None):
     assert (p["passed"], p["inventory"]["linked"], p["inventory"]["labs"]) == (275, 252, 79307)
     a.ok(name + " · 统一复核", admissions=p["passed"], linked=p["inventory"]["linked"], labs=p["inventory"]["labs"])
     doctor = scientist[1]
+    evidence(a, p["governanceId"], actor, doctor)
     if other:
         assert not set(ids).intersection(other["sources"])
         assert other["tid"] not in {w["tenantId"] for w in q("GET", "/workspaces", client=doctor)}
@@ -411,6 +445,16 @@ def exercise(a, folder, raw, code, minimum, actor, scientist, other=None):
         result["versions"].append({"id":key, "rows":count, "mode":mode, "sha256":request["fileHash"],
                                    "download":"/exports/"+request["id"]+"/download"})
         a.ok(name + " · " + mode, patients=x["patients"], events=x["events"], hits=x["hits"], rows=count)
+    p = q("GET", "/projects", client=doctor)["projects"][0]
+    def preview(**params):
+        return action(a, p, "preview-cohort", doctor, **params)
+    spec, expected, result["screens"] = stay_check.compare(preview, SOURCE, a.tid, code, minimum)
+    first = action(a, p, "cohort", doctor, name="入院 24 小时首次检验", **spec)
+    key, table = freeze(a, p, first, "hit", "first-24h", doctor)
+    request, records = receipt(a, key, table, "zip")
+    stay_check.frozen(a.server.folder/"data/research/research.sqlite3", a.tid, key, expected, records)
+    result["first"] = dict(id=key, rows=len(records), sha256=request["fileHash"], download="/exports/"+request["id"]+"/download")
+    a.ok(name+" · 逐次住院与原表 SQL 核对、首值冻结、发布、双审和下载", checks=len(result["screens"]), rows=len(records))
     return result, stays
 
 def main():
@@ -440,10 +484,11 @@ def main():
             a.login()
             for info in (first, second):
                 a.tid = info["tid"]
-                version = info["versions"][0]
-                assert [v["datasetId"] for v in a.query("GET", "/datasets", client=a.viewer)] == [version["id"]]
-                data = a.query("POST", version["download"], {}, client=a.viewer)
-                assert hashlib.sha256(data).hexdigest() == version["sha256"]
+                versions = (info["versions"][0], info["first"])
+                assert {v["datasetId"] for v in a.query("GET", "/datasets", client=a.viewer)} == {v["id"] for v in versions}
+                for version in versions:
+                    data = a.query("POST", version["download"], {}, client=a.viewer)
+                    assert hashlib.sha256(data).hexdigest() == version["sha256"]
                 assert a.query("GET", "/audit/verify", client=a.review_a)["valid"]
                 catalog = a.query("GET","/standards/catalog")
                 assert not catalog["features"]["vocabulary"]

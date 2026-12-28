@@ -7,6 +7,8 @@ import { Learning } from "../components/Learning";
 import { MappingRun } from "../components/MappingRun";
 import { WorkDrawer } from "../components/WorkDrawer";
 import { path } from "../spaces/model";
+import { deskUrl } from "../governance/model";
+import type { Batch } from "../types/batches";
 import { Pager } from "../components/RecordBrowser";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
@@ -73,6 +75,7 @@ export function GovernancePage() {
   const tenantId = activeTenant.tenantId;
   const [params, setParams] = useSearchParams();
   const term = params.get("term");
+  const batchId = params.get("batchId")||"";
   const focus = params.get("scope")==="loinc" && !term;
   const library=!!activeTenant.projectId&&params.get("scope")==="knowledge"&&!term;
   const filters = library?libraryTargets:focus?labTargets:targets;
@@ -93,10 +96,21 @@ export function GovernancePage() {
   useEffect(()=>{
     let live = true;
     setError("");
-    void api.data<Catalog>("standards/catalog").then(v=>{if(live)setCatalog(v);})
+    setCatalog(undefined);
+    void Promise.all([api.data<Catalog>("standards/catalog"),batchId?api.batches<{items:Batch[]}>():null])
+      .then(([v,list])=>{
+        const scope=list?.items.find(a=>a.id===batchId&&a.step!=="dataset");
+        if(batchId&&!scope)throw new Error("当前项目未找到该批次");
+        if(scope){
+          const allowed=(t:Term)=>scope.sources.includes(t.batchId);
+          v.items=v.items.filter(allowed);
+          v.features.retired=v.features.retired?.filter(allowed);
+        }
+        if(live)setCatalog(v);
+      })
       .catch(e=>{if(live)setError(errorMessage(e));});
     return ()=>{live=false;};
-  },[refreshTrigger]);
+  },[refreshTrigger,batchId]);
 
   const all = catalog?.items ?? [];
   const reviewed = all.filter(t=>t.assessment);
@@ -172,6 +186,9 @@ export function GovernancePage() {
   }
 
   return <>
+    {batchId&&<div className="scope-bar"><span>仅显示所选批次的来源词条</span>
+      <Link to={deskUrl(tenantId,batchId,"mapping")}>返回批次映射 →</Link>
+      <Link to={"/governance?"+new URLSearchParams({tenantId})}>查看全库</Link></div>}
     <div className="page-header">
       <div><h1 className="page-title">{library?"项目映射库":"数据标准映射"}</h1>
         <p className="page-desc">{library?"按当前项目的审核记录归集。跨批候选须经试跑和独立复核，其他项目无法使用。":"按接入批次、原编码、原名称和单位分别核对。通过复核后作用于当前数据，保留原值、单位和既有快照。"}</p></div>
@@ -209,8 +226,8 @@ export function GovernancePage() {
       </div>
       {canEdit&&!term&&!library&&<NextMapping rows={rows} local={catalog.features.model?.mode==="local"} inspect={setSelected} plan={plan}/>}
       {term && <div className="rb-line rb-note">{params.get("rule")&&activeTenant.projectId?
-        <Link to={path(tenantId,"govern",{rule:params.get("rule")!,...(params.has("trial")?{trial:params.get("trial")!}:{})})}>返回质控试跑 →</Link>:"已定位质控命中的首个源词条"}
-        <button className="btn-link" onClick={()=>setParams({tenantId})}>查看全库</button></div>}
+        <Link to={path(tenantId,"govern",{rule:params.get("rule")!,...(params.has("trial")?{trial:params.get("trial")!}:{})})}>返回质控试跑 →</Link>:"已定位所选源词条"}
+        <button className="btn-link" onClick={()=>setParams(batchId?{tenantId,batchId}:{tenantId})}>{batchId?"全部批次词条":"查看全库"}</button></div>}
       <div className="rb-line rb-tabs">
         {["",...Object.keys(domains)].map(key=><button key={key} aria-pressed={!focus&&!library&&domain===key}
           onClick={()=>tab(key)}>{domains[key as keyof typeof domains] || "全部类型"}</button>)}

@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Members, StayCohort } from "./StayCohort";
 import { governanceClient as api } from "../api/governanceClient";
 import { count } from "../types/batches";
 import { useFlow } from "./Flow";
-import { Contents, DataTable } from "./DataTable";
+import { DataTable } from "./DataTable";
+import { VariableBuilder } from "./VariableBuilder";
 import { Fields } from "./Scope";
-import { describe, domains, population, rows, type Cohort, type Preview, type Selection } from "./model";
+import { canScreen, describe, domains, eventPeriod, path, population, rows, type Cohort, type Preview, type Selection } from "./model";
 
 function CriteriaForm({select}:{select:(id:string)=>void}){
   const {s,p,run}=useFlow();
@@ -63,10 +66,11 @@ function CriteriaForm({select}:{select:(id:string)=>void}){
 }
 
 function SelectionForm({list}:{list:Cohort}){
-  const {s,p,run}=useFlow();
+  const {tid,s,p,run}=useFlow();
   const schema=s.scope!.fields;
   const c=list.criteria;
-  const [detail,show]=useState(false);
+  const [params]=useSearchParams();
+  const [detail,show]=useState(params.get("cohortId")===list.id);
   const [spec,set]=useState<Selection>({domain:c.domain,rows:"",fields:[],period:"",start:"",end:""});
   const [preview,view]=useState<Preview>();
   const modes=["all"];
@@ -89,16 +93,30 @@ function SelectionForm({list}:{list:Cohort}){
       {schema[c.domain].some(f=>f==="personId"||f==="episodeId")&&
         <button className="btn btn-sm" onClick={()=>show(!detail)}>{detail?"收起名单":"查看名单"}</button>}
     </div>
-    {detail&&<Contents id={list.id} participants={p}/>}
+    {canScreen(s.scope)&&<div className="sp-between"><strong>要将检验和结局整理为每次住院一行？</strong>
+      <Link to={path(tid,"extract",{mode:"variables",cohortId:list.id})}>用这份名单构建研究表 →</Link></div>}
+    {detail&&<Members list={list}/>}
+    {c.encounter&&list.screening&&<div className="st-preset">
+      <strong>同一份名单，按什么范围取数？</strong>
+      <p>点选后可调整字段。后两项按住院号关联，可能包含入院前、出院后及指定时段外的检验。</p>
+      <div className="st-choices">
+        {(["hit","item","all"] as const).map((key,i)=><button key={key} aria-pressed={spec.domain==="labs"&&spec.rows===key&&spec.period==="event"}
+          onClick={()=>change({domain:"labs",rows:key,period:"event",start:"",end:"",
+            fields:["personId","episodeId","measureTimeShifted","localCode","valueAsNumber","unitStd","loincCode"].filter(f=>schema.labs.includes(f))})}>
+          {[c.encounter!.pick==="any"?"仅命中检验":"仅判定取值 · 每次住院一行","同项同单位检验","同次住院关联的全部检验"][i]}
+          <b>{count(list.screening!.rows[key])} 行</b>
+        </button>)}
+      </div>
+    </div>}
     <div className="sp-grid">
       <label>取数类型<select value={spec.domain} onChange={e=>change({domain:e.target.value,fields:[],rows:""})}>
         {Object.keys(schema).map(d=><option key={d} value={d}>{domains[d]}</option>)}
       </select></label>
       <label>记录范围<select value={spec.rows} onChange={e=>change({rows:e.target.value})}>
-        <option value="">请选择记录范围</option>{modes.map(k=><option key={k} value={k}>{rows[k]}</option>)}
+        <option value="">请选择记录范围</option>{modes.map(k=><option key={k} value={k}>{k==="hit"&&c.encounter?"仅入组判定命中的检验":rows[k]}</option>)}
       </select></label>
       <label>时间范围<select value={spec.period} onChange={e=>change({period:e.target.value,start:"",end:""})}>
-        <option value="">请选择时间范围</option><option value="event">入组事件全程</option>
+        <option value="">请选择时间范围</option><option value="event">{eventPeriod(c,spec.rows)}</option>
         {spec.domain!=="study"&&<option value="window">限定事件内的日期</option>}
       </select></label>
     </div>
@@ -132,19 +150,45 @@ function SelectionForm({list}:{list:Cohort}){
 
 export function Extract(){
   const {p,s}=useFlow();
-  const [key,select]=useState("");
-  const list=s.cohorts.find(c=>c.id===key)||s.cohorts.find(c=>c.valid);
+  const [params,navigate]=useSearchParams();
+  const [key,select]=useState(params.get("cohortId")||"");
+  const enabled=canScreen(s.scope);
+  const study=enabled&&(params.get("mode")==="stay"||!params.has("mode")&&Object.keys(s.scope!.fields).length===1);
+  const variables=enabled&&params.get("mode")==="variables";
+  const id=variables?params.get("cohortId"):key;
+  const list=id?s.cohorts.find(c=>c.id===id):study?undefined:s.cohorts.find(c=>c.valid&&(variables||!c.criteria.encounter));
+  const version=s.versions.find(v=>v.datasetId===params.get("version"));
+  function switchTo(mode:string){
+    const next=new URLSearchParams(params);
+    next.delete("cohortId");next.delete("version");next.set("mode",mode);
+    if(mode==="variables"&&list?.valid)next.set("cohortId",list.id);
+    select("");navigate(next,{replace:true});
+  }
   if(!p.ready)return <section className="sp-box">治理和融合统一复核通过后，才能保存名单并取数。</section>;
   return <>
-    <CriteriaForm select={select}/>
+    {enabled&&<div className="st-modes" role="group" aria-label="科研筛选方式">
+      <button aria-pressed={study} onClick={()=>switchTo("stay")}>按住院筛选</button>
+      <button aria-pressed={!study&&!variables} onClick={()=>switchTo("general")}>通用筛选</button>
+      <button aria-pressed={variables} onClick={()=>switchTo("variables")}>科研变量表</button>
+    </div>}
+    {!variables&&(study?<StayCohort key={s.id+p.token} select={select}/>:<CriteriaForm select={select}/>)}
     <section className="sp-box sp-stack">
-      <div className="sp-between"><h2>2　选择记录、字段与时间</h2>
-        <label>入组名单<select value={list?.id||""} onChange={e=>select(e.target.value)}>
-          {!list&&<option value="">请先保存入组名单</option>}
+      <div className="sp-between"><h2>{variables?"研究表 · 每次住院一行":"2　选择记录、字段与时间"}</h2>
+        <label>入组名单<select value={list?.id||""} onChange={e=>{
+          if(!variables)return select(e.target.value);
+          const next=new URLSearchParams(params);
+          next.set("cohortId",e.target.value);navigate(next,{replace:true});
+        }}>
+          {!list&&<option value="">保存新名单或选择已有名单</option>}
           {s.cohorts.map(c=><option key={c.id} value={c.id} disabled={!c.valid}>{c.name}{c.valid?"":" · 需重新入组"}</option>)}
         </select></label>
       </div>
-      {list?.valid&&<SelectionForm list={list} key={list.id+p.token}/>}
+      {id&&(!list||!list.valid)&&<p className="sp-warn">未找到当前项目内仍有效的名单。请重新核对后入组。</p>}
+      {variables&&!list?.valid&&<div className="sp-strip">先按住院筛选并保存一份入组名单。
+        <button className="btn btn-sm" onClick={()=>switchTo("stay")}>去筛选住院</button></div>}
+      {variables&&list?.valid&&<p>{describe(list.criteria)} · {population(list)}。缺失值保留为空，不剔除住院。</p>}
+      {!variables&&list?.valid&&<SelectionForm list={list} key={list.id+p.token}/>}
     </section>
+    {variables&&list?.valid&&<VariableBuilder list={list} key={list.id+p.token+(version?.datasetId||"")} version={version}/>}
   </>;
 }

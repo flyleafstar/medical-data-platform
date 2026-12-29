@@ -37,7 +37,7 @@ def table_for(item, extra=()):
         return "LIS"
 
 
-def originals(ctl, sources, extra=()):
+def originals(ctl, sources, extra=(), *, only=None):
     store = ctl.db.upload_store
     for batch, manifest in ctl.conn.execute(
         "SELECT batch_id,manifest_json FROM import_batches WHERE tenant_id=? ORDER BY batch_id", (ctl.tid,)
@@ -46,7 +46,7 @@ def originals(ctl, sources, extra=()):
             continue
         for item in json.loads(manifest):
             table = table_for(item, extra)
-            if not table:
+            if not table or (only is not None and table not in only):
                 continue
             folder = store.root / ctl.tid / batch
             path = folder / item["relativePath"]

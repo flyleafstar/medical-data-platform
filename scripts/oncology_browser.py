@@ -167,10 +167,32 @@ def run(base, password, tenants, out: Path, *, publish=True, after_import=None):
                     assert not op.get_by_label("事件标记类型").count()
                     current = op.locator(".onc-person-head strong").inner_text()
                     assert not op.locator(".onc-viewport").count()
+                    op.get_by_label("选择核对环节").select_option("progression")
+                    dates = op.get_by_label("定位记录日")
+                    assert dates.locator("option").count() >= 2
+                    dates.select_option(index=0)
+                    button(op, "下一次").click()
+                    assert dates.evaluate("e=>e.selectedIndex") == 1
+                    proof = op.locator(".ev-trace .ev-source").first
+                    proof.locator("summary").click()
+                    expect(proof).to_contain_text("PROGRESSION")
                     op.get_by_label("事件类别").select_option("treatment")
+                    expect(proof).to_contain_text("PROGRESSION")
                     expect(op.locator(".onc-event-data strong").first).to_have_text("药物治疗")
                     capture(op, kind + "-mutation")
                 else:
+                    if after_import:
+                        op.goto(url+"&issue=LD_WITHOUT_PHASE", wait_until="networkidle")
+                        ref = op.locator(".onc-person-head strong").inner_text()
+                        missing = op.locator(".onc-phases button:disabled").filter(has_text="mm").first
+                        phase = missing.locator("span").inner_text().split()[0]
+                        record = op.locator('.onc-event[data-target^="diameter."]').filter(has_text=phase).first
+                        op.goto(url+"&ref="+ref+"&event="+record.get_attribute("data-target"), wait_until="networkidle")
+                        expect(op.locator(".onc-imaging")).to_contain_text("未自动切换到其他阶段")
+                        expect(op.locator(".onc-comparison img")).to_have_count(0)
+                        op.locator(".onc-phases button:enabled").first.click()
+                        expect(op.locator(".onc-comparison img").first).to_be_visible()
+                        op.goto(url, wait_until="networkidle")
                     button(op, "四期原片、长径与结局").click()
                     if "input" in item:
                         expect(first_metric).to_have_text(f"{item['input']['fourPhaseWithOutcome']:,}")
@@ -181,7 +203,15 @@ def run(base, password, tenants, out: Path, *, publish=True, after_import=None):
                     op.locator(".onc-pair img").last.wait_for()
                     assert not button(op, "保存区域").count()
                     current = op.locator(".onc-person-head strong").inner_text()
+                    expect(op.locator(".onc-phases button")).to_have_count(4)
                     scope = op.locator(".onc-comparison").first
+                    expect(scope.locator(".ev-stage")).to_contain_text("病灶长径")
+                    left, right = op.get_by_label("主图检查阶段"), op.get_by_label("对照图检查阶段")
+                    phases = left.input_value(), right.input_value()
+                    left.select_option(phases[1])
+                    expect(right).to_have_value(phases[0])
+                    left.select_option(phases[0])
+                    expect(right).to_have_value(phases[1])
                     image = scope.locator("img")
                     image.evaluate("el=>el.decode()")
                     before = op.get_by_label("主图帧号").input_value()

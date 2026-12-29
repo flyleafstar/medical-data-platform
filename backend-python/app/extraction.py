@@ -4,7 +4,7 @@ import json
 import math
 import uuid
 
-from app import research_table, stay_cohort, variable_sources
+from app import project_labels, research_table, snapshots, stay_cohort, variable_sources
 from app.stay_cohort import in_window
 from app.batch_index import fingerprint
 from app.batch_service import conflict, option, page_of
@@ -325,8 +325,12 @@ def run(ctl, route, body):
                 conflict("取值依据已变化，请重新预览")
             table = research_table.view(ctl,selected,spec,body,key,proof)
             return {**counts,**table,"proof":proof}
-        return {**counts, "total":len(rows),
-                "rows":rows[:10], "fields":spec["fields"], "proof":proof}
+        page = {**counts, "total":len(rows), "rows":rows[:10], "fields":spec["fields"], "proof":proof}
+        basis = {"batches": filters["sources"]}
+        if (spec["domain"] == "labs" and "localItemName" not in spec["fields"]
+                and project_labels.REVIEW_FIELDS.issubset(spec["fields"]) and any(e.get("_mappingRevisions") for e in selected[:10])):
+            basis["mappings"] = snapshots.basis(ctl.conn, ctl.tid, selected[:10], False, filters)["mappings"]
+        return {**page, **project_labels.page(spec, page, selected, basis)}
     if body.get("preview") != proof or body.get("confirm") is not True:
         conflict("请先预览当前清单并核对取数结果")
     name, tag = required_text(body,"name",1,80), required_text(body,"versionTag",1,32)

@@ -30,7 +30,7 @@ def identity(headers) -> Actor:
 
 # These routes read clinical data and only record access. Mutations use a separate
 # transaction and never reuse a projection, including release and export checks.
-BROWSE = {"POST /dashboard", "POST /records", "POST /records/episode", "POST /records/journey",
+BROWSE = {"POST /dashboard", "POST /records", "POST /records/episode", "POST /records/journey", "POST /records/reports",
           "GET /bootstrap", "GET /qc/catalog", "GET /qc/scan", "POST /qc/builtin", "POST /batches/evidence", "GET /qc/preview", "POST /qc/effects",
           "GET /catalog", "GET /projects", "GET /projects/home", "GET /release", "GET /datasets", "POST /projects/content",
           "POST /projects/preview-cohort", "POST /projects/participants", "POST /projects/preview-extract"}
@@ -290,6 +290,10 @@ class ResearchRoutes:
                 self._send_envelope([self._viewer_dataset(d) for d in result] if self.actor.role=="VIEWER" else result)
                 return
             raise RequestError(403, "请通过全病程专题库处理数据，禁止混入其他来源")
+        if route == "POST /records/reports":
+            from app.reports import handle
+            self._send_envelope(handle(ctl, self._read_json()))
+            return
         if route == "POST /records/check":
             from app.note_checks import check
             result = check(ctl, self._read_json(), getattr(self, "advice", None))

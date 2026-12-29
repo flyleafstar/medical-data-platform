@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
-import { display, phaseName } from "../components/oncology/ClinicalEvents";
+import { display, eventTitle, fieldLabel, termName } from "../components/oncology/terms";
+import { BrowseStudy } from "../components/oncology/PatientRecord";
 import { Pager } from "../components/RecordBrowser";
 import { ApiError, errorMessage } from "../pilot/api";
 import { link } from "../projects/model";
@@ -13,11 +14,13 @@ import { duties, overview, path, population, stages, type Entry, type Version, t
 import { ImageMode, ImagePanel, type Gallery } from "./ImageBrowser";
 import { Journey, type Focus } from "./Journey";
 import { Steps } from "./Steps";
+import { Reports } from "./Reports";
+import { reportLabels, reportLink, type Domain } from "./reportLink";
 import "../styles/dashboard.css";
 
-type DataRow={cells:(string|number|null)[];episode?:string;item?:string;tab?:string;person?:string;ref?:string;series?:string;cohort?:string;journey?:boolean;check?:boolean};
+type DataRow={events?:Record<string,number>;values?:(string|number|null)[];fields?:string[];cells:(string|number|null)[];labels?:Record<number,string>;episode?:string;item?:string;tab?:string;person?:string;ref?:string;series?:string;cohort?:string;journey?:boolean;check?:boolean;radiology?:boolean};
 type Report={
-  assist?:boolean;latest?:{batchId:string;name:string};workflow?:Partial<Entry>;revision:string;version:number;status:string;limited:boolean;versions:Version[];view:string;
+  reportDomains?:Domain[];assist?:boolean;latest?:{batchId:string;name:string};workflow?:Partial<Entry>;revision:string;version:number;status:string;limited:boolean;versions:Version[];view:string;
   counts:Record<string,number>;sourceRows:number;sourceOnly:number;groups:{id:string;label:string;count:number}[];
   cohort?:string;cohorts?:Record<string,string>;population?:Record<string,number>;study?:string;
   table:{gallery?:Gallery;columns:string[];rows:DataRow[];total:number;page:number;size:number};
@@ -98,25 +101,54 @@ export function useData<T extends {revision:string}=Report>(tid:string,options:O
   return {data:previous?.key===key?previous.value:undefined,previous:previous?.value,time,pending,refresh};
 }
 
+function studyCell(r:DataRow,field:string,v:string|number){
+  if(field==="阶段")return display(v,"PHASE");
+  if(field==="序列")return display(v,"SEQUENCE");
+  if(field==="类型")return display(v,"MODALITY");
+  if(field==="相对日")return (Number(v)>0?"+":"")+v+" 天";
+  if(field==="病程事件"&&r.item)return eventTitle(r.item.split(".")[0],String(v));
+  if(field==="记录内容"&&r.values&&r.fields)return <span className="ev-values">{r.values.map((value,i)=>{
+    const key=r.fields![i];
+    return i>0&&value!=null&&value!==""?<span key={key}>{fieldLabel(key)}　{display(value,key)}</span>:null;
+  })}</span>;
+  if(field==="病程事件"&&r.events){
+    const names:Record<string,string>={diagnosis:"诊断",treatment:"用药",progression:"评估",mr:"检查",diameter:"长径",pathology:"病理",followup:"随访"};
+    return <>{v} 条<small className="ev-counts">{Object.keys(names).filter(k=>r.events![k]).map(k=>names[k]+" "+r.events![k]).join(" · ")}</small></>;
+  }
+  return termName(v);
+}
+
 function Rows({d,tid,batchId="",inline=true}:{d:Report;tid:string;batchId?:string;inline?:boolean}){
+  const paired=d.reportDomains?.includes("images")&&["series","copies"].includes(d.view);
   const preview=(id:string)=><Link to={url(tid,d.view,d.cohort,batchId)} state={{tenantId:tid,scan:id}}>查看图像 →</Link>;
   const navigate=useNavigate();
   const {search:currentSearch}=useLocation();
   const current=new URLSearchParams(currentSearch).get("tab")==="browse";
   const open=(r:DataRow,doc?:string)=>navigate(current?{search:currentSearch}:overview(tid,"browse"),
-    {state:{tenantId:tid,episode:r.episode,patient:r.journey,doc,measurement:r.tab==="lis"?r.item:undefined}});
+    {state:{tenantId:tid,episode:r.episode,patient:r.journey,doc,measurement:r.tab==="lis"?r.item:undefined,
+      view:r.tab==="emr"?"notes":undefined,series:r.tab==="sources"||r.tab==="pacs"?r.item:undefined}});
   const {columns,rows}=d.table;
   if(!rows.length)return <p className="dash-blank">当前范围没有这类记录。</p>;
   const links=rows.some(r=>r.ref||r.episode||r.person);
   return <div className="dash-scroll"><table className="dash-table">
     <thead><tr>{columns.map(c=><th scope="col" key={c}>{c}</th>)}{links&&<th scope="col">操作</th>}</tr></thead>
     <tbody>{rows.map((r,i)=><tr key={i}>
-      {r.cells.map((v,j)=><td key={j} data-label={columns[j]}>{v==null||v===""?"—":d.study?phaseName[String(v)]||display(v):v}</td>)}
-      {links&&<td>{inline&&r.series?preview(r.series):r.ref?<Link to={"/oncology?"+new URLSearchParams({tenantId:tid,cohort:r.cohort||d.cohort!,ref:r.ref,...(r.series?{series:r.series}:r.item?{event:r.item}:{})})}>{r.series?"查看序列":"患者 360°"} →</Link>:
+      {r.cells.map((v,j)=><td key={j} data-label={columns[j]} title={r.labels?.[j]&&r.labels[j]!==v?String(v):undefined}>
+        {v==null||v===""?"—":d.study?studyCell(r,columns[j],v):r.labels?.[j]||v}</td>)}
+      {links&&<td>{inline&&r.series?preview(r.series):r.ref?<div className="dash-actions">
+        {current&&!batchId&&!r.series&&<button className="btn-link" onClick={()=>navigate({search:currentSearch},
+          {state:{tenantId:tid,studyRef:r.ref,event:r.item}})}>{r.item?"核对本条":d.study==="ispy"?"影像与测量":r.events?.progression?"历次评估":"病程依据"}</button>}
+        <Link to={"/oncology?"+new URLSearchParams({tenantId:tid,cohort:r.cohort||d.cohort!,ref:r.ref,...(r.series?{series:r.series}:r.item?{event:r.item}:{})})}>{r.series?"查看序列":"患者 360°"} →</Link></div>:
         <div className="dash-actions">
           {r.journey&&<button className="btn-link" onClick={()=>open(r)}>患者 360°</button>}
+          {r.tab==="lis"&&d.reportDomains?.includes("labs")&&<Link {...reportLink(tid,"labs",{item:r.item},batchId)}>看整单</Link>}
+          {r.radiology&&d.reportDomains?.includes("images")&&
+            <Link {...reportLink(tid,"images",{item:r.item},batchId)}>影像报告</Link>}
+          {r.tab==="emr"&&<button className="btn-link" onClick={()=>navigate(current?{search:currentSearch}:url(tid,d.view,"",batchId),
+            {state:{tenantId:tid,episode:r.episode,readDoc:r.item}})}>查看全文</button>}
           {r.check&&<button className="btn-link" onClick={()=>open(r,r.item)}>核验证据</button>}
-          {inline&&r.tab==="sources"&&r.item&&["series","slides"].includes(d.view)?preview(r.item):<Link to={search(tid,d)} state={{tenantId:tid,episode:r.person?undefined:r.episode,item:r.item,tab:r.tab,person:r.person}}>
+          {paired&&r.item?<Link {...reportLink(tid,"images",{item:r.item},batchId)}>影像与报告 →</Link>:
+          inline&&r.tab==="sources"&&r.item&&["series","slides"].includes(d.view)?preview(r.item):<Link to={search(tid,d)} state={{tenantId:tid,episode:r.person?undefined:r.episode,item:r.item,tab:r.tab,person:r.person}}>
           {r.person?"查看事件":r.tab==="pacs"?"查看索引":r.tab==="sources"?"查看图像":"查看明细"} →</Link>}</div>}</td>}
     </tr>)}</tbody>
   </table></div>;
@@ -134,6 +166,8 @@ export function BatchPreview({tid,batchId,name}:{tid:string;batchId:string;name:
       <div className="dash-tabs">{keys.filter(k=>d.counts[k]).map(k=>
         <button type="button" aria-pressed={k===d.view} key={k} onClick={()=>select(k)}>{labels[k]} {count(d.counts[k])}</button>)}</div>
       {!!d.counts.held&&<p className="sp-warn">待复核记录独立保留，尚未计入关联数据。</p>}
+      {!!d.reportDomains?.length&&<div className="sp-row">{d.reportDomains.map(k=>
+        <Link key={k} {...reportLink(tid,k,{},batchId)}>本批{reportLabels[k]} →</Link>)}</div>}
       <Rows d={d} tid={tid} batchId={batchId}/>
       {!!d.table.total&&<Link to={url(tid,d.view,d.cohort,batchId)}>查看本批全部{label(d,d.view)} · {count(d.table.total)} →</Link>}
     </>}
@@ -163,6 +197,7 @@ const symbols:Record<string,string>={
   tested:"M3 12h4l3-7 4 14 3-7h4",
   repeat:"M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2",
 };
+const systems:Record<string,string>={labs:"LIS",series:"PACS",notes:"EMR"};
 const mainViews=["patients","visits","labs","notes","series","slides","course","assets"];
 const bands=["visits1","visits2","visits3","visits4","visits5"];
 function Measures({d,w,go}:Panel){
@@ -266,7 +301,8 @@ function BrowseTabs({d,go,view}:{d:Report;go:Panel["go"];view:string}){
   const extra=Object.keys(labels).filter(k=>!mainViews.includes(k)&&(d.counts[k]||k===view));
   return <div className="dash-tabs">
         {mainViews.filter(k=>d.counts[k]||k===view).map(k=>
-          <Link key={k} aria-current={view===k?"page":undefined} to={go(k)}>{labels[k]} {count(d.counts[k]||0)}</Link>)}
+          <Link key={k} aria-current={view===k?"page":undefined} to={go(k)}>{labels[k]} {count(d.counts[k]||0)}
+            {!d.study&&systems[k]&&<small aria-hidden="true"> · {systems[k]}</small>}</Link>)}
         {!!extra.length&&<select aria-label="更多数据范围" value={extra.includes(view)?view:""}
           onChange={e=>navigate(go(e.target.value))}>
           <option value="" disabled>更多数据范围</option>
@@ -301,23 +337,27 @@ function Records({d,w,go,browse,batchId,filter,query,menu,imaging,initial,rememb
     </div>}
     {browse&&<>
       <BrowseTabs d={d} go={go} view={view}/>
-      {view!=="course"&&<form className="sp-between dash-filter" key={view+query} onSubmit={e=>{
+      <form className="sp-between dash-filter" key={view+query} onSubmit={e=>{
         e.preventDefault();filter(String(new FormData(e.currentTarget).get("q")||"").trim());
       }}>
         {imaging&&<ImageMode slides={slides} preview={params.get("mode")!=="table"} change={v=>displayMode(v)}/>}
         <input type="search" name="q" defaultValue={query} aria-label="筛选当前明细" maxLength={128}
-          placeholder="输入患者代号或表格中的关键词"/>
+          placeholder={view==="course"?"按患者代号查病程记录":"输入患者代号或表格中的关键词"}/>
         <button className="btn btn-sm" type="submit">筛选明细</button>
         {query&&<button type="button" className="btn btn-sm" onClick={()=>filter("")}>清除筛选</button>}
-        {view==="patients"&&<small>点击「患者 360°」按时间查看{d.study?"病程事件":"就诊资料"}</small>}
-      </form>}
+        {view==="patients"&&<small>{d.study==="msk"?"点「历次评估」逐日核对检查结果":d.study==="ispy"?"点「影像与测量」查看各期对照":"点「患者 360°」按次查看就诊（HIS）、检验（LIS）、影像（PACS）及文书"}</small>}
+      </form>
       {batchId&&<p>仅查看所选接入批次。<Link to={overview(tid,"browse")}>清除批次筛选</Link></p>}
       {["held","excluded","blocked","unmapped","changed"].includes(view)&&menuLink(w,view,menu)}
       {view==="orphans"&&<Link to={w.projectId?path(tid,"fusion"):"/fusion?tenantId="+tid}>前往数据融合 →</Link>}
     </>}
     {busy?<div className="dash-loading" role="status">正在加载明细…</div>:gallery?<ImagePanel data={gallery} initial={initial} kind={kind} change={(k,n)=>displayMode(true,k,n)}
-      action={batchId?undefined:(e,series)=>e.journey?<Link to={{search:params.toString()}} onClick={()=>remember(series||e.image?.slideId)} state={{tenantId:tid,episode:e.episode,patient:true,series:series||e.image?.slideId}}>患者 360° →</Link>:
-        !e.episode&&series?<Link to={"/oncology?"+new URLSearchParams({tenantId:tid,cohort:d.cohort!,ref:e.person,series})}>患者 360° · 多期对照 →</Link>:null}/>:
+      report={d.reportDomains?.includes("images")?{tenantId:tid,version:d.version,batchId}:undefined}
+      action={(e,series)=><div className="sp-row">
+        {!e.image&&e.episode&&d.reportDomains?.includes("images")&&<Link {...reportLink(tid,"images",{item:series},batchId)} onClick={()=>remember(series)}>报告列表 →</Link>}
+        {!batchId&&(e.journey?<Link to={{search:params.toString()}} onClick={()=>remember(series||e.image?.slideId)} state={{tenantId:tid,episode:e.episode,patient:true,series:series||e.image?.slideId}}>患者 360° →</Link>:
+        !e.episode&&series?<Link to={"/oncology?"+new URLSearchParams({tenantId:tid,cohort:d.cohort!,ref:e.person,series})}>患者 360° · 多期对照 →</Link>:null)}
+      </div>}/>:
       <Rows d={d} tid={tid} batchId={batchId} inline={imaging||(!browse&&!w.isSample)}/>}
     {browse&&!busy&&!gallery&&<Pager page={page} size={size} total={total} go={p=>{params.set("page",String(p));change(params);}}/>}
     {!d.study&&<small>日期已平移。当前只展示已授权的记录，独立资料按文件事件统计。</small>}
@@ -327,12 +367,14 @@ function Records({d,w,go,browse,batchId,filter,query,menu,imaging,initial,rememb
 export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:boolean;browse:boolean;menu:Menu;next:(w:Entry)=>[Step,string]}){
   const navigate=useNavigate();
   const loc=useLocation();
-  const target=loc.state as (Focus & {scan?:string})|null;
+  const target=loc.state as (Focus & {scan?:string;studyRef?:string;event?:string})|null;
   const [position,save]=useState<{key:string;id?:string}>();
   const [filter,setFilter]=useState({key:"",query:""});
   const [params,change]=useSearchParams();
   const tid=w.tenantId;
   const batchId=browse?params.get("batchId")||"":"";
+  const report=browse?params.get("report"):null;
+  const invalidBatch=browse&&params.has("batchId")&&(!batchId.trim()||params.getAll("batchId").length!==1);
   const cohort=params.get("cohort")||"";
   const view=params.get("view")||(browse&&!batchId?"browse":"");
   const filterKey=[batchId,cohort,view,browse].join("/");
@@ -343,12 +385,17 @@ export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:bo
     (!w.projectId||["OWNER","GOVERN","REVIEW"].includes(w.projectDuty));
   const preview=imaging&&params.get("mode")!=="table";
   const activeItem=target?.tenantId===tid?target.scan:undefined;
-  const {data,previous,pending,refresh,time}=useData(tid,{cohort,view,batchId,page,query,size:browse?20:5,
+  const {data,previous,pending,refresh,time}=useData(invalidBatch?"":tid,{cohort,view,batchId,page,query,size:browse?20:5,
     ...(preview?{layout:"preview",activeItem,modality:view==="slides"?"slides":params.get("kind")||""}:{})});
   // Keep navigation in place between pages of the same scope. Rows always use the current request.
   const d=data??(browse&&!previous?.limited?previous:undefined);
+  if(invalidBatch)return <p className="sp-box" role="alert">接入批次无效，请重新选择。　<Link to={overview(tid,"browse")}>返回数据浏览</Link></p>;
   if(!d)return pending;
   const go=(key:string)=>url(tid,key,d.cohort,batchId);
+  const domains=d.reportDomains||[];
+  const domain=domains.find(k=>k===report);
+  if(report!==null&&(!domain||params.getAll("report").length!==1))
+    return <p className="sp-box" role="alert">当前批次或报告范围不可用，请重新选择。　<Link to={overview(tid,"browse")}>返回数据浏览</Link></p>;
   const ingest=w.projectId?path(tid,"intake"):"/ingestion?tenantId="+tid;
   const access=w.projectId?duties[w.projectDuty]:w.isSample?"示例库":"历史科研库";
   const raw=!d.limited;
@@ -356,8 +403,15 @@ export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:bo
   const present=raw&&Object.values(d.counts).some(Boolean);
   const [step,hint]=next({...w,...d.workflow});
   const study=!browse&&(d.workflow?.stayScreen??w.stayScreen);
+  if(raw&&target?.tenantId===tid&&target.studyRef&&browse&&d.study&&!batchId){
+    if(!data)return pending;
+    if(!data.table.rows.some(r=>r.ref===target.studyRef&&r.item===target.event))
+      return <p role="alert">当前列表已变化。<Link to={go("patients")}>重新选择患者</Link></p>;
+    return <BrowseStudy key={loc.key+d.revision} tenant={tid} person={target.studyRef} focus={target.event}
+      allowPixels={staff} back={()=>navigate(-1)}/>;
+  }
   if(raw&&target?.tenantId===tid&&target.episode&&browse&&!d.study)
-    return data?<Journey key={loc.key} focus={target} version={d.version} back={()=>navigate(-1)}/>:pending;
+    return data?<Journey key={loc.key} focus={target} domains={domains} version={d.version} back={()=>navigate(-1)}/>:pending;
   return <>
     <div className="sp-between dash-meta">
       <div><b>{access}</b>{!w.projectId&&<span>{releaseNames[d.status]||"待审核"}</span>}
@@ -374,6 +428,7 @@ export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:bo
       <div><small title="前台每 5 秒检查一次数据变化">已核对 {time} · 自动更新</small>
         <button className="btn btn-sm" onClick={refresh}>刷新</button>
         {present&&!d.study&&!!d.counts.pending&&<Link className="btn btn-sm" to={go("pending")}>{d.assist?"AI 辅助核验":"核验文书"} · {count(d.counts.pending)} 份</Link>}
+        {present&&!browse&&domains.filter(k=>k!=="unlinked").map(k=><Link key={k} {...reportLink(tid,k)}>{reportLabels[k]} →</Link>)}
         {present&&<Link className="btn btn-primary" to={search(tid,d)}>{d.study?"全病程专题":"数据检索"} →</Link>}
       </div>
     </div>
@@ -383,7 +438,16 @@ export function Dashboard({entry:w,browse,menu,next,staff}:{entry:Entry;staff:bo
       <p>可以在上方切换项目或科研库。新接入的数据会在这里显示。</p>
       {(!w.projectId||["OWNER","GOVERN"].includes(w.projectDuty))&&<Link to={ingest}>前往数据接入 →</Link>}</section>}
     {present&&!browse&&<Measures d={d} w={w} go={go}/>}
-    {present&&<Records d={d} loading={data?undefined:view} w={w} imaging={imaging} go={go} menu={menu} browse={browse} batchId={batchId} query={query}
+    {present&&domains.length>0&&browse&&<nav className="rp-nav" aria-label="数据浏览方式">
+      <Link to={go("")} aria-current={!domain?"page":undefined}>全部明细</Link>
+      {domains.map(k=><Link key={k} {...reportLink(tid,k,{},batchId)} aria-current={domain===k?"page":undefined}>
+        {reportLabels[k]}{k==="unlinked"&&!!d.sourceOnly&&<small>{count(d.sourceOnly)}</small>}</Link>)}
+      <span>{batchId?"本批次":w.projectId?"项目授权字段":"当前科研库"} · 脱敏视图</span>
+      {batchId&&<Link to={overview(tid,"browse")}>清除批次筛选</Link>}
+    </nav>}
+    {present&&domain&&(data?<Reports key={domain+batchId} tenantId={tid} domain={domain} batchId={batchId}
+      version={d.version} revision={d.revision}/>:pending)}
+    {present&&!domain&&<Records d={d} loading={data?undefined:view} w={w} imaging={imaging} go={go} menu={menu} browse={browse} batchId={batchId} query={query}
       initial={position?.key===loc.key?position.id:activeItem} remember={id=>save({key:loc.key,id})}
       filter={value=>{setFilter({key:filterKey,query:value});params.delete("page");change(params,{replace:true});}}/>}
     {w.projectId&&w.projectDuty!=="GOVERN"&&(!browse||d.limited)&&<>

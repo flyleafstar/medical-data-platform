@@ -377,8 +377,9 @@ def compute_tenant_multimodal_state(
                     "sliceContinuityPass": bool(p["continuity_pass"]),
                     "hasPixels": bool(p["storage_rel_path"] or p["batch_id"] == "BATCH_SEED_001"),
                     "dicomwebWadoUri": f"/api/research/v1/pacs/series/{quote(p['pacs_id'], safe='')}/dicom?tenantId={quote(tenant_id, safe='')}",
-                    "findings": p["findings"],
-                    "impression": p["impression"],
+                    **{k: deidentify_clinical_text(p[k], known_names=known_names,
+                                                   date_offset_days=offset)["deid_text"] if p[k] else ""
+                       for k in ("findings", "impression")},
                     "studyDateShifted": shift_date_str(p["study_date"], offset),
                     "alignmentSource": align_tag,
                 }

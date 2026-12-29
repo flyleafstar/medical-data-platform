@@ -40,7 +40,8 @@ export function population({patients,events,unlinked=0}:Population){
   return `${count(patients)} 人 · ${count(events)} 次事件`+(unlinked?`（含 ${count(unlinked)} 份独立资料）`:"");
 }
 export type Cohort = Population & {id:string; name:string; criteria:Criteria; hits:number; screening?:{rows:Record<string,number>}; valid:boolean; createdAt:string; by:string};
-export type Table = {fields:string[]; rows:Record<string,unknown>[]; total:number};
+export type Table = {fields:string[]; rows:Record<string,unknown>[]; total:number; page?:number; size?:number;
+  labels?:Record<string,string>[]; previewCopies?:boolean};
 export type Preview = Table & Population & {proof:string};
 export type Version = Population & {
   datasetId:string; name:string; versionTag:string; createdAt:string; status:string; revision:number; records:number;

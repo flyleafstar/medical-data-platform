@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+from app.clinical_labels import image_name, lab_display, visit_labels
 from app.db import ResearchDatabase
 from app.fusion_service import compute_tenant_multimodal_state
 
@@ -73,17 +74,18 @@ def execute_multimodal_search(
     return match_episodes(episodes, req, t0)
 
 
-def lab_text(lab):
-    return " ".join(str(lab.get(k) or "") for k in LAB_FIELDS)
-
-
 LAB_FIELDS = ("localCode", "localItemName", "loincCode", "loincStdName", "unitStd", "valueAsConcept")
 
 
+def lab_text(lab):
+    shown = lab_display(lab)
+    return " ".join(str(shown.get(k) or "") for k in (*LAB_FIELDS, "displayName", "displayValue"))
+
+
 def series_text(series):
-    return " ".join(str(series.get(k) or "") for k in (
-        "modalityCode", "bodyPartStdName", "rawSeriesDesc", "stdProtocolCode", "stdProtocolName", "findings", "impression"
-    ))
+    keys = ("modalityCode", "bodyPartStdName", "rawSeriesDesc", "stdProtocolCode", "stdProtocolName", "findings", "impression")
+    terms = [str(series.get(k) or "") for k in keys]
+    return " ".join(terms + [image_name(s) for s in terms[:2] if image_name(s) != s])
 
 
 def numeric(req, key):
@@ -185,7 +187,7 @@ def match_episodes(episodes, req, t0):
             "episodeId", "personId", "visitOccurrenceId", "primaryIcd10Code", "primaryIcd10Name", "localDiagName",
             "localDiagCode", "primaryProcIcd9", "primaryProcName", "localProcName", "localProcCode", "deptName"
         ))
-        corpus = f"{info} {lis_text} {emr_text} {pacs_text}"
+        corpus = f"{info} {lis_text} {emr_text} {pacs_text} " + " ".join(visit_labels(ep).values())
 
         # 仅根据来源文本判断否定语境。
         if exclude_neg:

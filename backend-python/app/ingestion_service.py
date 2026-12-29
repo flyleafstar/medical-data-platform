@@ -25,6 +25,7 @@ from app.ai_bridge import load_ai_module
 from app.crypto_utils import normalize_date_str, now_str, sm3_hex
 from app.db import ResearchDatabase
 from app.lab_reference import valid_loinc
+from app.lab_reports import LIS_FIELDS, reference_bounds, standalone_reports
 from app.upload_store import UploadStore
 from app.dicom_pathology_utils import (
     build_dicom_part10_bytes,
@@ -65,7 +66,8 @@ HIS_FIELD_MAP = {
 }
 
 LIS_FIELD_MAP = {
-    "lab_id": ["lab_id", "measurement_id", "report_id", "检验号", "检验流水号"],
+    **LIS_FIELDS,
+    "lab_id": ["lab_id", "measurement_id", "检验号", "检验流水号"],
     "syxh": ["syxh", "visit_occurrence_id", "visit_no", "就诊编号", "就诊号"],
     "pat_id_card": ["pat_id_card", "id_card", "person_id", "sfzh", "patient_id", "患者编号", "患者ID", "身份证号"],
     "exam_date": ["exam_date", "measure_time_shifted", "test_date", "exam_time", "report_date", "检验时间", "检验日期", "报告日期"],
@@ -83,16 +85,16 @@ PACS_FIELD_MAP = {
     "syxh": ["syxh", "visit_occurrence_id", "visit_no", "就诊编号", "就诊号"],
     "pat_id_card": ["pat_id_card", "id_card", "person_id", "sfzh", "patient_id", "患者编号", "患者ID", "身份证号"],
     "study_date": ["study_date", "exam_date", "检查日期"],
-    "study_uid": ["study_uid", "study_instance_uid"],
-    "series_uid": ["series_uid", "series_instance_uid"],
+    "study_uid": ["study_uid", "study_instance_uid", "studyinstanceuid", "检查实例UID"],
+    "series_uid": ["series_uid", "series_instance_uid", "seriesinstanceuid", "序列实例UID"],
     "modality": ["modality", "modality_code", "影像模态", "模态"],
     "raw_series_desc": ["raw_series_desc", "series_desc", "series_description", "序列描述", "序列名"],
     "body_part": ["body_part", "body_part_std_name", "解剖部位", "部位", "检查部位"],
     "laterality": ["laterality", "laterality_std", "侧别"],
     "slice_thickness_mm": ["slice_thickness_mm", "slice_thickness", "层厚"],
     "slice_count": ["slice_count", "instance_slice_count", "slices", "帧数", "层数"],
-    "findings": ["findings", "影像所见", "检查所见"],
-    "impression": ["impression", "影像印象", "诊断意见"],
+    "findings": ["findings", "影像所见", "检查所见", "所见", "检查描述", "报告所见"],
+    "impression": ["impression", "影像印象", "诊断意见", "影像诊断", "检查结论", "报告结论"],
 }
 
 
@@ -194,7 +196,7 @@ def _detect_csv_domain(
         "LIS": len(lis_m) + (2 if any(k in low for k in ("lis", "lab", "检验")) else 0),
         "PACS": len(pacs_m) + (2 if any(k in low for k in ("pacs", "dicom", "image", "影像")) else 0),
     }
-    if "study_date" in pacs_m and any(k in pacs_m for k in ("study_uid", "modality", "series_uid")):
+    if "study_date" in pacs_m and any(k in pacs_m for k in ("study_uid", "modality", "series_uid", "findings", "impression")):
         scores["PACS"] += 4
     if "exam_date" in lis_m and ("val" in lis_m or "loinc_code" in lis_m):
         scores["LIS"] += 4
@@ -205,7 +207,7 @@ def _detect_csv_domain(
         return "HIS", his_m, his_u, ai_suggest
     if best == "LIS" and raw_hits >= 2 and any(k in lis_m for k in ("local_name", "val", "lab_id", "local_code")):
         return "LIS", lis_m, lis_u, ai_suggest
-    if best == "PACS" and raw_hits >= 2 and any(k in pacs_m for k in ("modality", "raw_series_desc", "study_uid", "pacs_id")):
+    if best == "PACS" and raw_hits >= 2 and any(k in pacs_m for k in ("modality", "raw_series_desc", "study_uid", "pacs_id", "findings", "impression")):
         return "PACS", pacs_m, pacs_u, ai_suggest
     return "UNMAPPED_TABLE", {}, list(headers), ai_suggest
 
@@ -601,13 +603,15 @@ def ingest_uploaded_files(
                         if loinc_code and not valid_loinc(loinc_code):
                             raise ValueError("来源 LOINC 格式错误，请将本地检验编码映射至 local_code")
                         ref_range = _l("ref_range", "-")
-                        r_low, r_high, abn = _infer_abnormal_flag(num_val, ref_range)
+                        r_low, r_high, abn = reference_bounds(num_val, ref_range, _l("range_low"),
+                                                              _l("range_high"), _l("abnormal_flag"))
                         new_labs.append(
                             {
                                 "lab_id": f"{batch_id}_L{idx}_{r_idx + 1:03d}",
                                 "syxh": _l("syxh"),
                                 "pat_id_card": _l("pat_id_card"),
                                 "exam_date": normalize_date_str(_l("exam_date"), "") if profile else _required_date(_l("exam_date"), "检验日期"),
+                                "report": _l("report_id"),
                                 "observed": _l("exam_date"), "source_row": r_idx + header + 1,
                                 "local_code": local_code,
                                 "local_name": local_name,
@@ -661,7 +665,7 @@ def ingest_uploaded_files(
 
                         raw_uid = _p("study_uid") or f"2.25.{uuid.uuid4().int}"
                         remapped_uid = remap_dicom_uid(raw_uid, tenant_id)
-                        series_uid = remap_dicom_uid(_p("series_uid") or f"{raw_uid}.1", tenant_id)
+                        series_uid = remap_dicom_uid(_p("series_uid") or f"2.25.{uuid.uuid4().int}", tenant_id)
                         norm = normalize_dicom_series(
                             RawDicomSeriesMeta(
                                 study_instance_uid=remapped_uid,
@@ -739,7 +743,7 @@ def ingest_uploaded_files(
                     manifest[-1]["fieldMapping"] = col_map
                     if use and template_id:
                         manifest[-1]["templateId"] = template_id
-                if ext in (".csv", ".tsv") and domain in ("HIS", "LIS"):
+                if ext in (".csv", ".tsv", ".xlsx", ".xls") and domain in ("HIS", "LIS"):
                     # Locate the authenticated source row without copying unshifted timestamps.
                     manifest[-1].update(tableIndex=idx, headerRow=header)
                 if "sheet" in sf:
@@ -807,13 +811,16 @@ def ingest_uploaded_files(
         if events:
             from app.variable_sources import validate_events
             validate_events(events, new_visits)
-        if profile and not paired:
+        if profile == "lis":
+            if mimic_stats or holds:
+                raise ValueError("MIMIC-IV 请使用通用接入")
+            standalone_reports(new_labs, manifest)
+        elif profile and not paired:
             new_labs = separate_labs(new_labs, visit_patients, holds)
         manifest = file_inputs.group_manifest(manifest)
         candidates = list(new_visits)
         # 同一就诊号不能跨患者。独立的检验、影像索引不凭空生成 HIS 就诊。
-        indexed_images = {(remap_dicom_uid(image["study"], tenant_id), remap_dicom_uid(image["series"], tenant_id))
-                          for image in dcm_files}
+        indexed_images = asset_events.match_study_reports(new_pacs, dcm_files, tenant_id)
         standalone_rows = {}
         for item in new_labs + new_pacs:
             patient = visit_patients.get(item["syxh"])
@@ -824,7 +831,7 @@ def ingest_uploaded_files(
             elif not candidates and (item.get("study_uid"), item.get("series_uid")) not in indexed_images:
                 kind = "独立检验" if "lab_id" in item else "独立影像索引"
                 date = item.get("exam_date") or item.get("study_date")
-                key = (kind, item["syxh"], item["pat_id_card"], date)
+                key = (kind, item["syxh"], item["pat_id_card"], date, item.get("report") if profile=="lis" else "")
                 if not (item["syxh"] or item["pat_id_card"]):
                     key = (kind, item.get("lab_id") or item["pacs_id"])
                 if key not in standalone_rows:
@@ -985,22 +992,6 @@ def ingest_uploaded_files(
             "createdBy": operator,
             "createdAt": ts,
         }
-
-
-def _infer_abnormal_flag(val: float | None, ref_range: str) -> tuple[float | None, float | None, str]:
-    m = re.fullmatch(r"\s*([+-]?\d+(?:\.\d+)?)\s*[-~～]\s*([+-]?\d+(?:\.\d+)?)\s*", ref_range or "")
-    if not m:
-        return None, None, "UNKNOWN"
-    lo, hi = float(m.group(1)), float(m.group(2))
-    if lo > hi or not math.isfinite(lo) or not math.isfinite(hi):
-        return None, None, "UNKNOWN"
-    if val is None:
-        return lo, hi, "UNKNOWN"
-    if val > hi:
-        return lo, hi, "HIGH"
-    if val < lo:
-        return lo, hi, "LOW"
-    return lo, hi, "NORMAL"
 
 
 def build_sample_research_zip() -> bytes:

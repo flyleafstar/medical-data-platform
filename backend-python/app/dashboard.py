@@ -5,12 +5,13 @@ import zlib
 
 from app.batch_index import fingerprint
 from app.batch_service import page_of
+from app.clinical_labels import DOCUMENTS, image_name, lab_display, lab_name, mimic_id, visit_labels
 from app.dataset_service import published_episode
 from app.governance import RequestError
 from app.mapping_library import MODALITIES
 from app.lab_reference import valid_loinc
 from app import lab_pages, mapping_model, note_checks
-from app.journey import date_key
+from app.journey import date_key, radiology
 from app.oncology_schema import COHORTS, STUDIES, schema_for
 from app.oncology_service import where_clause
 from app.version_release import datasets
@@ -20,8 +21,14 @@ def row(*cells, **links):
     return dict(cells=cells, **links)
 
 
+def modalities(values):
+    labels = {"HIS":"就诊", "LIS":"检验", "PACS":"影像", "EMR":"文书", "PATHOLOGY":"切片"}
+    return " · ".join(f"{labels[k]} {k}" if k in labels else k for k in values)
+
+
 def searchable(record):
-    return " ".join(str(v) for v in record["cells"] if v is not None).casefold()
+    values = (*record["cells"], *record.get("labels", {}).values())
+    return " ".join(str(v) for v in values if v is not None).casefold()
 
 
 def table(items, body, columns, render, group=None):
@@ -29,7 +36,8 @@ def table(items, body, columns, render, group=None):
     if body.get("view") in ("series","copies","mr","seg") and (term.upper() in MODALITIES or term=="seg"):
         items = [r for r in items if render(*r)["cells"][2]==term.upper()]
     elif term:
-        items = [r for r in items if term in searchable(render(*r))]
+        items = [r for r in items if term in searchable(render(*r)) or
+                 (body.get("view") in ("notes","pending","verified") and term in r[1]["deidCleanText"].casefold())]
     page = page_of(items, body)
     page.update(columns=columns.split(),rows=[render(*r) for r in page["rows"]])
     if group:
@@ -106,6 +114,7 @@ def clinical_index(ctl, batch, pages):
         source = dict(conn.execute("SELECT lab_id,loinc_code FROM raw_labs WHERE tenant_id=? AND loinc_code<>''", (tid,)))
 
     top = pages.top if pages else Counter()
+    local = pages.local if pages else set()
     with_labs = {}
     for entry in labs:
         e,r = entry
@@ -116,10 +125,13 @@ def clinical_index(ctl, batch, pages):
                 items["before"].append(entry)
             if r.get("mappingRevision"):
                 items["changed"].append(entry)
-        top[lab_key(r)] += 1
+        key = lab_key(r)
+        top[key] += 1
+        if not mimic_id(r["measurementId"]):
+            local.add(key)
     items["tested"] = [(e,) for e in episodes if e["lisMetricCount"]] if pages else list(with_labs.values())
     frequent = top.most_common(5)
-    groups = [{"id":"lab-"+fingerprint(k)[:16],"label":" · ".join(filter(None,(k[1],k[2],k[0]))),"count":v}
+    groups = [{"id":"lab-"+fingerprint(k)[:16],"label":" · ".join(filter(None,(lab_name(*k[:2], mimic=k not in local),k[2],k[0]))),"count":v}
               for k,v in frequent]
     keys = {g["id"]: k for g,(k,_) in zip(groups, frequent)}
     for pair in items["series"]:
@@ -162,7 +174,10 @@ def clinical_index(ctl, batch, pages):
     if labs and not public:
         counts["before"] = len(items["before"])
     ready = {e["episodeId"] for e in episodes if e["episodeId"] not in independent and not e.get("identityPending")}
-    summary = dict(counts=counts,groups=groups,sourceRows=sum(m[1] for m in manifests),sourceOnly=source_only,latest=latest)
+    from app.reports import domains, scope_for
+    reports = domains(scope_for(ctl), dict(counts, notes=any(radiology(n) for _,n in items["notes"])))
+    summary = dict(counts=counts,groups=groups,reportDomains=reports,sourceRows=sum(m[1] for m in manifests),
+                   sourceOnly=source_only,latest=latest)
     return summary, items, keys, source, checks, independent, ready
 
 
@@ -204,8 +219,8 @@ def clinical(ctl, body, batch):
 
     def event(e):
         return row(person(e),e["anchorEventDate"], e["primaryIcd10Name"] or e["episodeCategory"],
-                   " · ".join(e["modalitiesBitmap"]), "通过" if e["crossModalQcStatus"]=="PASS" else "阻断",
-                   episode=e["episodeId"])
+                   modalities(e["modalitiesBitmap"]), "通过" if e["crossModalQcStatus"]=="PASS" else "阻断",
+                   labels={2:visit_labels(e).get("diagnosisLabel","")}, episode=e["episodeId"])
 
     def lab(e,r,original=None):
         value = "已隐藏" if r.get("resultTextWithheld") else r.get("valueAsConcept") or r.get("valueAsNumber")
@@ -216,7 +231,10 @@ def clinical(ctl, body, batch):
             if original is None:
                 original = source.get(r["measurementId"])
             codes.insert(0, code(original) if r.get("mappingRevision") else codes[0])
+        shown = lab_display(r)
+        labels = {i:shown[k] for i,k in ((2,"displayName"), (4,"displayValue")) if k in shown}
         return row(person(e),r["measureTimeShifted"],r["localItemName"],r["localCode"],value,r["unitStd"],*codes,
+                   labels=labels,
                    episode=e["episodeId"],item=r["measurementId"],tab="lis")
 
     def issue(key):
@@ -233,13 +251,15 @@ def clinical(ctl, body, batch):
         spec = ("患者 检查日期 设备 部位 帧数 原片 脱敏副本", lambda e,r: row(person(e),r["studyDateShifted"],r["modalityCode"],
             r["bodyPartStdName"],r["instanceSliceCount"],"仅索引" if not r.get("hasPixels") else "示例" if ctl.sample else "已登记",
             "已核准" if r.get("pixelCopyId") else "无",
+            labels={2:image_name(r["modalityCode"]),3:image_name(r["bodyPartStdName"])},
             episode=e["episodeId"],item=r["imageOccurrenceId"],tab="sources" if r.get("hasPixels") else "pacs"))
     elif view in ("notes", "pending", "verified"):
         states = {"OPEN":"待核验","DRAFT":"待确认","VERIFIED":"已核验","DISMISSED":"已排除","OUTDATED":"需重核"}
         def note(e, r):
             state = [] if public else [states[note_checks.status(e, r, checks)]]
             return row(person(e), r["noteDomain"], r["deidCleanText"][:140], *state,
-                       episode=e["episodeId"], item=r["noteChunkId"], tab="emr", check=not public)
+                       labels={1:DOCUMENTS.get(r["noteDomain"],"临床文书")},
+                       episode=e["episodeId"], item=r["noteChunkId"], tab="emr", check=not public, radiology=not public and bool(radiology(r)))
         spec = ("患者 文书类型 脱敏摘要" + ("" if public else " 证据核验"), note)
     elif view=="slides":
         spec = ("图像编号 宽度(px) 高度(px) 页码", lambda e,r: row(r["slideId"],r["widthPx"],r["heightPx"],
@@ -250,7 +270,7 @@ def clinical(ctl, body, batch):
             known = [e for e in ordered if not date_key(e["anchorEventDate"])[0]]
             last = (known or ordered)[-1]
             return row(p, last["patientGender"], last["patientAgeBand"], len(es), last["anchorEventDate"],
-                       " · ".join(sorted({m for e in es for m in e["modalitiesBitmap"]})),
+                       modalities(sorted({m for e in es for m in e["modalitiesBitmap"]})),
                        person=p, episode=next((e["episodeId"] for e in reversed(known or ordered)
                                                if not e.get("identityPending")), None))
         spec = ("患者代号 性别 年龄段 关联事件 最近日期 资料类型", patient)
@@ -318,10 +338,10 @@ def longitudinal(ctl, body):
         counts.update(series=len(images),mr=sum(r["modality"]=="MR" for r in images),
                       seg=sum(r["modality"]=="SEG" for r in images))
     if view=="course":
-        if body.get("query", "").strip():
-            raise RequestError(400, "请在患者名单中筛选患者，再打开病程事件")
+        if term := body.get("query", "").strip().casefold():
+            patients = [p for p in patients if term in p["ref"].casefold()]
         # Skip whole histories by indexed counts. Inflate only the patients on this page.
-        page = page_of(range(counts["course"]),body)
+        page = page_of(range(sum(p["event_count"] for p in patients)),body)
         skip = (page["page"]-1)*page["size"]
         records, schema = [], schema_for(study)
         phases = {"T1": 1, "T2": 2, "T3": 3, "T4": 4, "POST": 5, "FOLLOW": 6}
@@ -334,7 +354,7 @@ def longitudinal(ctl, body):
             payload, = db.execute("SELECT payload FROM oncology_patients WHERE tenant_id=? AND ref=?", (tid,p["ref"])).fetchone()
             events = json.loads(zlib.decompress(payload))["events"]
             entries = [row(p["ref"],schema[k]["title"],ev[0]," · ".join(str(v) for v in ev[1:] if v not in ("",None)),
-                           ref=p["ref"], item=f"{k}.{i}") for k,group in events.items() for i,ev in enumerate(group)]
+                           ref=p["ref"], item=f"{k}.{i}", fields=schema[k]["fields"], values=ev) for k,group in events.items() for i,ev in enumerate(group)]
             entries.sort(key=lambda r: r["cells"][2] if study == "msk" else phases.get(r["cells"][2], 7))
             records.extend(entries[skip:skip+page["size"]-len(records)])
             skip = 0
@@ -353,6 +373,9 @@ def longitudinal(ctl, body):
             raise RequestError(400,"当前专题库没有此类明细")
         page = table([(p,) for p in patients if view=="patients" or p[view]],body,"患者代号 性别 年龄段 分期 结局 病程事件",
                      lambda p:row(*tuple(p)[:6],ref=p["ref"]))
+        for r in page["rows"]:
+            payload, = db.execute("SELECT payload FROM oncology_patients WHERE tenant_id=? AND ref=?", (tid,r["ref"])).fetchone()
+            r["events"] = {k:len(v) for k,v in json.loads(zlib.decompress(payload))["events"].items() if v}
     if cohort=="ALL":
         for r in page["rows"]:
             r["cohort"], = db.execute("SELECT cohort FROM oncology_members WHERE tenant_id=? AND ref=? ORDER BY cohort LIMIT 1",

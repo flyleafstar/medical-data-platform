@@ -4,13 +4,21 @@ import re
 from collections import defaultdict
 
 from app.batch_index import fingerprint
+from app.clinical_labels import DOCUMENTS, SPECIMENS, image_name, lab_display, lab_name, mimic_id, visit_labels
+from app.visit_evidence import visit_proof
 from app.dataset_service import published_episode
 from app.governance import RequestError
 from app import note_checks
 
 
 def independent(ctl, ep):
-    return ep["visitTypeStd"] == "独立资料" or ep["episodeId"] in ctl.unlinked_events
+    return ep.get("visitTypeStd") == "独立资料" or ep["episodeId"] in ctl.unlinked_events
+
+
+def radiology(note):
+    return note.get("sectionStdCode") in ("FINDINGS","RADIOLOGY","IMPRESSION") or (
+        note.get("noteDomain") == "EMR_JSON" and re.search(
+            r"\bcategory\s*:\s*(?:radiology|diagnostic imaging)\b",note.get("deidCleanText") or "",re.I))
 
 
 def date_key(date):
@@ -41,7 +49,9 @@ def trends(visits, wanted, measurement):
         if len(group) < 2:
             continue
         ident = fingerprint(key)[:20]
-        choices.append(dict(id=ident, code=key[0], name=key[1], unit=key[2], specimen=key[3],
+        name = lab_name(*key[:2], mimic=all(mimic_id(p[3]) for p in group))
+        choices.append(dict(id=ident, code=key[0], name=name, unit=key[2],
+                            specimen=SPECIMENS.get(key[3], key[3]),
                             method=key[4], loinc=key[5], count=len(group)))
         if measurement and any(v[3] == measurement for v in group):
             matched = ident
@@ -72,28 +82,44 @@ def course(ctl, episodes, body, *, pages=None):
     for e in visits:
         entry = {k: e[k] for k in ("episodeId", "anchorEventDate", "primaryIcd10Name", "primaryIcd10Code",
                                     "primaryProcName", "deptName", "patientAgeBand", "patientGender", "crossModalQcStatus")}
-        entry.update(labs=len(e["lisDetails"]), images=len(e["pacsSeriesList"]), notes=len(e["emrNotes"]),
+        entry.update(**visit_labels(e), modalities=e.get("modalitiesBitmap", []), labs=len(e["lisDetails"]), images=len(e["pacsSeriesList"]), notes=len(e["emrNotes"]),
                      slides=len(e.get("sourceImages", [])))
         if not e["primaryIcd10Name"] or e["primaryIcd10Name"] == "未提供诊断":
-            entry["exam"] = "、".join(dict.fromkeys(" · ".join(filter(None, (r["bodyPartStdName"], r["modalityCode"])))
+            entry["exam"] = "、".join(dict.fromkeys(" · ".join(filter(None, (image_name(r["bodyPartStdName"]), image_name(r["modalityCode"]))))
                                                  for r in e["pacsSeriesList"]))
         timeline.append(entry)
         if e["episodeId"] != target["episodeId"]:
             continue
+        target = e
         highlight = body.get("measurementId")
         labs = sorted(e["lisDetails"], key=lambda r: (r["measurementId"] != highlight,
                                                      date_key(r["measureTimeShifted"])))
         details = dict(
-            labs=[dict(id=r["measurementId"], date=r["measureTimeShifted"], name=r["localItemName"], unit=r["unitStd"],
-                       result="已隐藏" if r.get("resultTextWithheld") else r["valueAsConcept"] or r["valueAsNumber"],
-                       code=r["localCode"], flag=r["abnormalFlag"]) for r in labs[:5]],
-            notes=[dict(id=n["noteChunkId"], kind=n["noteDomain"], text=n["deidCleanText"][:180],
-                        status=None if public else note_checks.status(e, n, checks)) for n in e["emrNotes"]],
-            images=[dict(id=r["imageOccurrenceId"], modality=r["modalityCode"], site=r["bodyPartStdName"],
+            proof=visit_proof(ctl, e),
+            labs=[dict(id=r["measurementId"], date=r["measureTimeShifted"], name=r.get("displayName",r["localItemName"]), unit=r["unitStd"],
+                       result="已隐藏" if r.get("resultTextWithheld") else r.get("displayValue") or r["valueAsConcept"] or r["valueAsNumber"],
+                       code=r["localCode"], flag=r["abnormalFlag"]) for r in map(lab_display, labs[:5])],
+            notes=[dict(id=n["noteChunkId"], kind=n["noteDomain"], title=DOCUMENTS.get(n["noteDomain"], "临床文书"),
+                        text=n["deidCleanText"][:180],
+                        radiology=not public and bool(radiology(n)), status=None if public else note_checks.status(e, n, checks)) for n in e["emrNotes"]],
+            images=[dict(id=r["imageOccurrenceId"], modality=image_name(r["modalityCode"]), site=image_name(r["bodyPartStdName"]),
                          date=r["studyDateShifted"], frames=r["instanceSliceCount"], pixels=bool(r.get("hasPixels")))
                     for r in e["pacsSeriesList"]],
             slides=[dict(id=r["slideId"], page=r["pageNumber"], pages=r["pageCount"]) for r in e.get("sourceImages", [])],
         )
+    from app.reports import scope_for, in_window
+    scope = scope_for(ctl)
+    allowed = scope.get("fields", {}) if scope and (not scope["department"] or scope["department"]==target["deptName"]) else {}
+    def included(domain, rows, date):
+        return "episodeId" in allowed.get(domain, ()) and any(in_window(r[date], scope) for r in rows)
+
+    reports = details["reports"] = []
+    if included("labs", target["lisDetails"], "measureTimeShifted"):
+        reports.append("labs")
+    if (included("images", target["pacsSeriesList"], "studyDateShifted") or
+            "deidCleanText" in allowed.get("notes", ()) and
+            included("notes", filter(radiology, target["emrNotes"]), "docDateShifted")):
+        reports.append("images")
     if not public and not ctl.sample and (details["images"] or details["slides"]):
         from app.imaging import clinical_groups
         details["exams"] = clinical_groups(ctl, ((target,s) for field in ("pacsSeriesList","sourceImages")

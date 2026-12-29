@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { governanceClient } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import { usePlatform } from "../context/PlatformContext";
@@ -6,28 +7,41 @@ import { IconClose } from "./Icons";
 import { StatusDot } from "./StatusDot";
 import { Pager } from "./RecordBrowser";
 import { Alignment, sourceLabel } from "./Alignment";
+import { canInspect, imageTitle, LabFlag, labValue, noteTitle, RecordId, reference, sourceName } from "./RecordEvidence";
+import { reportLink } from "../spaces/reportLink";
+import { LinkedReport } from "../spaces/ImageReport";
 
 const SourceViewer=lazy(()=>import("./source/SourceViewer"));
 
 type DrawerTab = "sources" | "overview" | "lis" | "emr" | "pacs" | "lineage";
+const codes:Record<string,string>={
+  INPATIENT:"住院", OUTPATIENT:"门诊", EMERGENCY:"急诊", UNKNOWN:"未明确",
+  LEFT:"左侧", RIGHT:"右侧", BILATERAL:"双侧", UNPAIRED:"未区分左右",
+  NON_CONTRAST:"平扫", ARTERIAL:"动脉期", VENOUS:"静脉期", DELAYED:"延迟期",
+};
+const codeName=(code?:string)=>code && sourceName(codes[code],code);
 
 export const Episode360Drawer: React.FC = () => {
-  const { canEdit: editor, board, session, release, drawerEpisode, closeEpisodeDrawer, openEpisodeDrawer, notify, bumpRefresh } =
+  const { canEdit: editor, activeTenant, board, session, release, drawerEpisode, closeEpisodeDrawer, openEpisodeDrawer, notify, bumpRefresh } =
     usePlatform();
   // Inspection from a project is read-only. Edit in the assigned tool instead.
-  const canEdit = editor && !board && !drawerEpisode?.focus;
+  const sourceDataset=drawerEpisode?.snapshotId || drawerEpisode?.focus?.sourceDataset;
+  const datasetId=drawerEpisode?.sourceDatasetId || sourceDataset;
+  const canEdit = editor && !board && !drawerEpisode?.focus && !datasetId;
   const target = drawerEpisode?.focus?.id;
   const [activeTab, setActiveTab] = useState<DrawerTab>(drawerEpisode?.focus?.tab ?? "overview");
-  const [sourceId, selectSource] = useState(target);
+  const [sourceId, selectSource] = useState(activeTab==="sources" && target!==drawerEpisode?.episodeId ? target : undefined);
+  const [seriesId, selectSeries] = useState(target!==drawerEpisode?.episodeId && (activeTab==="pacs"||
+    activeTab==="sources"&&drawerEpisode?.pacsSeriesList.some(s=>s.imageOccurrenceId===target)) ? target : undefined);
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
-  const first = <T,>(rows: T[], key:keyof T) => target
-    ? [...rows.filter(r=>r[key]===target), ...rows.filter(r=>r[key]!==target)] : rows;
+  const first = <T,>(rows: T[], key:keyof T, id=target) => id && id!==drawerEpisode?.episodeId
+    ? [...rows.filter(r=>r[key]===id), ...rows.filter(r=>r[key]!==id)] : rows;
   const [archiving, setArchiving] = useState(false);
 
   const [labError, warn] = useState("");
   useEffect(() => {
-    if (activeTab !== "lis" || !drawerEpisode?.labsDeferred) return;
+    if (activeTab !== "lis" || !drawerEpisode?.labsDeferred || datasetId) return;
     const request = new AbortController();
     warn("");
     governanceClient.data<typeof drawerEpisode>("records/episode", {
@@ -36,19 +50,33 @@ export const Episode360Drawer: React.FC = () => {
       if (!request.signal.aborted) openEpisodeDrawer({...drawerEpisode, lisDetails: ep.lisDetails, labsDeferred: false});
     }).catch(e => { if (!request.signal.aborted) warn(errorMessage(e)); });
     return () => request.abort();
-  }, [activeTab, drawerEpisode, openEpisodeDrawer, release.version]);
+  }, [activeTab, drawerEpisode, openEpisodeDrawer, release.version, datasetId]);
 
   if (!drawerEpisode) return null;
 
   const ep = drawerEpisode;
-  const standalone = ep.visitTypeStd==="独立资料" || ep.alignmentMethod==="STANDALONE";
-  const labs = first(ep.lisDetails ?? [], "measurementId").filter(r=>!term ||
-    [r.localCode,r.localItemName,r.loincStdName,r.loincCode,r.unitStd].join(" ").toLowerCase().includes(term.toLowerCase()));
+  const standalone = ep.independent || ep.visitTypeStd==="独立资料" || ep.alignmentMethod==="STANDALONE";
+  const tenantId = activeTenant.tenantId;
+  const staff=canInspect(session.user.role,activeTenant.projectDuty);
+  const canReport = !datasetId && staff;
+  const series = seriesId ? ep.pacsSeriesList.find(s=>s.imageOccurrenceId===seriesId) : ep.pacsSeriesList[0];
+  const noteId=ep.emrNotes?.some(n=>n.noteChunkId===sourceId) ? sourceId : target;
+  const query=term.trim().toLowerCase();
+  const labs = activeTab!=="lis" ? [] : first(ep.lisDetails ?? [], "measurementId").filter(r=>!query ||
+    [r.measurementId,r.localCode,r.displayName,r.localItemName,r.loincStdName,r.loincCode,r.unitStd,
+      r.specimen,r.method,r.measureTimeShifted,labValue(r)].join(" ").toLowerCase().includes(query));
   const current = Math.min(page,Math.max(1,Math.ceil(labs.length/20)));
-  const canPreview=session.user.role!=="VIEWER" && (!!ep.sourceImages?.length ||
+  const canPreview=staff && (!!ep.sourceImages?.length ||
     ep.pacsSeriesList.some(s=>s.hasPixels) || ep.emrNotes?.some(n=>!!n.pdfPages));
-  const sourceDataset=ep.focus?.sourceDataset;
+  const sourceVisible = (id:string)=>ep.pacsSeriesList.some(s=>s.imageOccurrenceId===id&&s.hasPixels)
+    || ep.emrNotes?.some(n=>n.noteChunkId===id&&n.pdfPages) || ep.sourceImages?.some(s=>s.slideId===id);
+  const pickSource=(id:string)=>{
+    selectSource(id);
+    if(ep.pacsSeriesList.some(s=>s.imageOccurrenceId===id)) selectSeries(id);
+  };
+  const showSource = (id?:string)=>{selectSource(id);setActiveTab("sources");};
   const currentTab=activeTab==="sources"&&!canPreview?"overview":activeTab;
+  const original=currentTab==="pacs"&&series ? series.imageOccurrenceId : sourceId || (target&&sourceVisible(target)?target:undefined);
   const pendingPixels = ep.pacsSeriesList.some(series => !series.pixelDeidVerified);
   const canArchive = canEdit && !ep.archiveNo && ep.crossModalQcStatus === "PASS" && !pendingPixels;
 
@@ -89,7 +117,7 @@ export const Episode360Drawer: React.FC = () => {
         if (e.target === e.currentTarget) closeEpisodeDrawer();
       }}
     >
-      <div className="drawer-panel">
+      <div className="drawer-panel ep-evidence">
         <div className="drawer-header">
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -97,6 +125,7 @@ export const Episode360Drawer: React.FC = () => {
                 {ep.episodeId}
               </span>
               <span className="neutral-chip">{ep.episodeCategory}</span>
+              {datasetId&&<span className="neutral-chip">{sourceDataset?"冻结快照":"历史名单 · 当前明细"}</span>}
               {ep.crossModalQcStatus === "PASS" ? (
                 <StatusDot tone="success" label="跨模态质控通过" />
               ) : (
@@ -104,9 +133,9 @@ export const Episode360Drawer: React.FC = () => {
               )}
             </div>
             <div className="text-secondary" style={{ fontSize: 12, marginTop: 4 }}>
-              {standalone?"独立资料 · 未关联患者或就诊":<>主索引 <span className="mono">{ep.personId}</span> · 主诊断{" "}
-              <span className="mono">{ep.primaryIcd10Code}</span> {ep.primaryIcd10Name}
-              {ep.deptName ? ` · ${ep.deptName}` : ""}</>}
+              {standalone?"独立资料 · 未关联患者或就诊":<>{ep.identityPending?"身份待核对":"主索引 "+ep.personId} · 主诊断{" "}
+              <span className="mono">{ep.primaryIcd10Code}</span> {ep.diagnosisLabel||ep.primaryIcd10Name}
+              {ep.deptName && " · "+sourceName(ep.deptLabel,ep.deptName)}</>}
             </div>
           </div>
 
@@ -158,14 +187,20 @@ export const Episode360Drawer: React.FC = () => {
               key={key}
               type="button"
               className={`tab-btn${currentTab === key ? " active" : ""}`}
-              onClick={() => setActiveTab(key)}
+              aria-pressed={currentTab===key}
+              onClick={() => key==="sources" ? showSource(original) : setActiveTab(key)}
             >
               {label}
             </button>
           ))}
         </div>
 
-        <div className="drawer-body">
+        <div className="drawer-body" key={currentTab}>
+          {activeTab==="sources"&&!canPreview&&<p role="alert">当前范围没有可核对的原件。</p>}
+          {target&&target!==ep.episodeId&&currentTab===ep.focus?.tab&&(
+            currentTab==="lis"&&!ep.labsDeferred&&!ep.lisDetails?.some(r=>r.measurementId===target)||
+            currentTab==="emr"&&!ep.emrNotes?.some(n=>n.noteChunkId===target))&&
+            <p role="alert">所选记录当前不可见。下方仅列出本事件其他可见记录。</p>}
           {ep.conflictDetail && (
             <div className="inline-banner danger">
               <span>跨模态质控拦截原因：{ep.conflictDetail}</span>
@@ -176,10 +211,19 @@ export const Episode360Drawer: React.FC = () => {
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div className="panel" style={{ marginBottom: 0 }}>
                 <div className="panel-header">
-                  <h4 className="panel-title">{standalone?"独立资料及来源":"核心人口学与融合指标"}</h4>
+                  <h4 className="panel-title">{standalone?"独立资料及来源":"HIS 就诊、诊断与手术"}</h4>
+                  <div className="rb-links">
+                    {!!ep.lisMetricCount&&<button className="btn-link" onClick={()=>setActiveTab("lis")}>查看检验结果</button>}
+                    {!!ep.emrNotes?.length&&<button className="btn-link" onClick={()=>setActiveTab("emr")}>查看文书</button>}
+                    {!!ep.pacsSeriesList.length&&<button className="btn-link" onClick={()=>setActiveTab("pacs")}>查看影像检查</button>}
+                  </div>
                 </div>
                 <div className="panel-body">
                   <div className="kv-grid">
+                    {datasetId&&<div className="kv-item">
+                      <div className="kv-key">{sourceDataset?"冻结快照编号":"未冻结明细 · 名单编号"}</div>
+                      <div className="kv-val mono">{datasetId}</div>
+                    </div>}
                     {!standalone&&<><div className="kv-item">
                       <div className="kv-key">伪匿名主索引 (EMPI)</div>
                       <div className="kv-val mono">{ep.personId}</div>
@@ -187,6 +231,10 @@ export const Episode360Drawer: React.FC = () => {
                     <div className="kv-item">
                       <div className="kv-key">就诊主标识 (Visit ID)</div>
                       <div className="kv-val mono">{ep.visitOccurrenceId}</div>
+                    </div>
+                    <div className="kv-item">
+                      <div className="kv-key">就诊类型 / 科室</div>
+                      <div className="kv-val">{[codeName(ep.visitTypeStd),sourceName(ep.deptLabel,ep.deptName)].filter(Boolean).join(" · ")||"未提供"}</div>
                     </div>
                     <div className="kv-item">
                       <div className="kv-key">脱敏人口学特征</div>
@@ -205,14 +253,15 @@ export const Episode360Drawer: React.FC = () => {
                       </div>
                     </div>
                     {ep.batchId && <div className="kv-item">
-                      <div className="kv-key">来源批次</div><div className="kv-val mono">{ep.batchId}</div>
+                      <div className="kv-key">来源批次</div>
+                      <div className="kv-val mono">{ep.lineageTrace?.find(n=>n.stage==="STAGED")?.detail||ep.batchId}</div>
                     </div>}
                     {!standalone&&<>{(ep.localDiagName || ep.localDiagCode) && <div className="kv-item">
                       <div className="kv-key">原诊断</div><div className="kv-val">{ep.localDiagCode} {ep.localDiagName}</div>
                     </div>}
                     <div className="kv-item">
                       <div className="kv-key">诊断 {ep.diagnosisRevision ? "· 映射 #"+ep.diagnosisRevision+" · "+ep.diagnosisVersion : ""}</div>
-                      <div className="kv-val">{ep.primaryIcd10Code || "无标准码"} {ep.primaryIcd10Name}</div>
+                      <div className="kv-val">{ep.primaryIcd10Code || "无标准码"} {sourceName(ep.diagnosisLabel,ep.primaryIcd10Name)}</div>
                     </div>
                     {(ep.localProcCode || ep.localProcName) && <div className="kv-item">
                       <div className="kv-key">原手术 / 操作</div><div className="kv-val">{ep.localProcCode} {ep.localProcName}</div>
@@ -225,7 +274,7 @@ export const Episode360Drawer: React.FC = () => {
                             <span className="mono">{ep.primaryProcIcd9}</span> {ep.primaryProcName}
                           </>
                         ) : (
-                          ep.primaryProcName || "无手术操作记录"
+                          ep.primaryProcName || "未提供手术或操作"
                         )}
                       </div>
                     </div></>}
@@ -264,77 +313,64 @@ export const Episode360Drawer: React.FC = () => {
 
           {currentTab === "sources" && canPreview && <Suspense fallback={<p role="status">读取原件…</p>}>
             {sourceDataset&&<p className="rb-note">正在核对该版本对应的当前来源原片，原片不随快照导出。</p>}
-            <SourceViewer key={ep.episodeId} episode={ep} sourceId={sourceId}/>
+            {sourceId&&!sourceVisible(sourceId)?<p role="alert">所选原件当前不可见，请返回明细重新选择。
+              <button type="button" className="btn-link" onClick={()=>showSource()}>查看其他原件</button></p>:
+              <SourceViewer episode={ep} sourceId={sourceId} onSelect={pickSource}/>}
           </Suspense>}
-          {currentTab === "lis" && ep.labsDeferred && (labError ?
+          {currentTab === "lis" && ep.labsDeferred && (datasetId?<p role="alert">所选版本未返回检验明细，请重新打开该版本。</p>:labError ?
             <p role="alert">{labError}</p> : <p role="status">正在读取本次就诊的检验明细…</p>)}
           {currentTab === "lis" && !ep.labsDeferred && (
             <div className="panel" style={{ marginBottom: 0 }}>
               <div className="panel-header">
                 <h4 className="panel-title">检验明细 · {labs.length} 条</h4>
-                <input type="search" aria-label="筛选本次检验" placeholder="项目、编码或单位" value={term} onChange={e=>{setTerm(e.target.value);setPage(1);}}/>
+                <input type="search" aria-label="筛选本次检验" placeholder="项目、编号、结果或日期" value={term} onChange={e=>{setTerm(e.target.value);setPage(1);}}/>
                 <Pager page={current} go={setPage} size={20} total={labs.length}/>
               </div>
+              {sourceDataset&&<p className="ep-note">按快照逐项展示。未冻结报告分组，不将同次就诊的检验合并成一张报告单。</p>}
               <div className="panel-body-flush">
                 <div className="table-wrap">
-                  <table className="data-table">
+                  <table className="data-table ep-labs">
                     <thead>
                       <tr>
-                        <th>LOINC 编码</th>
-                        <th>项目名称</th>
-                        <th>结果</th>
-                        <th>记录单位</th>
-                        <th>参考区间</th>
-                        <th>状态标记</th>
-                        <th>偏移检验时间</th>
-                        <th>操作</th>
+                        <th>项目 / 原码</th>
+                        <th>结果 / 单位</th>
+                        <th>标记 / 参考区间</th>
+                        <th>时间（已平移）</th>
+                        <th>核对</th>
                       </tr>
                     </thead>
                     <tbody>
                       {labs.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="empty-state">
+                          <td colSpan={5} className="empty-state">
                             没有符合条件的检验记录
                           </td>
                         </tr>
                       ) : (
                         labs.slice((current-1)*20,current*20).map((row) => (
                           <tr key={row.measurementId} className={row.measurementId===target?"rb-hit":""}>
-                            <td className="mono">{row.loincCode==="LOINC-UNMAPPED"?"未映射":row.loincCode}
-                              {row.mappingRevision && <small> · #{row.mappingRevision} / {row.standardVersion}</small>}</td>
-                            <td>
-                              <div>{row.localCode} {row.localItemName}</div>
-                              {row.measurementId===target && <small>当前记录 · {row.measurementId} · {row.batchId}</small>}
-                              <div className="text-muted" style={{ fontSize: 11 }}>
-                                {row.loincStdName!==row.localItemName && row.loincStdName}{row.alignmentSource ? ` · ${sourceLabel(row.alignmentSource)}` : ""}
-                              </div>
+                            <td data-field="项目">
+                              {row.measurementId===target&&<small>当前记录</small>}
+                              <strong>{row.displayName||row.localItemName}</strong> {row.localCode}
+                              {row.displayName&&<small>{row.localItemName}</small>}
+                              <small>LOINC {row.loincCode==="LOINC-UNMAPPED"?"未映射":row.loincCode||"未提供"}</small>
+                              <details open={row.measurementId===target}>
+                                <summary>记录来源</summary>
+                                <RecordId id={row.measurementId} batch={row.batchId}/>
+                                <small>{[row.specimen,row.method,row.alignmentSource&&sourceLabel(row.alignmentSource)].filter(Boolean).join(" · ")}</small>
+                                {row.loincStdName!==row.localItemName&&<small>{row.loincStdName}</small>}
+                                {row.mappingRevision&&<small>映射 #{row.mappingRevision} · {row.standardEdition||row.standardVersion}</small>}
+                              </details>
                             </td>
-                            <td className="mono" style={{ fontWeight: 600 }}>
-                              {row.resultTextWithheld ? "文本已隐藏" : ((row.valueAsConcept || row.valueAsNumber) ?? "未提供")}
+                            <td data-field="结果"><b>{labValue(row)}</b> {row.unitStd}</td>
+                            <td data-field="标记">
+                              <LabFlag flag={row.abnormalFlag}/>
+                              <small>参考 {reference(row)||"未提供"}</small>
                             </td>
-                            <td className="mono">{row.unitStd}</td>
-                            <td className="mono text-secondary">
-                              {row.rangeLow != null && row.rangeHigh != null
-                                ? `${row.rangeLow} - ${row.rangeHigh}`
-                                : "--"}
-                            </td>
-                            <td>
-                              {row.abnormalFlag === "CRITICAL_PANIC" ? (
-                                <StatusDot tone="danger" label="危急值" />
-                              ) : row.abnormalFlag === "HIGH" ? (
-                                <StatusDot tone="warning" label="偏高" />
-                              ) : row.abnormalFlag === "LOW" ? (
-                                <StatusDot tone="info" label="偏低" />
-                              ) : row.abnormalFlag === "NORMAL" ? (
-                                <StatusDot tone="success" label="正常" />
-                              ) : row.abnormalFlag === "ABNORMAL" ? (
-                                <StatusDot tone="warning" label="原表异常" />
-                              ) : (
-                                <span className="text-secondary">未提供</span>
-                              )}
-                            </td>
-                            <td className="mono text-secondary">{row.measureTimeShifted}</td>
-                            <td>
+                            <td data-field="平移时间" className="mono text-secondary">{row.measureTimeShifted||"未提供"}</td>
+                            <td data-field="核对">
+                              {canReport&&row.reportAvailable?<Link {...reportLink(tenantId,"labs",{item:row.measurementId})}
+                                onClick={closeEpisodeDrawer}>看整单</Link>:<small>单项明细</small>}
                               {canEdit && <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("LIS", row.measurementId)}>
                                 解绑
                               </button>}
@@ -356,13 +392,17 @@ export const Episode360Drawer: React.FC = () => {
                   <div className="empty-state">暂无文书记录</div>
                 </div>
               ) : (
-                first(ep.emrNotes ?? [],"noteChunkId").map((note) => (
-                  <div key={note.noteChunkId} className="panel" style={{ marginBottom: 0 }}>
+                first(ep.emrNotes ?? [],"noteChunkId",noteId).map((note) => (
+                  <div key={note.noteChunkId} className={note.noteChunkId===noteId?"panel rb-hit":"panel"} style={{ marginBottom: 0 }}>
                     <div className="panel-header">
                       <div>
-                        <span className="panel-title">{note.noteDomain}</span>
+                        <span className="panel-title">{noteTitle(note)}</span>
                         <span className="panel-subtitle mono">{note.sectionStdCode}{note.docDateShifted && " · 平移日期 "+note.docDateShifted}</span>
+                        <RecordId id={note.noteChunkId} batch={note.batchId}/>
                       </div>
+                      {canReport&&note.reportAvailable&&<Link {...reportLink(tenantId,"images",{item:note.noteChunkId})}
+                        onClick={closeEpisodeDrawer}>影像报告</Link>}
+                      {canPreview&&!!note.pdfPages&&<button className="btn-link" onClick={()=>showSource(note.noteChunkId)}>查看文书原件</button>}
                       <span className="neutral-chip">已去标识正文</span>
                     </div>
                     <div className="panel-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -375,10 +415,10 @@ export const Episode360Drawer: React.FC = () => {
                             background: "var(--bg-subtle)",
                             border: "1px solid var(--border-light)",
                             borderRadius: 4,
-                            lineHeight: 1.65,
+                            lineHeight: 1.65, whiteSpace:"pre-wrap",
                           }}
                         >
-                          {note.deidCleanText}
+                          {note.deidCleanText||"无可见正文"}
                         </div>
                       </div>
                     </div>
@@ -391,17 +431,29 @@ export const Episode360Drawer: React.FC = () => {
           {currentTab === "pacs" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {!!ep.pacsSeriesList.length&&<strong>共 {ep.pacsSeriesList.length} 个序列 · 合计 {ep.pacsSeriesList.reduce((n,s)=>n+s.instanceSliceCount,0).toLocaleString("zh-CN")} 帧</strong>}
-              {sourceDataset&&<small>版本快照保留序列信息，不含原片。</small>}
-              {first(ep.pacsSeriesList,"imageOccurrenceId").map(series => (
+              {sourceDataset&&<small>版本快照保留序列信息，不含原片和配套报告。</small>}
+              {!ep.pacsSeriesList.length?<p className="empty-state">暂无可见影像序列</p>:
+                (ep.pacsSeriesList.length>1||!series)&&<select className="ep-series" aria-label="选择影像序列"
+                  value={series?.imageOccurrenceId||""} onChange={e=>pickSource(e.target.value)}>
+                  {!series&&<option value="" disabled>所选序列当前不可见，请重新选择</option>}
+                  {ep.pacsSeriesList.map((s,i)=><option key={s.imageOccurrenceId} value={s.imageOccurrenceId}>
+                    {i+1} / {ep.pacsSeriesList.length}　{[s.studyDateShifted,imageTitle(s),s.rawSeriesDesc||s.stdProtocolName,s.instanceSliceCount+" 帧",s.imageOccurrenceId].filter(Boolean).join(" · ")}
+                  </option>)}
+                </select>}
+              {series&&(
                 <div key={series.imageOccurrenceId} className="panel" style={{ marginBottom: 0 }}>
-                  <div className="panel-header">
+                  <div className={series.imageOccurrenceId===seriesId?"panel-header rb-hit":"panel-header"}>
                     <div>
-                      <span className="panel-title">序列 {ep.pacsSeriesList.indexOf(series)+1} · {series.stdProtocolName} · {series.instanceSliceCount} 帧</span>
-                      <span className="panel-subtitle mono">{series.stdProtocolCode} {series.mappingRevision && "· 复核 #"+series.mappingRevision+" · "+series.standardVersion}</span>
+                      <span className="panel-title">序列 {ep.pacsSeriesList.indexOf(series)+1} · {imageTitle(series)} · {series.instanceSliceCount} 帧</span>
+                      {series.studyDateShifted&&<span className="panel-subtitle">平移日期 {series.studyDateShifted}</span>}
+                      <RecordId id={series.imageOccurrenceId} batch={series.batchId}/>
+                      <small>{series.stdProtocolName} {series.stdProtocolCode} {series.mappingRevision && "· 复核 #"+series.mappingRevision+" · "+(series.standardEdition||series.standardVersion)}</small>
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className="neutral-chip">{series.modalityCode}</span>
-                      {canPreview&&series.hasPixels?<button className="btn-link" onClick={()=>{selectSource(series.imageOccurrenceId);setActiveTab("sources");}}>查看原片</button>:
+                    <div className="rb-links">
+                      {canReport&&series.reportAvailable&&<Link {...reportLink(tenantId,"images",{item:series.imageOccurrenceId})}
+                        onClick={closeEpisodeDrawer}>影像与报告</Link>}
+                      {canPreview&&series.hasPixels?<button className="btn-link" onClick={()=>showSource(series.imageOccurrenceId)}>
+                        {sourceDataset?"核对来源原片":"查看原片"}</button>:
                         sourceDataset?<small>当前版本仅提供索引</small>:
                         series.hasPixels===false&&<small>仅索引</small>}
                       {canEdit && <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("PACS", series.imageOccurrenceId)}>
@@ -410,12 +462,14 @@ export const Episode360Drawer: React.FC = () => {
                     </div>
                   </div>
                   <div className="panel-body">
+                    {canReport&&series.reportAvailable&&<LinkedReport key={series.imageOccurrenceId} series={series.imageOccurrenceId}
+                      scope={{tenantId,version:release.version}}/>}
                     <div className="kv-grid">
                       <div className="kv-item">
-                        <div className="kv-key">解剖部位 (RadLex) / 侧别</div>
+                        <div className="kv-key">解剖部位 (RadLex) / 侧别标记</div>
                         <div className="kv-val">
-                          {series.bodyPartStdName} (<span className="mono">{series.radlexBodyPartCode}</span>) ·{" "}
-                          <span className="mono">{series.lateralityStd}</span>
+                          {[sourceName(series.bodyPartLabel,series.bodyPartStdName),series.radlexBodyPartCode,
+                            codeName(series.lateralityStd)].filter(Boolean).join(" · ")||"未提供"}
                         </div>
                       </div>
                       <div className="kv-item">
@@ -424,10 +478,10 @@ export const Episode360Drawer: React.FC = () => {
                           <div className="kv-val mono">{series.rawSeriesDesc}</div></>}
                       </div>
                       <div className="kv-item">
-                        <div className="kv-key">层厚 / 层数 / 增强期相</div>
+                        <div className="kv-key">层厚 / 帧数 / 库内期相标记</div>
                         <div className="kv-val mono">
-                          {series.sliceThicknessMm != null ? `${series.sliceThicknessMm} mm` : "N/A"} ·{" "}
-                          {series.instanceSliceCount} 层 · {series.contrastPhase}
+                          {series.sliceThicknessMm != null ? `${series.sliceThicknessMm} mm` : "未提供"} ·{" "}
+                          {series.instanceSliceCount} 帧 · {codeName(series.contrastPhase)||"未提供"}
                         </div>
                       </div>
                       <div className="kv-item">
@@ -453,7 +507,7 @@ export const Episode360Drawer: React.FC = () => {
                     </div>
                   </div>
                 </div>
-              ))}
+              )}
             </div>
           )}
 

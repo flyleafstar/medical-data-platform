@@ -42,6 +42,8 @@ class JourneyTests(ProjectCase):
         self.assertEqual(located["details"]["labs"][0]["id"],point[3])
         self.assertEqual(located["trend"], x["choices"][0]["id"])
         self.assertNotIn("rawSyxh",str(x))
+        self.assertEqual(x["details"]["reports"], [])
+        self.assertEqual(x["details"]["proof"], {})
         self.assertEqual(self.call("/records/journey",req,A)["person"],row["person"])
         self.call("/records/journey",{**req,"trend":"other"},status=409)
         self.call("/records/journey",{**req,"datasetId":"other"},status=400)
@@ -60,6 +62,25 @@ class JourneyTests(ProjectCase):
         records = self.call("/records",{"view":"notes","includeBlocked":True})
         self.assertEqual((records["independent"], records["patients"]),(1,0))
         self.call("/records/journey",{"episodeId":row["episode"]},status=404)
+
+    def test_document_requires_correct_episode_scope_and_release(self):
+        note = self.note()
+        request = dict(episodeId=note["episodeId"], document=note["docId"], version=self.call("/release")["version"])
+        doc = self.call("/records/episode", request)
+        self.assertIn("未见积液", doc["text"])
+        self.assertNotIn("测试某甲", str(doc))
+        self.assertFalse(doc["independent"])
+        self.assertFalse(set(doc) & {"batch","pages","revision"})
+        for key in ("batchId","document","episodeId"):
+            self.call("/records/episode", {**request, key:"another"}, status=404)
+        self.call("/records/episode", {**request, "version":request["version"]+1}, status=409)
+        self.call("/records/episode", {**request, "source":True}, status=400)
+        self.call("/records/episode", request, VIEW, 403)
+        self.start("未授权病历", scope={"fields":{"visits":["personId","episodeId"]}})
+        self.grant()
+        note = self.note()
+        self.call("/records/episode",dict(episodeId=note["episodeId"], document=note["docId"],
+                                           version=self.call("/release")["version"]),status=403)
 
     def test_evidence_version_and_lock(self):
         req = self.note()

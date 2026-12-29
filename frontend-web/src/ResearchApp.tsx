@@ -31,7 +31,7 @@ function ResearchRoutes() {
   const { canEdit, session, activeTenant, board } = usePlatform();
   const study = activeTenant.oncologyStudy;
   const params = new URLSearchParams(useLocation().search);
-  const studyKey = params.get("datasetId") || "timeline";
+  const studyKey = [activeTenant.tenantId,params.get("datasetId"),params.get("projectId")].join("/");
   if(board?.space)return <ProjectFlow/>;
   const home = session.user.role !== "VIEWER" ? "/projects" : study ? "/oncology" : "/search";
   return (

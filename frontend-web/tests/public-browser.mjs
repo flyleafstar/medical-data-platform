@@ -26,9 +26,10 @@ page.on("response", response => {
   const url = pathOf(response);
   if (anonymous && response.status() === 401 && url.endsWith("/auth/me")) return;
   if (response.status() >= 400) errors.push([source, url, response.status()]);
-  if (/\/(?:tiles\/|dicom$|image$|pages\/)/.test(url)) requests.push(response.url());
+  if (/\/(?:tiles\/|preview$|image$|pages\/)/.test(url)) requests.push(response.url());
 });
 page.on("request", r => {
+  if (/\/pacs\/series\/[^/]+\/dicom$/.test(pathOf(r))) errors.push([source, "浏览器请求了原始 DICOM"]);
   if (r.url().startsWith("http") && !r.url().startsWith(baseURL + "/")) errors.push([source, "外部请求", new URL(r.url()).host]);
 });
 
@@ -278,7 +279,7 @@ async function dicom(item) {
     assert.equal(await button("3D 正交 MPR").count(),0);
   }
   if(item.name==="emri_small_RLE.dcm") await layout(view,"mr");
-  assert.ok(requests.some(s=>s.includes("/dicom?")));
+  assert.ok(requests.some(s=>s.includes("/preview?slice=")));
   return {frames:item.frames, colors};
 }
 

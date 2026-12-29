@@ -219,7 +219,7 @@ export class GovernanceApiClient {
   }
 
   async data<T>(path: "dashboard" | "intake/issues" | "intake/inspect" | "intake/propose" | "intake/review" |
-    "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/check" | "standards/catalog" | "standards/preview" |
+    "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/reports" | "records/check" | "standards/catalog" | "standards/preview" |
     "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" | "standards/assist" | "standards/trial" |
     "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
     "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
@@ -583,12 +583,12 @@ export class GovernanceApiClient {
   }
 
   getSeriesDicomUrl(pacsId: string, sliceIndex: number): string {
-    return `${this.baseUrl}/pacs/series/${encodeURIComponent(pacsId)}/dicom?slice=${sliceIndex}&tenantId=${encodeURIComponent(this.tenantId)}`;
+    return `${this.baseUrl}/pacs/series/${encodeURIComponent(pacsId)}/preview?slice=${sliceIndex}&tenantId=${encodeURIComponent(this.tenantId)}`;
   }
 
   async getPacsSeriesViewerMetadata(pacsId: string): Promise<ApiEnvelope<PacsSeriesViewerMetadata>> {
     return this.requestOnlineOnly<PacsSeriesViewerMetadata>(
-      `/pacs/series/${encodeURIComponent(pacsId)}/metadata?tenantId=${encodeURIComponent(this.tenantId)}`,
+      `/pacs/series/${encodeURIComponent(pacsId)}/metadata?preview=1&tenantId=${encodeURIComponent(this.tenantId)}`,
       { method: "GET", headers: this.headers(false) }
     );
   }

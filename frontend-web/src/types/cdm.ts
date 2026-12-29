@@ -12,6 +12,9 @@ export type PipelineStage = "STAGED" | "DEIDENTIFIED" | "BLOCKED" | "CLEANED" | 
 
 export interface DicomSeriesOccurrence {
   batchId?: string;
+  reportAvailable?: boolean;
+  modalityLabel?: string;
+  bodyPartLabel?: string;
   mappingRevision?: number;
   standardVersion?: string;
   standardEdition?: string;
@@ -40,6 +43,7 @@ export interface DicomSeriesOccurrence {
 
 export interface LisMeasurementDetail {
   batchId?: string;
+  reportAvailable?: boolean;
   mappingRevision?: number;
   standardVersion?: string;
   standardEdition?: string;
@@ -50,6 +54,8 @@ export interface LisMeasurementDetail {
   loincCode: string;
   loincStdName: string;
   localItemName: string;
+  displayName?: string;
+  displayValue?: string;
   valueAsNumber: number | null;
   valueAsConcept: string | null;
   resultTextWithheld?: boolean;
@@ -64,6 +70,8 @@ export interface LisMeasurementDetail {
 
 export interface EmrStructuredNote {
   batchId?: string;
+  reportAvailable?: boolean;
+  noteLabel?: string;
   noteChunkId: string;
   docDateShifted?: string;
   noteDomain: "EMR_PDF_OCR" | "EMR_NOTE" | "EMR_ADMIT" | "EMR_DISCHARGE" | "EMR_SURGERY" | "PACS_REPORT" | "PATHOLOGY_REPORT";
@@ -93,6 +101,13 @@ export interface EpisodeLineageNode {
 
 export interface MultimodalEpisode {
   episodeId: string;
+  independent?: boolean;
+  identityPending?: boolean;
+  diagnosisLabel?: string;
+  deptLabel?: string;
+  reportDomains?: import("../spaces/reportLink").Domain[];
+  snapshotId?: string;
+  sourceDatasetId?: string;
   personId: string;
   visitOccurrenceId: string;
   episodeCategory: string;

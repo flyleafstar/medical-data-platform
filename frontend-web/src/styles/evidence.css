@@ -1,0 +1,70 @@
+.ev-course{margin:16px 0;border:1px solid var(--line,#dbe4ed);border-radius:9px;background:#fff;font-size:13px;overflow-wrap:anywhere;container-type:inline-size;font-variant-numeric:tabular-nums}
+.ev-course :is(h3,p){margin:0}
+.ev-title,.ev-tools,.ev-prior,.ev-trace,.ev-switch{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap}
+.ev-title{justify-content:space-between;padding:14px 15px 10px}
+.ev-title>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+.ev-title h3{font-size:15px;color:#122b4b}
+.ev-title span,.ev-course small,.ev-date small,.ev-source dt{color:#526884;font-size:12px}
+.ev-course .ev-title select{max-width:min(100%,270px)}
+.ev-switch,.ev-tools{padding:0 15px 12px;gap:7px}
+.ev-switch button,.ev-date{background:white;color:#213c5d;cursor:pointer;font:inherit}
+.ev-switch button{border:1px solid #dce5ef;border-radius:5px;padding:6px 10px}
+.ev-switch button[aria-pressed=true]{background:#edf5ff;border-color:#94b6fc;color:#1852be;font-weight:600}
+.ev-switch small{color:inherit;margin-left:5px}
+.ev-date{border:0;border-bottom:1px solid #e2ebf3;display:grid;grid-template-columns:96px minmax(0,1fr) 68px;align-items:center;width:100%;padding:10px 15px;gap:10px;text-align:left}
+.ev-date>:last-child{text-align:right}
+div.ev-date{background:#f5f8fc;border-top:1px solid #e2ebf3;color:#506987;font-size:12px;padding-block:6px;cursor:default}
+button.ev-date:hover,.ev-switch button:hover{background:#f4f8fc}
+button.ev-date[aria-pressed=true]{box-shadow:inset 3px 0 #2563eb;background:#edf5ff}
+button.ev-date[aria-pressed=true]>b,.ev-source summary{color:#1857c3}
+.ev-result,.ev-results{display:inline-flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px}
+.ev-results{column-gap:20px}
+.ev-result [data-value=Y],.ev-warn{color:#99490b}
+.ev-result [data-value=N]{color:#086959}
+.ev-result [data-value=Indeterminate]{color:#705297}
+.ev-tools{padding-top:11px}
+.ev-tools .btn-link{margin-left:5px}
+.ev-context{margin:0 14px;padding:12px 14px;background:#f4f8fc;border-radius:7px}
+.ev-context .ev-title{padding:0 0 6px}
+.ev-context h3{font-size:14px}
+.ev-prior{border-top:1px solid #dae4ef;margin-top:7px;padding-top:8px;font-size:12px;color:#465c76}
+.ev-trace{padding:5px 0;justify-content:space-between}
+.ev-source{min-width:0;max-width:100%;font-size:12px}
+.ev-source[open]{width:100%;padding:10px;border-radius:5px;background:white}
+.ev-source summary{cursor:pointer}
+.ev-source p{color:#4c6584;line-height:1.55;overflow-wrap:anywhere}
+.ev-source dl{margin:6px 0 0}
+.ev-source dl>div{display:grid;grid-template-columns:42% minmax(0,1fr);gap:8px;border-top:1px solid #e1e9f1;padding:6px 0}
+.ev-source dd{margin:0;white-space:pre-wrap}
+.ev-course .onc-caption{padding:10px 15px 12px;margin:0}
+@container (max-width:520px){
+ .ev-date{grid-template-columns:64px minmax(0,1fr) 48px;gap:6px;padding:10px;font-size:12px}
+ .ev-title,.ev-tools,.ev-switch{padding-inline:10px;gap:6px}
+ .ev-tools select{flex:1;min-width:85px}
+ .ev-context{margin:0 8px;padding:10px}
+ .ev-results{display:grid}
+ .ev-source dl>div{display:block}
+ .ev-source dt{margin-bottom:3px}
+ .ev-switch button{padding:6px}
+}
+
+.ev-stage{overflow-wrap:anywhere;background:#f3f7fc;border-radius:7px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;font-size:13px;color:#385572;min-width:0;align-self:start}
+.ev-stage b{color:#123b6f}
+.ev-stage strong{font-size:16px;color:#10675e}
+.onc-comparison .ev-stage,.ev-outcomes{margin-top:10px}
+.onc .onc-phases>div{padding:0;min-width:0}
+.onc-phases button{border:1px solid transparent;border-radius:5px;width:100%;height:100%;padding:9px 10px;display:flex;flex-direction:column;gap:2px;font:inherit;color:#1a3c56;text-align:left;background:#eef6f8;overflow-wrap:anywhere}
+.onc-phases button[aria-pressed=true]{background:#edf4ff;border-color:#8fb6ef;color:#174ba4}
+.onc-phases button:disabled{opacity:1;background:#f3f5f7}
+.onc-phases button:hover:not(:disabled){border-color:#518aea}
+.onc-phases small{font-size:12px}
+
+.ev-counts,.ev-values>span{display:block;font-size:12px;line-height:1.75}
+.ev-counts{color:#506987;white-space:normal}
+.ev-values{display:block;max-width:680px;white-space:normal;overflow-wrap:anywhere}
+
+.ev-interval{width:100%;font-size:12px}
+.ev-interval summary{cursor:pointer;color:var(--primary);padding-block:3px}
+.ev-interval>div{max-height:250px;overflow:auto;margin-top:6px}
+.ev-interval .ev-date{font-size:12px}
+.ev-trace+.ev-trace:has(.ev-interval){border-top:1px solid #dae4ef}

@@ -235,6 +235,12 @@ class Audit:
             decoded = pydicom.dcmread(io.BytesIO(raw)).pixel_array
             expected = source[n] if frames > 1 else source
             assert np.array_equal(decoded, expected), (path.name, n + 1)
+            view = self.query("GET", base + "/preview?slice=" + str(n + 1))
+            shown = pydicom.dcmread(io.BytesIO(view))
+            assert np.array_equal(shown.pixel_array, expected), (path.name, n + 1)
+            assert shown.StudyInstanceUID != ds.StudyInstanceUID and shown.SeriesInstanceUID != ds.SeriesInstanceUID
+            assert not any(k in shown for k in ("PatientID","PatientName","StudyDate","InstitutionName","DeviceSerialNumber"))
+            assert not any(tag.is_private for tag in shown.keys())
         self.query("GET", base + "/dicom?slice=" + str(frames + 1), expected=400)
         self.ok(upload_name, modality=str(ds.Modality), columns=ds.Columns, rows=ds.Rows, frames=frames,
                 syntax=str(ds.file_meta.TransferSyntaxUID))
@@ -393,7 +399,8 @@ class Audit:
             assert found["total"] == sum(bool(ep[field]) for ep in self.sources.values()) + int(domain == "PACS")
         series = self.sources["emri_small.dcm"]["pacsSeriesList"][0]["imageOccurrenceId"]
         slide = self.sources["Small.ndpi"]["sourceImages"][0]["slideId"]
-        for path in ("/pacs/series/" + series + "/dicom?slice=1", "/pathology/slides/" + slide + "/tiles/0/0/0",
+        for path in ("/pacs/series/" + series + "/dicom?slice=1", "/pacs/series/" + series + "/preview?slice=1",
+                     "/pacs/series/" + series + "/metadata?preview=1", "/pathology/slides/" + slide + "/tiles/0/0/0",
                      "/qc/documents/" + note["noteChunkId"] + "/pages/1"):
             q("GET", path, client=self.viewer, expected=403)
         csv_bytes = self.download(data["datasetId"], "csv")

@@ -1,6 +1,9 @@
 """检索与科研集共用读视图。先限制可见事件和分组，再做匹配和分页。"""
 import time
 
+from app.clinical_labels import DOCUMENTS, image_name, lab_display, visit_labels
+from app.journey import independent as detached, radiology
+from app.reports import domains, scope_for, in_window
 from app.mapping_library import MODALITIES
 from app.snapshots import clinical
 from app.batch_service import page_of
@@ -21,29 +24,39 @@ SUMMARY = """episodeId personId visitOccurrenceId patientAgeBand patientGender d
 
 
 def summary(ep):
-    return {**{k: ep[k] for k in SUMMARY if k in ep}, "seriesCount": len(ep["pacsSeriesList"])}
+    return {**visit_labels(ep), **{k: ep[k] for k in SUMMARY if k in ep}, "seriesCount": len(ep["pacsSeriesList"])}
 
 
 def evidence(ep, query):
     """选择当前事件中实际命中的明细，未检索时优先展示首条检验或文书。"""
+    def hit(text, tab, record):
+        return {"evidence": text, "evidenceFocus": {"tab": tab, "id": record}}
+
     for lab in ep["lisDetails"]:
         if not query or query in lab_text(lab).casefold():
-            value = "文本已隐藏" if lab.get("resultTextWithheld") else lab.get("valueAsConcept") or "—"
-            return f"{lab['localItemName']} {value} {lab['unitStd']}".strip()
+            shown = lab_display(lab)
+            value = "文本已隐藏" if lab.get("resultTextWithheld") else shown.get("displayValue") or lab.get("valueAsConcept") or "—"
+            if not lab.get("valueAsConcept") and lab.get("valueAsNumber") is not None and not lab.get("resultTextWithheld"):
+                value = lab["valueAsNumber"]
+            return hit(f"{shown.get('displayName',lab['localItemName'])} {value} {lab['unitStd']}".strip(),
+                       "lis", lab["measurementId"])
     for note in ep["emrNotes"]:
         if not query or query in note["deidCleanText"].casefold():
-            return detail(note, "notes", query)["deidCleanText"]
+            return hit(detail(note, "notes", query)["deidCleanText"], "emr", note["noteChunkId"])
     images = ep["pacsSeriesList"]
     if not query and len(images)>1:
-        types = " / ".join(dict.fromkeys(s["modalityCode"] for s in images))
-        return f"{types} · {len(images)} 个序列 · 合计 {sum(s['instanceSliceCount'] for s in images):,} 帧"
+        types = " / ".join(dict.fromkeys(image_name(s["modalityCode"]) for s in images))
+        return dict(evidence=f"{types} · {len(images)} 个序列 · 合计 {sum(s['instanceSliceCount'] for s in images):,} 帧")
     for series in images:
         if not query or query in series_text(series).casefold():
-            return f"{series['modalityCode']} · {series['stdProtocolName']} · {series['instanceSliceCount']} 帧"
-    return ep.get("primaryProcName") or ep["episodeCategory"]
+            return hit(f"{image_name(series['modalityCode'])} · {series['stdProtocolName']} · {series['instanceSliceCount']} 帧",
+                       "pacs", series["imageOccurrenceId"])
+    return {"evidence": ep.get("primaryProcName") or ep["episodeCategory"]}
 
 
 def detail(row, view, query):
+    if view == "labs":
+        return lab_display(row)
     if view == "notes":
         text = row["deidCleanText"]
         start = max(0, text.casefold().find(query) - 40)
@@ -53,6 +66,23 @@ def detail(row, view, query):
         return {k: v for k, v in row.items() if k not in ("findings", "impression", "dicomwebWadoUri",
                                                            "studyInstanceUid", "seriesInstanceUid")}
     return row
+
+
+def linked_detail(ep, item, view, scope):
+    extra = {}
+    if view == "series":
+        extra.update(modalityLabel=image_name(item["modalityCode"]), bodyPartLabel=image_name(item["bodyPartStdName"]))
+    elif view == "notes":
+        extra["noteLabel"] = DOCUMENTS.get(item["noteDomain"], "临床文书")
+    if scope and (not scope["department"] or scope["department"] == ep.get("deptName")):
+        fields = scope["fields"]
+        available = (view == "labs" and fields.get("labs") and in_window(item["measureTimeShifted"], scope)
+                     or view == "series" and fields.get("images") and in_window(item["studyDateShifted"], scope)
+                     or view == "notes" and "deidCleanText" in fields.get("notes", ()) and radiology(item)
+                     and in_window(item["docDateShifted"], scope))
+        if available:
+            extra["reportAvailable"] = True
+    return dict(item, **extra)
 
 
 def handle(ctl, route, body):
@@ -129,10 +159,32 @@ def handle(ctl, route, body):
                 return (row["batchId"], row["localCode"], row["localItemName"], row["unitStd"]) == target if lab else (
                     row["batchId"], row["modalityCode"], row["rawSeriesDesc"], "") == target
             episodes = [{**ep, field: rows} for ep in episodes if (rows := list(filter(same, ep[field])))]
+    scope = scope_for(ctl) if not viewer and "datasetId" not in body and not term else {}
     if route == "POST /records/episode":
         ep = next((e for e in episodes if e["episodeId"] == body.get("episodeId")), None)
         if not ep:
             raise RequestError(404, "此记录不在当前可见范围内")
+        if "document" in body:
+            if (not single or set(body)-{"episodeId","document","batchId","version"}
+                    or type(body.get("version")) is not int or body["version"]!=ctl.release["version"]
+                    or not isinstance(body["document"],str) or not body["document"]
+                    or ("batchId" in body and (viewer or not isinstance(body["batchId"],str) or not body["batchId"]))):
+                raise RequestError(400, "请从当前明细打开文书")
+            source = published_episode(ep) if viewer else ep
+            note = next((n for n in source["emrNotes"] if n["noteChunkId"] == body["document"]), None)
+            if not note or "batchId" in body and note.get("batchId") != body["batchId"]:
+                raise RequestError(404,"此文书不在当前范围")
+            fields = scope.get("fields", {}).get("notes", ())
+            if ctl.space and ("deidCleanText" not in fields or scope["department"] and scope["department"] != ep["deptName"]
+                    or not in_window(note.get("docDateShifted"), scope)):
+                raise RequestError(403, "当前范围不含文书正文")
+            ctl.audit("RECORD_OPEN", ep["episodeId"], {"view":"document","item":body["document"],"version":body["version"]})
+            result = dict(id=note["noteChunkId"], title=DOCUMENTS.get(note["noteDomain"],"临床文书"),
+                          text=note["deidCleanText"], independent=detached(ctl,source))
+            if not ctl.space and not viewer:
+                result.update(date=note.get("docDateShifted"), pages=note.get("pdfPages"), batch=note["batchId"],
+                              kind=note["noteDomain"], revision=note.get("ocrRevision"))
+            return result
         if pages and single:
             ep = {**ep, "lisDetails":pages.details(ctl.conn, ep)}
         if originals and snapshot:
@@ -142,7 +194,24 @@ def handle(ctl, route, body):
                                          for s in ep["pacsSeriesList"]])
         ctl.audit("RECORD_OPEN", ep["episodeId"], {"version": ctl.release["version"],
                   **({"datasetId":body["datasetId"],"source":True} if originals else {})})
-        return published_episode(ep) if viewer else ep
+        visible = published_episode(ep) if viewer else ep
+        result = dict(visible, **visit_labels(visible), independent=detached(ctl, visible))
+        if "datasetId" in body:
+            result["sourceDatasetId"] = body["datasetId"]
+            if snapshot:
+                result["snapshotId"] = body["datasetId"]
+        if body.get("evidence") is not True:
+            result["lisDetails"] = [lab_display(r) for r in visible["lisDetails"]]
+            return result
+        active = {}
+        for view in ("labs", "notes", "series"):
+            key = VIEWS[view][0]
+            result[key] = [linked_detail(ep, lab_display(r) if view == "labs" else r, view, scope)
+                           for r in visible[key]]
+            active[view] = any(r.get("reportAvailable") for r in result[key])
+        if scope:
+            result["reportDomains"] = domains(scope, active)
+        return result
 
     view = body.get("view", "events")
     if view != "events" and view not in VIEWS:
@@ -184,8 +253,15 @@ def handle(ctl, route, body):
         page["gallery"] = gallery(pairs,{**body,"query":"","modality":"slides" if view=="slides" else body.get("modality","")})
     independent = {ep["episodeId"] for ep in matched if ep.get("visitTypeStd") == "独立资料"
                    or ep["episodeId"] in ctl.unlinked_events}
-    page["rows"] = [{**summary(ep), "independent": ep["episodeId"] in independent, **({"detail": detail(item, view, query)} if item else {"evidence": evidence(ep, query)})}
-                    for ep, item in page["rows"]]
+    selected = page["rows"]
+    page["rows"] = [{**summary(ep), "independent": ep["episodeId"] in independent, **({"detail": detail(linked_detail(ep, item, view, scope), view, query)}
+                    if item else evidence(ep, query))}
+                    for ep, item in selected]
+    if not viewer and "datasetId" not in body and not term and view in ("labs","notes","series"):
+        page["reportDomains"] = domains(scope, {view:len(rows)})
+        if view == "notes":
+            for row, (_, note) in zip(page["rows"], selected):
+                row["radiology"] = bool(radiology(note))
     ctl.audit("SEARCH", body.get("datasetId", ctl.tid),
               {"version": ctl.release["version"], "view": view, "rows": page["total"]})
     scans = ([s for _,s in rows] if view=="series" else

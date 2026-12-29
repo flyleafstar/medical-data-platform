@@ -1,0 +1,30 @@
+.ep-evidence {height:100dvh;overflow-wrap:anywhere}
+.ep-evidence .drawer-header {max-height:30dvh;overflow:auto}
+.ep-evidence .panel-header>div {min-width:0}
+.ep-evidence a,.ep-labs summary {color:var(--primary);cursor:pointer;text-underline-offset:3px}
+.ep-evidence .panel-header small,.ep-labs small,.ep-note {display:block;color:var(--text-secondary);font-size:12px;line-height:1.6}
+.ep-note {margin:10px 16px}
+.ep-evidence .film-report {margin-bottom:14px}
+.ep-series,.ep-evidence input[type=search] {min-width:0;max-width:100%;min-height:34px;border:1px solid var(--border-default);border-radius:5px;padding:6px 9px;color:inherit;background:var(--bg-surface)}
+.ep-labs {table-layout:fixed;line-height:1.55}
+.ep-labs th:first-child {width:34%}
+.ep-labs th:last-child {width:14%}
+.ep-labs :is(th,td) {padding:10px 8px}
+.ep-labs details {font-size:12px;margin-top:3px}
+.ep-labs tr.rb-hit td:first-child {box-shadow:inset 3px 0 var(--primary)}
+@media(max-width:850px) {
+  .rb-records .rb-table .btn-link.mono {white-space:normal;overflow-wrap:anywhere;text-align:left}
+}
+@media(max-width:680px) {
+  .ep-evidence .tab-btn {height:34px;padding:0 6px;font-size:12px}
+  .ep-evidence .drawer-header {padding:10px 12px}
+  .ep-evidence .panel-header .rb-pager {gap:4px}
+  .ep-evidence .panel-header .rb-pager input {width:52px}
+  .ep-labs,.ep-labs :is(tbody,tr,td) {display:block}
+  .ep-labs thead {display:none}
+  .ep-labs tbody tr {padding:8px 12px;border-bottom:1px solid var(--border-default)}
+  .ep-labs tbody tr td {position:relative;padding:4px 0 4px 66px;border:0}
+  .ep-labs td::before {content:attr(data-field);position:absolute;left:0;font-size:12px;color:var(--text-muted)}
+  .ep-labs tr.rb-hit {box-shadow:inset 3px 0 var(--primary)}
+  .ep-labs tr.rb-hit td:first-child {box-shadow:none}
+}

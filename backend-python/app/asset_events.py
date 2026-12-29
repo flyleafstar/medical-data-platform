@@ -50,6 +50,30 @@ def attach_documents(documents, visits, batch, candidates):
     return rows
 
 
+def match_study_reports(indexed, images, tid):
+    """Expand a single study-level report only across original series with that exact Study UID."""
+    studies = {}
+    for image in images:
+        series = studies.setdefault(remap_uid(image["study"], tid), {})
+        uid = remap_uid(image["series"], tid)
+        series[uid] = series.get(uid, 0) + image["frames"]
+    for report in list(indexed):
+        study = report["study_uid"]
+        if (study not in studies or report["has_series_uid"] or
+                not (report["findings"] or report["impression"])):
+            continue
+        if sum(p["study_uid"] == study for p in indexed) != 1:
+            raise ValueError("同一检查有多条索引或报告，请逐条指定序列 UID")
+        if not (report["pat_id_card"] or report["syxh"]):
+            raise ValueError("检查级报告缺少可核对的患者或就诊编号")
+        if report["slice_count"] not in (0, sum(studies[study].values())):
+            raise ValueError("检查级报告的帧数与原片总数不符")
+        indexed.remove(report)
+        indexed.extend(dict(report, series_uid=uid, has_series_uid=True, slice_count=n)
+                       for uid, n in studies[study].items())
+    return {(study, uid) for study, series in studies.items() for uid in series}
+
+
 def attach_series(images, tid, batch, visits, candidates, indexed, existing, study_visits=None):
     studies = {}
     for number, group in enumerate(series_groups(images), 1):
@@ -57,12 +81,12 @@ def attach_series(images, tid, batch, visits, candidates, indexed, existing, stu
         header = {**first["hdr"], "volumeGeometry": volume_geometry(group)}
         study_uid = remap_uid(first["study"], tid)
         series_uid = remap_uid(first["series"], tid)
-        matches = [p for p in indexed if p["study_uid"] == study_uid and p["series_uid"] == series_uid]
+        matches = [p for p in indexed if p.get("has_series_uid") and p["study_uid"] == study_uid and p["series_uid"] == series_uid]
         if len(matches) > 1:
             raise ValueError("同一 DICOM 序列匹配多个索引，请核对后重试")
         index = matches[0] if matches else None
         patient = first["patient"]
-        if index and first["studyDate"] and first["studyDate"] != index["study_date"]:
+        if index and first["studyDate"] != index["study_date"]:
             raise ValueError("影像索引和原片的检查日期不符")
         if index and index["modality"] not in ("OT", header["modality"]):
             raise ValueError("影像索引和原片的模态不符")

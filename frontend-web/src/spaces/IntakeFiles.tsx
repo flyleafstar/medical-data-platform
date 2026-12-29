@@ -4,14 +4,15 @@ import type { MappingTemplate } from "../types/cdm";
 import { count } from "../types/batches";
 import { useFlow } from "./Flow";
 
-type Profile="general"|"ar"|"ny";
+type Profile="general"|"lis"|"ar"|"ny";
+const table=(v:Profile)=>v==="general"||v==="lis";
 type Plan={files:File[]; name:string; proof:string; records:number; held:number;
   counts:Record<string,number>; tables:{name:string; rows:number; type:string; mapping:Record<string,string>}[]};
 const limit=126*1024*1024;
 type Group={files:File[]; size:number};
 
 async function bundles(files:File[],profile:Profile,progress:(s:string)=>void){
-  if(profile==="general")return [files];
+  if(table(profile)||files.length===1&&/\.zip$/i.test(files[0].name))return [files];
   const sheets=files.filter(f=>/\.(csv|xlsx)$/i.test(f.name)),images=files.filter(f=>/\.(zip|dcm)$/i.test(f.name));
   if(sheets.length!==1||!images.length||files.length!==images.length+1)
     throw Error("请选择一份临床原表和配套的 DICOM 或 ZIP。");
@@ -40,7 +41,7 @@ export function IntakeFiles({onImport}:{onImport:(id:string,name:string)=>void})
   const [plan,show]=useState<Plan[]>([]),[message,progress]=useState("");
   const [input,reset]=useState(0);
   useEffect(()=>{api.listMappingTemplates().then(r=>list(r.data)).catch(()=>list([]));},[]);
-  const options={projectId:s.id,profile,headerRow:header,templateId:profile==="general"?template||undefined:undefined};
+  const options={projectId:s.id,profile,headerRow:header,templateId:table(profile)?template||undefined:undefined};
   const preview=()=>run(async()=>{
     show([]);
     const parts=await bundles(files,profile,progress);
@@ -68,10 +69,11 @@ export function IntakeFiles({onImport}:{onImport:(id:string,name:string)=>void})
       <div className="sp-row">
         <label className="sp-grow">接入方式<select value={profile} onChange={e=>mode(e.target.value as Profile)}>
           <option value="general">通用文件 / MIMIC-IV</option>
+          <option value="lis">独立检验报告 · 无就诊号</option>
           <option value="ar">TCIA AR · 临床表、检查所见与影像</option>
           <option value="ny">TCIA NY-SBU · 住院汇总表与胸片</option>
         </select></label>
-        {profile==="general"&&<>
+        {table(profile)&&<>
           <label>表头所在行<input type="number" min={1} max={20} value={header} required onChange={e=>row(Number(e.target.value))}/></label>
           {!!templates.length&&<label>已核对的模板<select value={template} onChange={e=>set(e.target.value)}>
             <option value="">识别标准表头</option>
@@ -79,9 +81,10 @@ export function IntakeFiles({onImport}:{onImport:(id:string,name:string)=>void})
           </select></label>}
         </>}
       </div>
-      <p>{profile==="general"?"按原格式选择表格、文书、影像或切片。缺少就诊依据的检验将单独复核。":
+      <p>{profile==="lis"?"仅传一张检验表，需有报告号、患者编号、检验日期、项目及结果列。按独立资料保存，不计入就诊和患者病程。":
+        profile==="general"?"按原格式选择表格、文书、影像或切片。缺少就诊依据的检验将单独复核。":
         (profile==="ar"?"选择原始 Excel 和同一患者的全部检查。":"选择原始 CSV 和入院同日的胸片。汇总数值待复核。")+
-        " 支持 DICOM 或单患者 ZIP，自动按患者分批。预览不会保存原件。"}</p>
+        " 可直接上传含原表和配套影像的 ZIP。分开上传时按患者分批，预览不会保存原件。"}</p>
       <div className="sp-row">
         <label className="sp-grow">本地文件或 ZIP<input key={input} type="file" multiple required onChange={e=>{
           const v=Array.from(e.target.files||[]);select(v);title((v[0]?.name||"").slice(0,100));

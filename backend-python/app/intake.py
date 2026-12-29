@@ -63,7 +63,7 @@ def prepare(ctl, files, meta):
     name = required_text(meta,"packageName",1,100)
     profile = meta.get("profile","general")
     header = 2 if profile=="ar" else 1 if profile=="ny" else meta.get("headerRow",1)
-    if profile not in ("general","ar","ny") or mode not in ("preview","commit") or type(header)!=int or not 1<=header<=20:
+    if profile not in ("general","lis","ar","ny") or mode not in ("preview","commit") or type(header)!=int or not 1<=header<=20:
         raise ValueError("请核对适配方式、表头行和操作")
     sources = [(f.get("relative_path") or f["name"],hashlib.sha256(f["bytes"]).hexdigest()) for f in files]
     digest = fingerprint(sorted(h for _,h in sources))

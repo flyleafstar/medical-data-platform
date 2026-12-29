@@ -1,0 +1,499 @@
+itemid,label,zh
+50801,Alveolar-arterial Gradient,肺泡-动脉血氧分压差
+50802,Base Excess,碱剩余
+50803,"Calculated Bicarbonate, Whole Blood",全血碳酸氢根（计算值）
+50804,Calculated Total CO2,计算总二氧化碳
+50805,Carboxyhemoglobin,碳氧血红蛋白
+50806,"Chloride, Whole Blood",全血氯
+50808,Free Calcium,游离钙
+50809,Glucose,血气葡萄糖
+50810,"Hematocrit, Calculated",红细胞压积（血气计算值）
+50811,Hemoglobin,血红蛋白（血气）
+50812,Intubated,是否插管
+50813,Lactate,乳酸
+50814,Methemoglobin,高铁血红蛋白
+50815,O2 Flow,氧流量
+50816,Oxygen,吸入氧浓度（FiO₂）
+50817,Oxygen Saturation,血氧饱和度
+50818,pCO2,二氧化碳分压
+50819,PEEP,呼气末正压（PEEP）
+50820,pH,酸碱度（pH）
+50821,pO2,氧分压
+50822,"Potassium, Whole Blood",全血钾
+50823,Required O2,需氧量
+50824,"Sodium, Whole Blood",全血钠
+50825,Temperature,体温
+50826,Tidal Volume,潮气量
+50827,Ventilation Rate,通气频率
+50828,Ventilator,呼吸机
+50831,pH,其他体液酸碱度（血气，pH）
+50835,"Albumin, Ascites",腹水白蛋白
+50836,"Amylase, Ascites",腹水淀粉酶
+50838,"Bilirubin, Total, Ascites",腹水总胆红素
+50840,"Cholesterol, Ascites",腹水胆固醇
+50841,"Creatinine, Ascites",腹水肌酐
+50842,"Glucose, Ascites",腹水葡萄糖
+50843,"Lactate Dehydrogenase, Ascites",腹水乳酸脱氢酶
+50849,"Total Protein, Ascites",腹水总蛋白
+50852,% Hemoglobin A1c,糖化血红蛋白（HbA1c）百分比
+50853,25-OH Vitamin D,25-羟维生素D
+50856,Acetaminophen,对乙酰氨基酚
+50861,Alanine Aminotransferase (ALT),丙氨酸氨基转移酶（ALT）
+50862,Albumin,白蛋白
+50863,Alkaline Phosphatase,碱性磷酸酶（ALP）
+50864,Alpha-Fetoprotein,甲胎蛋白（AFP）
+50866,Ammonia,血氨
+50867,Amylase,血淀粉酶
+50868,Anion Gap,阴离子间隙
+50869,Anti-DGP (IgA/IgG),抗脱酰胺麦胶蛋白肽抗体（DGP IgA/IgG）
+50871,Anti-Mitochondrial Antibody,抗线粒体抗体
+50872,Anti-Neutrophil Cytoplasmic Antibody,抗中性粒细胞胞质抗体（ANCA）
+50873,Anti-Nuclear Antibody,抗核抗体（ANA）
+50874,"Anti-Nuclear Antibody, Titer",抗核抗体滴度
+50876,Anti-Smooth Muscle Antibody,抗平滑肌抗体
+50877,Anti-Thyroglobulin Antibodies,抗甲状腺球蛋白抗体
+50878,Asparate Aminotransferase (AST),天冬氨酸氨基转移酶（AST）
+50879,Barbiturate Screen,血液巴比妥类药物筛查
+50880,Benzodiazepine Screen,血液苯二氮卓类药物筛查
+50881,Beta-2 Microglobulin,β₂微球蛋白
+50882,Bicarbonate,碳酸氢根
+50883,"Bilirubin, Direct",直接胆红素
+50884,"Bilirubin, Indirect",间接胆红素
+50885,"Bilirubin, Total",总胆红素
+50887,Blue Top Hold,蓝帽采血管留样
+50889,C-Reactive Protein,C反应蛋白（CRP）
+50890,C3,补体C3
+50891,C4,补体C4
+50892,CA-125,糖类抗原125（CA125）
+50893,"Calcium, Total",总钙
+50895,Calculated TBG,甲状腺素结合球蛋白相关计算值（Calculated TBG，待核）
+50896,Calculated Thyroxine (T4) Index,甲状腺素指数（T4，计算值）
+50899,Carbamazepine,卡马西平
+50900,Carcinoembyronic Antigen (CEA),癌胚抗原（CEA）
+50902,Chloride,血氯
+50903,Cholesterol Ratio (Total/HDL),总胆固醇与高密度脂蛋白胆固醇比值
+50904,"Cholesterol, HDL",高密度脂蛋白胆固醇（HDL-C）
+50905,"Cholesterol, LDL, Calculated",低密度脂蛋白胆固醇（LDL-C，计算值）
+50906,"Cholesterol, LDL, Measured",低密度脂蛋白胆固醇（LDL-C，实测值）
+50907,"Cholesterol, Total",总胆固醇
+50908,CK-MB Index,肌酸激酶MB同工酶指数（CK-MB指数）
+50909,Cortisol,皮质醇
+50910,Creatine Kinase (CK),肌酸激酶（CK）
+50911,"Creatine Kinase, MB Isoenzyme",肌酸激酶MB同工酶（CK-MB）
+50912,Creatinine,血肌酐
+50915,D-Dimer,D-二聚体（生化）
+50917,Digoxin,地高辛
+50918,Double Stranded DNA,抗双链DNA抗体
+50919,EDTA Hold,乙二胺四乙酸（EDTA）管留样
+50920,Estimated GFR (MDRD equation),估算肾小球滤过率（MDRD公式）
+50922,Ethanol,血乙醇
+50924,Ferritin,铁蛋白
+50925,Folate,叶酸
+50927,Gamma Glutamyltransferase,γ-谷氨酰转移酶（GGT）
+50930,Globulin,球蛋白
+50931,Glucose,血糖（葡萄糖）
+50933,Green Top Hold (plasma),绿帽采血管血浆留样
+50934,H,血液生化项目（H，待核）
+50935,Haptoglobin,结合珠蛋白
+50937,Hepatitis A Virus Antibody,甲型肝炎病毒抗体
+50938,Hepatitis A Virus IgM Antibody,甲型肝炎病毒IgM抗体
+50940,Hepatitis B Surface Antibody,乙型肝炎病毒表面抗体
+50941,Hepatitis B Surface Antigen,乙型肝炎病毒表面抗原
+50942,Hepatitis B Virus Core Antibody,乙型肝炎病毒核心抗体
+50943,Hepatitis C Virus Antibody,丙型肝炎病毒抗体
+50946,Human Chorionic Gonadotropin,人绒毛膜促性腺激素（hCG）
+50947,I,血液生化项目（I，待核）
+50948,Immunofixation,血液免疫固定电泳
+50949,Immunoglobulin A,免疫球蛋白A（IgA）
+50950,Immunoglobulin G,免疫球蛋白G（IgG）
+50951,Immunoglobulin M,免疫球蛋白M（IgM）
+50952,Iron,血清铁
+50953,"Iron Binding Capacity, Total",总铁结合力
+50954,Lactate Dehydrogenase (LD),乳酸脱氢酶（LD）
+50955,Light Green Top Hold,浅绿帽采血管留样
+50956,Lipase,脂肪酶
+50957,Lithium,血锂
+50960,Magnesium,血镁
+50963,NTproBNP,N末端B型利钠肽原（NT-proBNP）
+50964,"Osmolality, Measured",血液渗透压（实测值）
+50965,Parathyroid Hormone,甲状旁腺激素（PTH）
+50966,Phenobarbital,苯巴比妥
+50967,Phenytoin,苯妥英
+50970,Phosphate,血磷酸盐
+50971,Potassium,血钾
+50973,Prolactin,泌乳素
+50974,Prostate Specific Antigen,前列腺特异性抗原（PSA）
+50975,Protein Electrophoresis,血液蛋白电泳
+50976,"Protein, Total",血总蛋白
+50979,Red Top Hold,红帽采血管留样
+50980,Rheumatoid Factor,类风湿因子
+50981,Salicylate,水杨酸盐
+50983,Sodium,血钠
+50986,tacroFK,他克莫司（tacroFK）
+50991,Thyroglobulin,甲状腺球蛋白
+50992,Thyroid Peroxidase Antibodies,抗甲状腺过氧化物酶抗体
+50993,Thyroid Stimulating Hormone,促甲状腺激素（TSH）
+50994,Thyroxine (T4),甲状腺素（T4）
+50995,"Thyroxine (T4), Free",游离甲状腺素（FT4）
+50996,"Tissue Transglutaminase Ab, IgA",抗组织转谷氨酰胺酶IgA抗体
+50997,Tobramycin,妥布霉素
+50998,Transferrin,转铁蛋白
+50999,Tricyclic Antidepressant Screen,三环类抗抑郁药筛查
+51000,Triglycerides,甘油三酯
+51001,Triiodothyronine (T3),三碘甲状腺原氨酸（T3）
+51003,Troponin T,心肌肌钙蛋白T（cTnT）
+51005,Uptake Ratio,摄取比值（Uptake Ratio，待核）
+51006,Urea Nitrogen,血尿素氮
+51007,Uric Acid,血尿酸
+51009,Vancomycin,万古霉素
+51010,Vitamin B12,维生素B12
+51025,"Albumin, Body Fluid",其他体液白蛋白
+51026,"Amylase, Body Fluid",其他体液淀粉酶
+51028,"Bilirubin, Total, Body Fluid",其他体液总胆红素
+51034,"Glucose, Body Fluid",其他体液葡萄糖
+51035,"LD, Body Fluid",其他体液乳酸脱氢酶
+51038,"Miscellaneous, Body Fluid",其他体液杂项检验
+51043,"Total Protein, Body Fluid",其他体液总蛋白
+51044,Triglycer,其他体液甘油三酯
+51046,"Albumin, Pleural",胸腔积液白蛋白
+51047,"Amylase, Pleural",胸腔积液淀粉酶
+51051,"Cholesterol, Pleural",胸腔积液胆固醇
+51052,"Creatinine, Pleural",胸腔积液肌酐
+51053,"Glucose, Pleural",胸腔积液葡萄糖
+51054,"Lactate Dehydrogenase, Pleural",胸腔积液乳酸脱氢酶
+51056,"Miscellaneous, Pleural",胸腔积液杂项检验
+51059,"Total Protein, Pleural",胸腔积液总蛋白
+51067,24 hr Creatinine,24小时尿肌酐
+51069,"Albumin, Urine",尿白蛋白
+51070,"Albumin/Creatinine, Urine",尿白蛋白与肌酐比值
+51071,"Amphetamine Screen, Urine",尿苯丙胺类筛查
+51074,"Barbiturate Screen, Urine",尿巴比妥类药物筛查
+51075,"Benzodiazepine Screen, Urine",尿苯二氮卓类药物筛查
+51076,"Bicarbonate, Urine",尿碳酸氢根
+51077,"Calcium, Urine",尿钙
+51078,"Chloride, Urine",尿氯
+51079,"Cocaine, Urine",尿可卡因
+51080,Creatinine Clearance,肌酐清除率
+51081,"Creatinine, Serum",血清肌酐（标本类型待核）
+51082,"Creatinine, Urine",尿肌酐
+51085,"HCG, Urine, Qualitative",尿人绒毛膜促性腺激素（hCG，定性）
+51086,"Immunofixation, Urine",尿免疫固定电泳
+51087,Length of Urine Collection,留尿时长
+51088,"Magnesium, Urine",尿镁
+51089,Marijuana,尿大麻类物质
+51090,"Methadone, Urine",尿美沙酮
+51092,"Opiate Screen, Urine",尿阿片类物质筛查
+51093,"Osmolality, Urine",尿渗透压
+51094,pH,尿液酸碱度（生化，pH）
+51095,"Phosphate, Urine",尿磷酸盐
+51097,"Potassium, Urine",尿钾
+51098,"Prot. Electrophoresis, Urine",尿蛋白电泳
+51099,Protein/Creatinine Ratio,尿蛋白与肌酐比值
+51100,"Sodium, Urine",尿钠
+51101,Total Collection Time,留尿总时长
+51102,"Total Protein, Urine",尿总蛋白
+51103,Uhold,尿液项目（Uhold，待核）
+51104,"Urea Nitrogen, Urine",尿中尿素氮
+51105,"Uric Acid, Urine",尿中尿酸
+51106,Urine Creatinine,尿肌酐
+51107,"Urine tube, held",尿液标本管留样
+51108,Urine Volume,尿量
+51109,"Urine Volume, Total",总尿量
+51110,Atypical Lymphocytes,腹水异型淋巴细胞百分比
+51112,Basophils,腹水嗜碱性粒细胞百分比
+51114,Eosinophils,腹水嗜酸性粒细胞百分比
+51115,"Hematocrit, Ascites",腹水红细胞压积
+51116,Lymphocytes,腹水淋巴细胞百分比
+51117,Macrophage,腹水巨噬细胞百分比
+51118,Mesothelial Cell,腹水间皮细胞百分比
+51120,Monocytes,腹水单核细胞百分比
+51123,Other,腹水其他细胞百分比
+51124,Plasma,腹水浆细胞百分比
+51125,Polys,腹水多形核细胞百分比
+51127,"RBC, Ascites",腹水红细胞计数
+51130,Absolute CD3 Count,CD3阳性细胞绝对计数
+51131,Absolute CD4 Count,CD4阳性细胞绝对计数
+51132,Absolute CD8 Count,CD8阳性细胞绝对计数
+51133,Absolute Lymphocyte Count,淋巴细胞绝对计数
+51134,Acanthocytes,棘形红细胞
+51135,ADP,二磷酸腺苷（ADP）
+51137,Anisocytosis,红细胞大小不均
+51138,Anticardiolipin Antibody IgG,抗心磷脂IgG抗体
+51139,Anticardiolipin Antibody IgM,抗心磷脂IgM抗体
+51142,Arachadonic Acid,花生四烯酸
+51143,Atypical Lymphocytes,异型淋巴细胞百分比
+51144,Bands,杆状核中性粒细胞百分比
+51145,Basophilic Stippling,嗜碱性点彩红细胞
+51146,Basophils,嗜碱性粒细胞百分比
+51147,Bite Cells,咬痕红细胞
+51148,Blasts,原始细胞百分比
+51149,Bleeding Time,出血时间
+51150,Blood Parasite Smear,血涂片寄生虫检查
+51152,CD10,血液免疫标志物（CD10）
+51154,CD117,血液免疫标志物（CD117）
+51155,CD11c,血液免疫标志物（CD11c）
+51156,CD13,血液免疫标志物（CD13）
+51158,CD14,血液免疫标志物（CD14）
+51159,CD15,血液免疫标志物（CD15）
+51164,CD19,血液免疫标志物（CD19）
+51167,CD2,血液免疫标志物（CD2）
+51168,CD20,血液免疫标志物（CD20）
+51176,"CD3 Cells, Percent",CD3阳性细胞百分比
+51177,CD33,血液免疫标志物（CD33）
+51178,CD34,血液免疫标志物（CD34）
+51180,"CD4 Cells, Percent",CD4阳性细胞百分比
+51181,CD4/CD8 Ratio,CD4与CD8比值
+51182,CD41,血液免疫标志物（CD41）
+51183,CD45,血液免疫标志物（CD45）
+51184,CD5,血液免疫标志物（CD5）
+51188,CD56,血液免疫标志物（CD56）
+51191,CD64,血液免疫标志物（CD64）
+51192,CD7,血液免疫标志物（CD7）
+51193,CD71,血液免疫标志物（CD71）
+51194,"CD8 Cells, Percent",CD8阳性细胞百分比
+51195,Collagen,胶原
+51196,D-Dimer,D-二聚体（血液学）
+51197,Elliptocytes,椭圆形红细胞
+51198,Envelope Cells,血细胞形态（Envelope Cells，待核）
+51200,Eosinophils,嗜酸性粒细胞百分比
+51213,Fibrin Degradation Products,纤维蛋白降解产物（FDP）
+51214,"Fibrinogen, Functional",纤维蛋白原（功能法）
+51216,Fragmented Cells,细胞碎片
+51217,Glyco A,血液学项目（Glyco A，待核）
+51218,Granulocyte Count,粒细胞计数
+51219,H/O Smear,血涂片（H/O Smear，待核）
+51221,Hematocrit,红细胞压积
+51222,Hemoglobin,血红蛋白
+51224,Hemoglobin C,血红蛋白C（HbC）
+51226,Hemogloblin A,血红蛋白A（HbA）
+51227,Hemogloblin S,血红蛋白S（HbS）
+51228,Heparin,肝素
+51229,"Heparin, LMW",低分子肝素
+51230,HLA-DR,血液人白细胞抗原DR（HLA-DR）
+51231,Howell-Jolly Bodies,豪焦小体（Howell-Jolly小体）
+51233,Hypochromia,红细胞低色素性
+51234,Immunophenotyping,血液免疫分型
+51236,Inpatient Hematology/Oncology Smear,住院血液肿瘤科血涂片
+51237,INR(PT),凝血酶原时间国际标准化比值（INR）
+51238,Kappa,血液κ轻链
+51239,Lambda,血液λ轻链
+51243,Lupus Anticoagulant,狼疮抗凝物
+51244,Lymphocytes,淋巴细胞百分比
+51245,"Lymphocytes, Percent",淋巴细胞百分比
+51246,Macrocytes,大红细胞
+51247,MacroOvalocytes,大卵圆形红细胞
+51248,MCH,平均红细胞血红蛋白量（MCH）
+51249,MCHC,平均红细胞血红蛋白浓度（MCHC）
+51250,MCV,平均红细胞体积（MCV）
+51251,Metamyelocytes,晚幼粒细胞百分比
+51252,Microcytes,小红细胞
+51254,Monocytes,单核细胞百分比
+51255,Myelocytes,中幼粒细胞百分比
+51256,Neutrophils,中性粒细胞百分比
+51257,Nucleated Red Cells,有核红细胞比例
+51259,Other Cells,其他细胞百分比
+51260,Ovalocytes,卵圆形红细胞
+51261,Pappenheimer Bodies,帕彭海默小体（Pappenheimer小体）
+51263,Plasma Cells,浆细胞百分比
+51265,Platelet Count,血小板计数
+51266,Platelet Smear,涂片血小板检查
+51267,Poikilocytosis,红细胞形态不一
+51268,Polychromasia,嗜多色性红细胞
+51269,Promyelocytes,早幼粒细胞百分比
+51271,"Protein C, Functional",蛋白C活性
+51274,PT,凝血酶原时间（PT）
+51275,PTT,部分凝血活酶时间（PTT）
+51276,Quantitative G6PD,葡萄糖-6-磷酸脱氢酶（G6PD，定量）
+51277,RDW,红细胞分布宽度（RDW）
+51279,Red Blood Cells,红细胞计数
+51282,"Reticulocyte Count, Absolute",网织红细胞绝对计数
+51283,"Reticulocyte Count, Automated",网织红细胞计数（自动法）
+51287,Schistocytes,裂红细胞
+51288,Sedimentation Rate,红细胞沉降率（血沉）
+51292,Spherocytes,球形红细胞
+51294,Target Cells,靶形红细胞
+51296,Teardrop Cells,泪滴形红细胞
+51297,Thrombin,凝血酶时间（TT）
+51300,WBC Count,白细胞计数（WBC）
+51301,White Blood Cells,白细胞计数
+51305,CD117,骨髓免疫标志物（CD117）
+51306,CD11c,骨髓免疫标志物（CD11c）
+51307,CD13,骨髓免疫标志物（CD13）
+51309,CD14,骨髓免疫标志物（CD14）
+51310,CD15,骨髓免疫标志物（CD15）
+51313,CD19,骨髓免疫标志物（CD19）
+51314,CD2,骨髓免疫标志物（CD2）
+51315,CD20,骨髓免疫标志物（CD20）
+51319,CD3,骨髓免疫标志物（CD3）
+51320,CD33,骨髓免疫标志物（CD33）
+51321,CD34,骨髓免疫标志物（CD34）
+51323,CD4,骨髓免疫标志物（CD4）
+51324,CD41,骨髓免疫标志物（CD41）
+51325,CD45,骨髓免疫标志物（CD45）
+51326,CD5,骨髓免疫标志物（CD5）
+51328,CD56,骨髓免疫标志物（CD56）
+51331,CD64,骨髓免疫标志物（CD64）
+51332,CD7,骨髓免疫标志物（CD7）
+51333,CD71,骨髓免疫标志物（CD71）
+51334,CD8,骨髓免疫标志物（CD8）
+51336,Glyco A,骨髓项目（Glyco A，待核）
+51337,HLA-DR,骨髓人白细胞抗原DR（HLA-DR）
+51338,Immunophenotyping,骨髓免疫分型
+51340,Kappa,骨髓κ轻链
+51341,Lambda,骨髓λ轻链
+51369,"Hematocrit, Joint Fluid",关节液红细胞压积
+51373,"Joint Crystals, Number",关节液结晶数
+51375,Lymphocytes,关节液淋巴细胞百分比
+51376,Macrophage,关节液巨噬细胞百分比
+51379,Monocytes,关节液单核细胞百分比
+51382,Polys,关节液多形核细胞百分比
+51383,"RBC, Joint Fluid",关节液红细胞计数
+51386,Bands,其他体液杆状核中性粒细胞百分比
+51387,Basophils,其他体液嗜碱性粒细胞百分比
+51388,CD10,其他体液免疫标志物（CD10）
+51398,CD19,其他体液免疫标志物（CD19）
+51400,CD20,其他体液免疫标志物（CD20）
+51404,CD3,其他体液免疫标志物（CD3）
+51406,CD34,其他体液免疫标志物（CD34）
+51411,CD45,其他体液免疫标志物（CD45）
+51412,CD5,其他体液免疫标志物（CD5）
+51419,Eosinophils,其他体液嗜酸性粒细胞百分比
+51422,"Hematocrit, Other Fluid",其他体液红细胞压积
+51424,Immunophenotyping,其他体液免疫分型
+51425,Kappa,其他体液κ轻链
+51426,Lambda,其他体液λ轻链
+51427,Lymphocytes,其他体液淋巴细胞百分比
+51428,Macrophage,其他体液巨噬细胞百分比
+51429,Mesothelial cells,其他体液间皮细胞百分比
+51431,Monos,其他体液单核细胞百分比
+51434,Other Cell,其他体液其他细胞百分比
+51436,Polys,其他体液多形核细胞百分比
+51438,"RBC, Other Fluid",其他体液红细胞计数
+51444,Eosinophils,胸腔积液嗜酸性粒细胞百分比
+51446,Lymphocytes,胸腔积液淋巴细胞百分比
+51447,Macrophages,胸腔积液巨噬细胞百分比
+51448,Mesothelial Cells,胸腔积液间皮细胞百分比
+51450,Monos,胸腔积液单核细胞百分比
+51453,Other,胸腔积液其他细胞百分比
+51454,Plasma Cells,胸腔积液浆细胞百分比
+51455,Polys,胸腔积液多形核细胞百分比
+51457,"RBC, Pleural",胸腔积液红细胞计数
+51460,"Blood, Occult",粪便隐血
+51462,Amorphous Crystals,尿无定形结晶
+51463,Bacteria,尿细菌
+51464,Bilirubin,尿胆红素
+51466,Blood,尿潜血
+51469,Calcium Oxalate Crystals,尿草酸钙结晶
+51474,Eosinophils,尿嗜酸性粒细胞
+51476,Epithelial Cells,尿上皮细胞
+51478,Glucose,尿糖
+51479,Granular Casts,尿颗粒管型
+51482,Hyaline Casts,尿透明管型
+51484,Ketone,尿酮体
+51486,Leukocytes,尿白细胞（定性）
+51487,Nitrite,尿亚硝酸盐
+51489,NonSquamous Epithelial Cell,尿非鳞状上皮细胞
+51491,pH,尿液酸碱度（尿常规，pH）
+51492,Protein,尿蛋白
+51493,RBC,尿红细胞
+51497,Renal Epithelial Cells,尿肾上皮细胞
+51498,Specific Gravity,尿比重
+51501,Transitional Epithelial Cells,尿移行上皮细胞
+51503,Triple Phosphate Crystals,尿磷酸铵镁结晶
+51505,Uric Acid Crystals,尿酸结晶
+51506,Urine Appearance,尿液外观
+51508,Urine Color,尿液颜色
+51510,"Urine Crystals, Other",尿其他结晶
+51512,Urine Mucous,尿黏液
+51513,Urine Specimen Type,尿液标本类型
+51514,Urobilinogen,尿胆原
+51515,Waxy Casts,尿蜡样管型
+51516,WBC,尿白细胞计数
+51518,WBC Clumps,尿白细胞团
+51519,Yeast,尿酵母菌
+51564,ARCH-1,血液生化项目（ARCH-1，待核）
+51598,Cytomegalovirus Viral Load,巨细胞病毒载量
+51613,eAG,估算平均血糖（eAG）
+51625,Free Kappa,血中游离κ轻链
+51626,Free Kappa/Free Lambda Ratio,血中游离κ轻链与游离λ轻链比值
+51627,Free Lambda,血中游离λ轻链
+51651,Hepatitis C Viral Load,丙型肝炎病毒载量
+51654,HIV 1 Viral Load,人类免疫缺陷病毒1型（HIV-1）载量
+51657,HPE1,血液生化项目（HPE1，待核）
+51658,HPE2,血液生化项目（HPE2，待核）
+51659,HPE3,血液生化项目（HPE3，待核）
+51660,HPE4,血液生化项目（HPE4，待核）
+51663,HPE7,血液生化项目（HPE7，待核）
+51678,L,血液生化项目（L，待核）
+51706,Problem Specimen,问题标本
+51722,RFXLDLM,低密度脂蛋白胆固醇（RFXLDLM，待核）
+51732,STX1,血液生化项目（STX1，待核）
+51733,STX2,血液生化项目（STX2，待核）
+51734,STX3,血液生化项目（STX3，待核）
+51735,STX4,血液生化项目（STX4，待核）
+51736,STX5,血液生化项目（STX5，待核）
+51737,STX6,血液生化项目（STX6，待核）
+51748,Treponema pallidum (Syphilis) Ab,梅毒螺旋体抗体
+51749,Treponema pallidum (syphilis) value,梅毒螺旋体抗体检测值
+51752,Voided Specimen,血液生化标本状态（Voided Specimen，待核）
+51763,EE2,血液生化项目（EE2，待核）
+51772,PAN3,血液生化项目（PAN3，待核）
+51790,"Glucose, CSF",脑脊液葡萄糖
+51802,"Total Protein, CSF",脑脊液总蛋白
+51839,Anat Path Hold,其他体液解剖病理留样
+51846,Chlamydia trachomatis,其他体液沙眼衣原体
+51865,Influenza A by PCR,其他体液甲型流感病毒核酸检测（PCR）
+51873,Influenza B by PCR,其他体液乙型流感病毒核酸检测（PCR）
+51879,Neisseria gonorrhoeae,其他体液淋病奈瑟菌
+51899,Trichomonas vaginalis,其他体液阴道毛滴虫
+51903,PAN1,其他体液生化项目（PAN1，待核）
+51904,PAN2,其他体液生化项目（PAN2，待核）
+51945,Norovirus Genogroup I,粪便诺如病毒第Ⅰ基因群（GI）
+51946,Norovirus Genogroup II,粪便诺如病毒第Ⅱ基因群（GII）
+51972,Chlamydia trachomatis,尿沙眼衣原体
+51980,Fentanyl,尿芬太尼
+51986,Neisseria gonorrhoeae,尿淋病奈瑟菌
+51989,Oxycodone,尿羟考酮
+52004,UTX1,尿液生化项目（UTX1，待核）
+52005,UTX2,尿液生化项目（UTX2，待核）
+52006,UTX3,尿液生化项目（UTX3，待核）
+52007,UTX4,尿液生化项目（UTX4，待核）
+52008,UTX5,尿液生化项目（UTX5，待核）
+52009,UTX6,尿液生化项目（UTX6，待核）
+52010,UTX7,尿液生化项目（UTX7，待核）
+52012,UTX9,尿液生化项目（UTX9，待核）
+52014,Voided Specimen,尿液生化标本状态（Voided Specimen，待核）
+52018,PAN1,尿液生化项目（PAN1，待核）
+52020,UTX10,尿液生化项目（UTX10，待核）
+52023,Assist/Control,辅助/控制通气
+52024,"Creatinine, Whole Blood",全血肌酐
+52026,Estimated GFR (MDRD equation),估算肾小球滤过率（血气，MDRD公式）
+52033,Specimen Type,标本类型
+52036,Voided Specimen,血气标本状态（Voided Specimen，待核）
+52065,"Total Nucleated Cells, Ascites",腹水有核细胞总数
+52069,Absolute Basophil Count,嗜碱性粒细胞绝对计数
+52073,Absolute Eosinophil Count,嗜酸性粒细胞绝对计数
+52074,Absolute Monocyte Count,单核细胞绝对计数
+52075,Absolute Neutrophil Count,中性粒细胞绝对计数
+52111,Echinocytes,海胆形红细胞
+52123,"G6PD, Qualitative",葡萄糖-6-磷酸脱氢酶（G6PD，定性）
+52135,Immature Granulocytes,未成熟粒细胞百分比
+52171,RBC Morphology,红细胞形态
+52172,RDW-SD,红细胞分布宽度标准差（RDW-SD）
+52195,Voided Specimen,血液学标本状态（Voided Specimen，待核）
+52220,wbcp,血液学项目（wbcp，待核）
+52264,Lymphs,脑脊液淋巴细胞百分比
+52266,Macrophage,脑脊液巨噬细胞百分比
+52272,Monocytes,脑脊液单核细胞百分比
+52281,Polys,脑脊液多形核细胞百分比
+52285,"RBC, CSF",脑脊液红细胞计数
+52286,"Total Nucleated Cells, CSF",脑脊液有核细胞总数
+52312,"Total Nucleated Cells, Joint",关节液有核细胞总数
+52369,"Total Nucleated Cells, Other",其他体液有核细胞总数
+52391,"Total Nucleated Cells, Pleural",胸腔积液有核细胞总数
+52419,Voided Specimen,尿常规标本状态（Voided Specimen，待核）
+52425,XUCU,尿常规项目（XUCU，待核）
+52427,UCU2,尿常规项目（UCU2，待核）
+52769,Absolute Lymphocyte Count,淋巴细胞绝对计数
+52955,CD10,骨髓免疫标志物（CD10）
+53153,HIV Screen,人类免疫缺陷病毒（HIV）筛查

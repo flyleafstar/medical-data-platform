@@ -1,55 +1,75 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { ImageReport, LinkedReport, type Reading, type ReportScope } from "./ImageReport";
 import { Pager } from "../projects/shared";
 import { IconImages } from "../components/Icons";
 import { SeriesSwitch } from "../components/source/SeriesSwitch";
 import { phaseName } from "../components/oncology/ClinicalEvents";
-import { Slice } from "../components/oncology/Imaging";
+import { Slice, StageEvidence, type Stage } from "../components/oncology/Imaging";
 import type { SourceImage } from "../types/cdm";
 import type { ImagingSeries } from "../types/oncology";
 import { count } from "../types/batches";
 import "../styles/oncology.css";
 import "../components/source/source.css";
 import "../styles/images.css";
+import "../styles/evidence.css";
 
 const DicomReader=lazy(()=>import("../components/source/DicomReader"));
 const SlideReader=lazy(()=>import("../components/source/SourceViewer").then(m=>({default:m.SlideReader})));
-type Scan=ImagingSeries | {seriesKey:string;modality:string;sequence:string;frames:number;available:boolean;copy:boolean};
-export type Exam={split?:string;id:string;person:string;date:string;episode?:string;journey?:boolean;series:Scan[];image?:SourceImage};
+type Scan=(ImagingSeries | {seriesKey:string;modality:string;sequence:string;frames:number;available:boolean;copy:boolean}) & {modalityLabel?:string};
+export type Exam={stage?:Stage;slideBatch?:string;split?:string;id:string;person:string;date:string;episode?:string;journey?:boolean;series:Scan[];image?:SourceImage};
 export type Gallery={counts:Record<string,number>;modalities:Record<string,number>;
   table:{rows:Exam[];page:number;size:number;total:number}};
-const title=(e:Exam)=>e.image?(e.image.tiled?"分层切片":"图像页"):Array.from(new Set(e.series.map(s=>s.modality))).join(" / ");
+const title=(e:Exam)=>e.image?(e.image.tiled?"分层切片":"图像页"):Array.from(new Set(e.series.map(s=>s.modalityLabel||s.modality))).join(" / ");
 const when=(e:Exam)=>phaseName[e.date]?e.date+" · "+phaseName[e.date]:e.date||"日期未提供";
 
 type Action=(exam:Exam,series?:string)=>ReactNode;
 const groups:Record<string,string>={TRAIN:"训练集",VAL:"验证集",TEST:"测试集"};
 
-export function ImagePreview({exam:e,kind="",initial,action}:{exam:Exam;kind?:string;initial?:string;action?:Action}){
+type Preview={exam:Exam;kind?:string;initial?:string;action?:Action;compact?:boolean;report?:Reading|ReportScope;onSeries?:(id:string)=>void};
+export function ImagePreview({exam:e,kind="",initial,action,compact=false,report,onSeries}:Preview){
   const all=e.series;
   const [key,pick]=useState(initial||"");
   const s=all.find(x=>x.seriesKey===key)??all.find(x=>x.modality===kind&&x.available)??all.find(x=>x.modality===kind)
     ??all.find(x=>x.available)??all[0];
   const i=all.indexOf(s);
   const seg=all.filter(v=>v.modality==="SEG").length;
+  const viewer=<Suspense fallback={<p role="status">正在加载阅片组件…</p>}>
+    {e.image?<SlideReader image={e.image} key={e.id}/>:!s.available?
+      <p className="film-index">当前仅有序列信息，没有可核对的原片。</p>:
+      "exam" in s?<div className="onc-solo"><Slice series={s} pane="当前序列"/></div>:
+      <DicomReader series={s.seriesKey} key={s.seriesKey}/>}
+  </Suspense>;
   return <section className="film-view src-preview">
-    <div className="sp-between"><div><h2>{title(e)}　{when(e)}</h2><small>{e.person}{e.split&&" · "+groups[e.split]}</small></div>
+    {!compact&&<div className="sp-between"><div><h2>{title(e)}　{when(e)}</h2><small>{e.person}{e.split&&" · "+groups[e.split]}</small></div>
       {action?.(e,s?.seriesKey)}
-    </div>
+    </div>}
     {s&&<>
-      <div className="film-caption"><strong>本次检查共 {all.length} 个序列</strong>
+      {!compact&&<div className="film-caption"><strong>本次检查共 {all.length} 个序列</strong>
         {!!seg&&<span>{all.length-seg} 个影像 · {seg} 个分割</span>}
         <span>{count(all.reduce((n,v)=>n+v.frames,0))} 帧合计</span>
         <span>{!s.available?"仅有索引":s.modality==="SEG"?"研究分割掩膜":"copy" in s&&s.copy?"已登记原片 · 脱敏副本已核准":"已登记原片"}</span>
-      </div>
-      {all.length===1?<p className="film-single">{s.modality} · {s.sequence}</p>:<SeriesSwitch index={i} pick={j=>pick(all[j].seriesKey)}
-        labels={all.map(v=>[v.modality,v.sequence!==v.modality?v.sequence:"",count(v.frames)+" 帧",v.available?"":"仅索引"].filter(Boolean).join(" · "))}/>}
+      </div>}
+      {all.length===1?(!compact&&<p className="film-single">{s.modalityLabel||s.modality} · {s.sequence}</p>):<SeriesSwitch index={i} pick={j=>{pick(all[j].seriesKey);onSeries?.(all[j].seriesKey);}}
+        labels={all.map(v=>[v.modalityLabel||v.modality,v.sequence!==v.modality&&v.sequence!==v.modalityLabel?v.sequence:"",count(v.frames)+" 帧",v.available?"":"仅索引"].filter(Boolean).join(" · "))}/>}
     </>}
-    <Suspense fallback={<p role="status">正在加载阅片组件…</p>}>
-      {e.image?<SlideReader image={e.image} key={e.id}/>:!s.available?
-        <p className="film-index">当前仅有序列信息，没有可核对的原片。</p>:
-        "exam" in s?<div className="onc-solo"><Slice series={s} pane="当前序列"/></div>:
-        <DicomReader series={s.seriesKey} key={s.seriesKey}/>}
-    </Suspense>
-    <p>{s?.modality==="SEG"?"当前显示研究分割掩膜，可切换到 MR 序列对照。":"原件仅供授权核对，像素可能含文字。"}{e.episode?" 日期已平移。":""}</p>
+    {s&&"exam" in s?<div className="film-pair">
+      <div>{viewer}</div><StageEvidence series={s} reading={e.stage}/>
+    </div>:e.image?<div className="film-pair">
+      <div>{viewer}</div>
+      <aside className="ev-stage" aria-label="图像来源依据">
+        <b>{e.image.tiled?"分层切片":"图像页"} · 第 {e.image.pageNumber} / {e.image.pageCount} 页</b>
+        <strong>{e.image.widthPx} × {e.image.heightPx} 像素</strong>
+        <span>图像编号 {e.image.slideId}</span>
+        {e.episode&&<span>事件编号 {e.episode}</span>}
+        {e.slideBatch&&<span>接入批次 {e.slideBatch}</span>}
+        <span>当前没有可核实配对的病理报告。图像页与同日文书分开保留。</span>
+      </aside>
+    </div>:s&&report?<div className="film-pair">
+      <div>{viewer}</div>
+      {"kind" in report?<ImageReport key={s.seriesKey} data={report} sequence={i+1}/>:
+        <LinkedReport key={[report.tenantId,report.version,report.batchId,s.seriesKey].join("/")} scope={report} series={s.seriesKey}/>}
+    </div>:viewer}
+    {!compact&&<p>{s?.modality==="SEG"?"当前显示研究分割掩膜，可切换到 MR 序列对照。":"原件仅供授权核对，像素可能含文字。"}{e.episode?" 日期已平移。":""}</p>}
   </section>;
 }
 
@@ -60,7 +80,7 @@ export function ImageMode({preview,change,slides=false}:{preview:boolean;change:
   </div>;
 }
 
-export function ImagePanel({data,kind,change,action,initial}:{data:Gallery;initial?:string;kind:string;change:(kind:string,page:number)=>void;action?:Action}){
+export function ImagePanel({data,kind,change,action,initial,report}:{data:Gallery;report?:ReportScope;initial?:string;kind:string;change:(kind:string,page:number)=>void;action?:Action}){
   const [selected,choose]=useState("");
   const grid=useRef<HTMLDivElement>(null);
   const list=useRef<HTMLElement>(null);
@@ -108,7 +128,7 @@ export function ImagePanel({data,kind,change,action,initial}:{data:Gallery;initi
         </button>)}</div>
         <Pager page={t.page} size={t.size} total={t.total} onPage={n=>go(kind,n)}/>
       </section>
-      <ImagePreview key={exam.id+":"+kind} exam={exam} kind={kind} initial={initial} action={action}/>
+      <ImagePreview key={exam.id+":"+kind} exam={exam} kind={kind} initial={initial} action={action} report={report}/>
     </div>}
   </div>;
 }

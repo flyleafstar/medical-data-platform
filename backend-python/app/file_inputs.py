@@ -91,7 +91,7 @@ def _cell(value, number_format=""):
     return str(value).strip()
 
 
-def _sheet_data(sheet_title, rows, remaining, header=1):
+def _sheet_data(sheet_title, rows, remaining, header=1, line_numbers=None):
     headers = None
     data = []
     for line_number, row in enumerate(rows, 1):
@@ -109,10 +109,12 @@ def _sheet_data(sheet_title, rows, remaining, header=1):
             if any(row[len(headers):]):
                 raise ValueError(f"工作表第 {line_number} 行有无表头的值")
             data.append(dict(zip(headers, row + [""] * max(0, len(headers)-len(row)))))
+            if line_numbers is not None:
+                line_numbers.setdefault(sheet_title, []).append(line_number)
     return sheet_title, headers or [], data
 
 
-def read_workbook(raw, ext, expanded_budget=MAX_BYTES, header=1):
+def read_workbook(raw, ext, expanded_budget=MAX_BYTES, header=1, line_numbers=None):
     """Yield each sheet separately. Never guess a missing formula result."""
     remaining = MAX_CELLS
     try:
@@ -132,7 +134,7 @@ def read_workbook(raw, ext, expanded_budget=MAX_BYTES, header=1):
                             if any(c.data_type in ("f", "e") for c in row):
                                 raise ValueError("Excel 含公式或错误值，请转为静态数值后上传")
                             yield [_cell(c.value, c.number_format or "") for c in row]
-                    title, headers, rows = _sheet_data(sheet.title, lines(), remaining, header)
+                    title, headers, rows = _sheet_data(sheet.title, lines(), remaining, header, line_numbers)
                     remaining -= len(headers) * (len(rows) + 1)
                     if headers:
                         yield title, headers, rows
@@ -155,7 +157,7 @@ def read_workbook(raw, ext, expanded_budget=MAX_BYTES, header=1):
                                 fmt = book.format_map[book.xf_list[c.xf_index].format_key].format_str
                                 row.append(_cell(v, fmt))
                             yield row
-                    result = _sheet_data(sheet.name, lines(), remaining, header)
+                    result = _sheet_data(sheet.name, lines(), remaining, header, line_numbers)
                     remaining -= sheet.nrows * sheet.ncols
                     if result[1]:
                         yield result
@@ -295,11 +297,11 @@ def group_manifest(entries):
             continue
         if key not in result:
             result[key] = {**entry, "rowCount": 0, "headers": [], "unmappedColumns": [], "sheets": [], "detail": ""}
-            for field in ("sheet", "fieldMapping", "templateId"):
+            for field in ("sheet", "fieldMapping", "templateId", "tableIndex", "headerRow"):
                 result[key].pop(field, None)
         record = result[key]
         record["sheets"].append({"name": entry["sheet"], "modality": entry["modality"], "rowCount": entry["rowCount"],
-                                 **{k: entry[k] for k in ("fieldMapping", "templateId") if k in entry}})
+                                 **{k: entry[k] for k in ("fieldMapping", "templateId", "tableIndex", "headerRow") if k in entry}})
         record["rowCount"] += entry["rowCount"]
         if record["modality"] != entry["modality"]:
             record["modality"] = "MULTI"

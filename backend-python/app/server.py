@@ -739,7 +739,12 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
             if m:
                 pacs_id = unquote(m.group(1))
                 q_tid = tid
-                self._send_envelope(get_pacs_series_viewer_metadata(service.db, q_tid, pacs_id))
+                metadata = get_pacs_series_viewer_metadata(service.db, q_tid, pacs_id)
+                if qs.get("preview") == ["1"]:
+                    from app.dicom_input import is_mosaic
+                    metadata.update(manufacturer="", modelName="", protocolName="",
+                                    imageType="MOSAIC" if is_mosaic(metadata) else "")
+                self._send_envelope(metadata)
                 return
             m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/(?:dicom|preview)", path)
             if m:
@@ -753,7 +758,15 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                     ).fetchone()
                 if p_row is None:
                     raise RequestError(404, "未找到该影像序列")
-                dcm_bytes = get_or_build_series_dicom_bytes(service.db, q_tid, p_row, slice_idx)
+                if path.endswith("/preview"):
+                    from app.dicom_input import _read, _render_frame, indexed_frame
+                    if p_row["frame_index_json"] != "[]":
+                        dcm_bytes = indexed_frame(service.db, tid, p_row, slice_idx, preview=True)
+                    else:
+                        raw = get_or_build_series_dicom_bytes(service.db, tid, p_row, slice_idx)
+                        dcm_bytes = _render_frame(_read(raw), 0, tid)
+                else:
+                    dcm_bytes = get_or_build_series_dicom_bytes(service.db, tid, p_row, slice_idx)
                 self._send_binary_inline(dcm_bytes, "application/dicom")
                 return
             m = re.fullmatch(r"/api/v1/pathology/slides/([^/]+)/(?:image|tiles/(\d+)/(\d+)/(\d+))", path)

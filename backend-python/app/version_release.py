@@ -6,7 +6,7 @@ import json
 import zipfile
 import zlib
 
-from app import snapshots
+from app import project_labels, snapshots
 from app.batch_service import conflict, page_of
 from app.crypto_utils import now_str
 from app.dataset_service import list_research_datasets
@@ -95,6 +95,8 @@ def load(ctl, key, *, published=True, index=None, preview=False):
         rows = project_rows(idx,keep,scope,selection,criteria["criteria"],criteria["sources"],keep)
     if {ep["episodeId"]:snapshots.digest(snapshots.encoded(ep)) for ep in rows} != manifest["rows"]:
         conflict("已选记录发生更正、撤回或归属变化，请核对后另存新版")
+    if preview and selection["domain"] == "labs":
+        ds["_labContext"] = (frozen, manifest["basis"])
     fields = criteria["selection"]["fields"]
     data = [{f:row[f] for f in fields} for ep in frozen for row in ep["_selected"].values()]
     return ds, data
@@ -159,7 +161,9 @@ def handle(ctl, route, body):
         ctl.audit("DATASET_OPEN",key,{"revision":row["revision"], "page":body.get("page",1)})
         if selection["domain"]=="analysis":
             return research_table.view(ctl,ds["_entries"],selection,body,key)
-        return {**page_of(rows,body),"fields":fields,**({"previewCopies":True} if preview else {})}
+        page = page_of(rows, body)
+        labels = project_labels.page(selection, page, *ds.get("_labContext", ()))
+        return {**page, "fields": fields, **labels, **({"previewCopies": True} if preview else {})}
     if row["revision"] != positive_int(body,"revision",2**63-1):
         conflict("此版本已处理，请刷新")
     comment = required_text(body,"comment")

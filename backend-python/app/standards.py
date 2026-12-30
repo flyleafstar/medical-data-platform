@@ -8,7 +8,9 @@ import re
 
 from app import mapping_knowledge, mapping_library, mimic_loinc, terminology
 from app.governance import RequestError, required_text, utc_now
+from app.batch_index import fingerprint
 from app.lab_reference import references, valid_loinc
+from app.clinical_labels import lab_name
 
 SYSTEMS = {
     "CONDITION": ("ICD-10", r"[A-Z][0-9]{2}[A-Za-z0-9]{0,4}(?:\.[A-Za-z0-9]{1,12})?"),
@@ -49,6 +51,14 @@ def approved(conn, tid):
             result.pop(key, None)
         else:
             result[key] = {**item, "id": revision}
+    # 已核映射只覆盖原检测条件。条件变化后保留审批历史，读视图停止套用。
+    checked = {term_key(tid, *k): dict(zip(FIELDS, k)) for k, v in result.items() if v.get("conditionProof")}
+    if checked:
+        contexts(conn, tid, checked)
+        for item in checked.values():
+            k = tuple(item[field] for field in FIELDS)
+            if item.get("conditionProof") != result[k]["conditionProof"]:
+                del result[k]
     return result
 
 
@@ -58,25 +68,40 @@ def term_key(tid, domain, batch, local, raw, unit=""):
     return hashlib.sha256(json.dumps([tid, domain, batch, local, raw, unit]).encode()).hexdigest()
 
 
-def contexts(ctl, terms):
+def contexts(conn, tid, terms):
+    """同批同原码作为冲突边界，不能先按原名或单位拆开而隐去冲突。"""
     from app.incremental import lab_context
-    context = lab_context(ctl.conn, ctl.tid)
-    if not context:
-        return
-    profiles = defaultdict(set)
-    for key, batch, code, name, unit in ctl.conn.execute("""SELECT lab_id,batch_id,local_code,local_name,unit
-            FROM raw_labs WHERE tenant_id=? AND batch_id GLOB 'DELTA_*'""", (ctl.tid,)):
-        attrs = context.get(key, {})
-        profiles[term_key(ctl.tid, "MEASUREMENT_LIS", batch, code, name, unit)].add(
-            (attrs.get("specimen", ""), attrs.get("method", "")))
-    for key, variants in profiles.items():
-        if key not in terms:
+    context = lab_context(conn, tid)
+    groups = defaultdict(set)
+    for key, batch, code, name, unit, native in conn.execute("""
+            SELECT lab_id,batch_id,local_code,local_name,unit,loinc_code
+            FROM raw_labs WHERE tenant_id=?""", (tid,)):
+        if not code:
             continue
-        if len(variants) > 1:
-            terms[key].update(mixed=True, warning="同批同码的标本或方法不一致，须分批核实")
-        else:
-            spec, method = next(iter(variants))
-            terms[key].update(sourceSpecimen=spec, sourceMethod=method)
+        attrs = context.get(key, {})
+        source = attrs.get("labSource", "")
+        groups[batch,code].add((name, unit, attrs.get("specimen", ""), attrs.get("method", ""),
+                                source, native if native and native!="LOINC-UNMAPPED" else ""))
+    for t in terms.values():
+        if t["domain"]!="MEASUREMENT_LIS" or t.get("mimic"):
+            continue
+        variants = groups.get((t["batchId"], t["localCode"]))
+        if not variants:
+            continue
+        if len(variants)>1:
+            labels = ("名称", "单位", "标本", "方法", "来源", "来源标准码")
+            split = [k for k,values in zip(labels, zip(*variants)) if len(set(values))>1]
+            t.update(mixed=True, splitBy=split, conditionCount=len(variants),
+                     warning="同批同码的" + "、".join(split) + "不一致，须按差异条件拆分批次后重新核对")
+            continue
+        profile, = variants
+        name, unit, specimen, method, source, _ = profile
+        if (name, unit) != (t["rawName"], t["unit"]):
+            continue
+        t.update(sourceSpecimen=specimen, sourceMethod=method,
+                 conditionProof=fingerprint([tid, t["batchId"], t["localCode"], profile]))
+        if source:
+            t["labSource"] = source
 
 
 def suggest(terms):
@@ -106,6 +131,8 @@ def inventory(ctl, features=None):
             continue
         item = dict(zip(FIELDS, identity))
         item.update(key=key, system=SYSTEMS[domain][0], count=count, revision=0, history=[])
+        if domain=="MEASUREMENT_LIS":
+            item["displayName"] = lab_name(local, raw, mimic=bool(mimic))
         if code:
             item["native"] = {"stdCode": code, "stdName": name or raw}
         if mimic:
@@ -114,10 +141,10 @@ def inventory(ctl, features=None):
             batches[batch][local, raw, unit] = item
         terms[key] = item
     source += mimic_loinc.annotate(ctl, batches)
-    contexts(ctl, terms)
+    contexts(ctl.conn, ctl.tid, terms)
     groups = defaultdict(list)
     for item in terms.values():
-        if item["localCode"] and item["domain"] != "PACS_PROTOCOL":
+        if item["localCode"] and item["domain"] != "PACS_PROTOCOL" and not item.get("mixed"):
             groups[(item["batchId"], item["domain"], item["localCode"])].append(item)
     for group in groups.values():
         reasons = []
@@ -153,6 +180,11 @@ def inventory(ctl, features=None):
         elif row["status"] == "PENDING":
             item["pending"] = change
             item["canReview"] = ctl.actor.reviewer and row["author"] != ctl.actor.id
+    for term in terms.values():
+        active = term.get("active") or {}
+        if active.get("conditionProof") and active["conditionProof"] != term.get("conditionProof"):
+            term["warning"] = term.get("warning") or "原映射的检测条件已变化，暂停套用，请撤销后重新核对"
+            term["suspended"] = True
     capacities = mapping_library.annotate(terms)
     if features is not None:
         features.update(capacities)
@@ -185,7 +217,18 @@ def proposal(term, entry, ctl=None):
     if action != "MAP":
         raise RequestError(400, "只能撤回当前生效的人工映射")
     if term.get("mixed"):
-        raise RequestError(409, "同批存在不同标本或方法，不能共用一项映射")
+        raise RequestError(409, term.get("warning") or "同批检测条件不一致，请拆分后核对")
+    lab = term["domain"] == "MEASUREMENT_LIS" and not term.get("mimic")
+    if lab:
+        if term.get("warning") or term.get("native") or term.get("knowledge",{}).get("state")=="CONFLICT":
+            raise RequestError(409, term.get("warning") or "已有来源声明或冲突，请先核实")
+        if (not term.get("conditionProof") or not term.get("sourceSpecimen") or not term.get("sourceMethod")
+                or term["sourceSpecimen"].startswith("待核") or term["sourceMethod"].startswith("待核")
+                or not term.get("ucum") or not term["rawName"]):
+            raise RequestError(409, "缺少可核实的名称、标本、方法或单位")
+        if "conditionProof" in entry and entry["conditionProof"] != term["conditionProof"]:
+            raise RequestError(409, "来源检测条件已变化，请重新核对")
+        result.update(conditionProof=term["conditionProof"], reviewRows=term["count"])
     if "priorId" in entry:
         mapping_knowledge.check(term, entry)
         result.update(priorId=entry["priorId"], priorBatch=term["prior"]["batchId"])
@@ -201,10 +244,18 @@ def proposal(term, entry, ctl=None):
         result.update(mapping_library.lookup(term, entry, ctl))
     elif "editionId" in entry:
         result.update(terminology.lookup(term["domain"], entry))
+        if lab and (result["system"]!="LOINC" or not result["method"] or not result["specimen"]
+                    or result["stdName"].casefold()!=term["rawName"].casefold()
+                    or mapping_library.ucum(result["standardUnit"])!=term["ucum"]):
+            raise RequestError(409, "请核对版本词典中的名称、标本、方法与单位")
         for source, key, label in (("sourceSpecimen", "specimen", "标本"), ("sourceMethod", "method", "方法")):
             if term.get(source) and result[key] and term[source].casefold() != result[key].casefold():
                 raise RequestError(400, label + "与词典不一致，不能直接映射")
     else:
+        if lab:
+            candidate = term.get("candidate") or {}
+            if not candidate or any(entry.get(k) != candidate[k] for k in ("stdCode", "stdName", "version")):
+                raise RequestError(409, "检验映射缺少匹配的版本词典依据，请从当前候选核对")
         code = required_text(entry, "stdCode", 1, 64)
         check = term.get("assessment")
         if check and code == check["reference"] and check["refStatus"] in ("DEPRECATED", "DISCOURAGED"):
@@ -315,7 +366,7 @@ def report(ctl, terms, keys):
     for key in keys:
         term = terms[key]
         active = term.get("active") or {}
-        tip = term.get("warning")
+        tip = term.get("warning") or term.get("caution")
         assessment = term.get("assessment")
         candidate = term.get("candidate") if assessment else None
         details = [""] * len(extra)
@@ -460,6 +511,15 @@ def handle(ctl, route, body):
             raise RequestError(400, "请选择通过或退回")
         reason = required_text(body, "reason", 2)
         for key, change in changes.items():
+            if status == "APPROVED" and change["action"] == "MAP" and terms[key]["domain"] == "MEASUREMENT_LIS":
+                t = terms[key]
+                if not t.get("mimic") and (not t.get("conditionProof") or t.get("mixed") or t.get("warning")
+                        or t["conditionProof"] != change.get("conditionProof") or t["count"] != change.get("reviewRows")):
+                    raise RequestError(409, "来源检测条件或范围已变化，请退回后重新核对")
+                if not t.get("mimic") and not change.get("editionId"):
+                    candidate = t.get("candidate") or {}
+                    if any(change.get(k) != candidate.get(k) for k in ("stdCode", "stdName", "version")):
+                        raise RequestError(409, "手填检验映射与当前版本词典不一致，请退回后重新核对")
             if status == "APPROVED" and change.get("stalePreset"):
                 raise RequestError(409, "送审所用的项目规则已停用，请退回后重新试跑")
             if status == "APPROVED" and change.get("editionId"):

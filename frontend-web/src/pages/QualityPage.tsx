@@ -1,3 +1,4 @@
+import { outcomes, type Coverage } from "../governance/model";
 import { useGovernanceScope } from "../components/GovernanceScope";
 import React, { useEffect, useState } from "react";
 import { OcrReview } from "../components/source/OcrReview";
@@ -11,8 +12,8 @@ import { useLedger } from "../components/Ledger";
 import type { QcIssueRecord, QcRule, MultimodalEpisode, EmrStructuredNote } from "../types/cdm";
 
 type QualityTab = "rules" | "issues";
-type Check = { ruleCode:string; ruleName:string; targetDomain:string; hits:number; records:number; events:number };
-type Preview = { version:number; checks:Check[] };
+type Check = Coverage & { condition?:string; ruleCode:string; ruleName:string; targetDomain:string; hits:number; records:number; events:number };
+type Preview = { version:number; edition:string; checks:Check[]; builtins:Check[]; configured?:boolean };
 
 export const QualityPage: React.FC = () => {
   const scope = useGovernanceScope();
@@ -42,29 +43,27 @@ export const QualityPage: React.FC = () => {
   }, [refreshTrigger]);
 
   const handleToggleRule = async (rule: QcRule) => {
-    const nextEnabled = !rule.enabled;
-    await governanceClient.saveQcRule({ ruleCode:rule.ruleCode, enabled:nextEnabled });
+    if (!rule.enabled) return previewRules(rule.ruleCode);
+    await governanceClient.saveQcRule({ ruleCode:rule.ruleCode, enabled:false });
     bumpRefresh();
-    notify(
-      `质控规则 ${rule.ruleCode} 已${nextEnabled ? "启用" : "停用"}`,
-      nextEnabled ? "success" : "warning"
-    );
+    notify(`质控规则 ${rule.ruleCode} 已停用`, "warning");
   };
 
-  async function previewRules() {
+  async function previewRules(existing?:string) {
     setSaving(true);
     try {
       const data = await governanceClient.data<Preview>("qc/preview");
-      const checks = data.checks.filter(c=>!rules.some(r=>r.ruleCode===c.ruleCode));
-      if (!checks.length) return notify("所有本地检查均已配置");
-      setPreview({...data,checks}); setSelected(checks[0].ruleCode); setBlock(false);
+      const checks = existing ? [...data.builtins,...data.checks].filter(c=>c.ruleCode===existing) :
+        data.checks.filter(c=>!rules.some(r=>r.ruleCode===c.ruleCode));
+      if (!checks.length) return notify(existing?"检查已变化，请刷新":"所有本地检查均已配置");
+      setPreview({...data,checks,configured:!!existing}); setSelected(checks[0].ruleCode); setBlock(false);
     } finally { setSaving(false); }
   }
   async function enableRule() {
     if (!preview) return;
     setSaving(true);
     try {
-      await governanceClient.saveQcRule({ruleCode:selected, expectedVersion:preview.version,
+      await governanceClient.saveQcRule(preview.configured?{ruleCode:selected,enabled:true}:{ruleCode:selected, expectedVersion:preview.version,
         severity:block?"BLOCKER":"WARNING", enabled:true});
       bumpRefresh(); setPreview(undefined); setRuleFilter(selected); setIssueStatusFilter("ALL"); setActiveTab("issues");
       notify("规则已启用，质控结果已更新", "success");
@@ -124,7 +123,7 @@ export const QualityPage: React.FC = () => {
         <div>
           <h1 className="page-title">质量校验</h1>
           <p className="page-desc">
-            本地按启用的内置规则检查适用记录。扫描件需要另行核对，未入库的记录不计入通过数。
+            工单数按规则的开单方式统计。多条命中记录可能合并为一张工单，未阻断不代表所有规则均可判定。
           </p>
         </div>
         <div className="page-actions">
@@ -196,7 +195,7 @@ export const QualityPage: React.FC = () => {
           <div className="panel-header">
             <div>
               <h2 className="panel-title">质控规则</h2>
-              <span className="panel-subtitle">新建规则可先预检。旧版自定义表达式只保留配置，不计入可执行规则。</span>
+              <span className="panel-subtitle">启用前预检可判定范围。下表保留原始配置，旧版自定义表达式不执行。</span>
             </div>
             <div className="toolbar-group">
               <select
@@ -224,7 +223,7 @@ export const QualityPage: React.FC = () => {
                     <th>规则名称与表达式</th>
                     <th>运行方式</th>
                     <th>严重级别</th>
-                    <th>命中次</th>
+                    <th>工单数</th>
                     <th>启用状态</th>
                   </tr>
                 </thead>
@@ -278,7 +277,7 @@ export const QualityPage: React.FC = () => {
                           <button
                             type="button"
                             role="switch"
-                            disabled={!canEdit||Boolean(scope.id)||!rule.executable}
+                            disabled={saving||!canEdit||Boolean(scope.id)||!rule.executable}
                             aria-checked={!!rule.executable && rule.enabled}
                             aria-label={`切换规则 ${rule.ruleCode}`}
                             className={`switch-btn${rule.executable && rule.enabled ? " checked" : ""}`}
@@ -452,12 +451,15 @@ export const QualityPage: React.FC = () => {
           <div className="drawer-header"><h2 className="panel-title">启用检查前预检</h2>
             <button className="btn btn-sm" disabled={saving} onClick={()=>setPreview(undefined)}>关闭</button></div>
           <div className="drawer-body">
-            <p>科研库第 {preview.version} 版。仅检查已关联记录，每条规则按事件汇总工单。</p>
+            <p>科研库第 {preview.version} 版 · {preview.edition}。仅检查已关联记录，分母为可判定记录。</p>
             {preview.checks.map(c=><label className="qc-template" key={c.ruleCode}>
               <input type="radio" name="check" checked={c.ruleCode===selected} onChange={()=>setSelected(c.ruleCode)}/>
-              <span>{c.ruleName}<small>{c.targetDomain} · 命中 {c.hits.toLocaleString()} / {c.records.toLocaleString()} 条，涉及 {c.events} 个事件</small></span>
+              <span>{c.ruleName}{c.condition&&<small>{c.condition}</small>}
+                <small>{c.targetDomain} · 输入 {c.inputs.toLocaleString()} · 可判定 {c.checked.toLocaleString()} · 涉及 {c.events} 个事件</small>
+                <small>命中 {c.hits.toLocaleString()} · 未命中 {c.missed.toLocaleString()} · 不适用 {c.inapplicable.toLocaleString()} · 证据不足 {c.insufficient.toLocaleString()}</small>
+                {Object.entries(c.reasons).map(([k,r])=><small key={k}>{outcomes[r.group]} · {r.label} · {r.count.toLocaleString()} 条{r.action&&"　"+r.action}</small>)}</span>
             </label>)}
-            <label><input type="checkbox" checked={block} onChange={e=>setBlock(e.target.checked)}/> 命中时阻断事件，默认仅提示</label>
+            {!preview.configured&&<label><input type="checkbox" checked={block} onChange={e=>setBlock(e.target.checked)}/> 命中时阻断事件，默认仅提示</label>}
             <p className="rb-warn">启用后会转为草稿并撤销旧的导出授权。不会修改源记录。</p>
             <button className="btn btn-primary" disabled={saving} onClick={()=>void enableRule().catch(reportError)}>确认启用</button>
           </div>

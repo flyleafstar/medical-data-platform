@@ -1,26 +1,45 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
 import { actions, describe, MappingLab, type Preset, type Features } from "../components/MappingLab";
 import { Pager } from "../components/RecordBrowser";
 import { WorkDrawer } from "../components/WorkDrawer";
+import { releaseNames } from "../projects/model";
 import { usePlatform } from "../context/PlatformContext";
 import type { Term as SourceTerm } from "../pages/GovernancePage";
 import { errorMessage } from "../pilot/api";
 import { count, type Paged } from "../types/batches";
 import type { MultimodalEpisode } from "../types/cdm";
-import { domains, scope, status, termDomains, useEvidence, type Open, type Row, type Selection, type Summary, type Term } from "./model";
+import { domains, outcomes, scope, status, termDomains, useEvidence, type Coverage, type Open, type Row, type Rule, type Selection, type Summary, type Term } from "./model";
+
+import { Contrast, Groups, Guidance, Original, OutcomeBar, Unit, noMeasurement, type Results } from "./QualityDetails";
 
 const mappingNames:Record<string,string>={READY:"可送审",HOLD:"待核实",PENDING:"待复核",ACTIVE:"已生效"};
 const display=(t:Term)=>t.target?[t.system,t.target].join(" "):t.source?"来源声明 "+t.source:t.candidate?"候选 "+t.candidate:"未映射";
 const identity=(t:Term)=>[t.code,t.unit].filter(Boolean).join(" · ");
 const termUrl=(tid:string,s:Summary,t:Term)=>"/governance?"+new URLSearchParams({tenantId:tid,batchId:s.step==="project"?t.batch:s.batch,term:t.key});
 const sourceTitle=(s:Summary,key:string)=>s.sources[key]?.name||key;
-const termGroups={all:"全部词条",mapped:"已生效",missing:"未生效",hold:"待核实",ready:"可送审",pending:"待复核"};
-const recordGroups={all:"全部记录",changed:"有治理变化",formal:"正式命中",trial:"试跑命中",mapped:"已应用映射",missing:"尚未生效",pending:"映射待审",blocked:"涉及阻断事件"};
-const ruleGroups={hits:"命中记录",missed:"未命中记录",checked:"全部适用",skipped:"跳过记录"};
+const termGroups={all:"全部词条",mapped:"已生效",missing:"未生效",hold:"待核实",ready:"可送审",pending:"待复核",waiting:"首次待审",assessed:"高频核对表",assessedMissing:"高频未生效"};
+const recordGroups={all:"全部记录",changed:"有治理变化",formal:"正式命中",trial:"试跑命中",required:"强制命中",allHits:"跨规则命中（已去重）",mapped:"已应用映射",missing:"尚未生效",pending:"映射待审",blocked:"涉及阻断事件",
+  withLabs:"本批含检验的就诊",withoutLabs:"本批无检验的就诊",linked:"已关联检验",standalone:"独立检验",patientOnly:"仅关联患者",orphan:"待关联检验",open:"检验待处置",review:"检验待复核",excluded:"检验已排除"};
+const ruleGroups={hits:"命中记录",missed:"未命中记录",checked:"全部可判定",skipped:"跳过记录",inapplicable:"条件不适用",insufficient:"证据不足"};
 const comparisonGroups={...ruleGroups,before:"治理前命中",resolved:"已消除",introduced:"新出现"};
-type Filters=Selection&{query?:string;trialId?:number;appliedBy?:string};
+export function ReasonLinks({rule,open}:{rule:{code:string;reasons?:Coverage["reasons"]};open:Open}){
+  const reasons=Object.entries(rule.reasons||{});
+  return reasons.length?<div className="gd-breakdown">
+    {reasons.map(([reason,r])=><button className="btn-link" key={reason} onClick={()=>open({rule:rule.code,group:r.group,reason})}>
+      {outcomes[r.group]} · {r.label} {count(r.count)} 条 ›</button>)}
+  </div>:null;
+}
+
+function result(r:Row,q:Rule){
+  const reason=q.reasons?.[r.reasons?.[q.code]||""];
+  const group=r.hits.includes(q.code)?"hits":r.checked.includes(q.code)?"missed":reason?.group||"skipped";
+  const label=group==="hits"?"命中":group==="missed"?"未命中":ruleGroups[group as keyof typeof ruleGroups];
+  return {group,label,reason:reason?.label,action:reason?.action};
+}
+
+type Filters=Selection&{trialId?:number;appliedBy?:string};
 type TermPage=Paged<Term>&{keys:string[];records:number;terms:number;totalRows:number;mapped:number;mappedRows:number;pending:number};
 type Lab={items:SourceTerm[];features:Features;initial?:Preset};
 
@@ -34,7 +53,10 @@ function useList<T>(s:Summary,view:"terms"|"rows",initial:Filters){
 
 function FiltersBar({s,filter:f,update,terms=false}:{s:Summary;filter:Filters;update:(next:Filters)=>void;terms?:boolean}){
   const [query,write]=useState(f.query||"");
-  const comparable=s.rules.some(r=>r.code===f.rule&&r.beforeHits!=null);
+  useEffect(()=>write(f.query||""),[f.query]);
+  const rule=s.rules.find(r=>r.code===f.rule);
+  const comparable=rule?.beforeHits!=null;
+  const reasons=Object.entries(rule?.reasons||{}).filter(([,r])=>r.group===(f.group||"hits"));
   const groups=terms?termGroups:comparable?comparisonGroups:f.rule?ruleGroups:recordGroups;
   return <div className="gd-line gd-controls">
     <div className="gd-line">
@@ -43,10 +65,17 @@ function FiltersBar({s,filter:f,update,terms=false}:{s:Summary;filter:Filters;up
         {Object.entries(terms?termDomains:domains).filter(([k])=>terms||s.totals.domains[k]).map(([k,v])=>
           <option key={k} value={k}>{v}{!terms&&" · "+count(s.totals.domains[k])}</option>)}
       </select>}
-      {!f.term&&<select aria-label="查看范围" value={f.group||(f.rule?"hits":"all")} onChange={e=>update({group:e.target.value})}>
-        {Object.entries(groups).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+      {!f.term&&<select aria-label="查看范围" value={f.group||(f.rule?"hits":"all")} onChange={e=>update({group:e.target.value,reason:undefined,item:undefined,patient:undefined,priorGroup:undefined})}>
+        {Object.entries(groups).map(([k,v])=>(
+          !s.balance&&["standalone","patientOnly","linked","orphan","excluded","open","review","withLabs","withoutLabs"].includes(k)
+          ||!s.balance?.terms.MEASUREMENT_LIS?.assessed&&k.startsWith("assessed")
+          ||s.totals.required==null&&["required","allHits","inapplicable","insufficient"].includes(k))?null:
+          <option key={k} value={k}>{k==="checked"&&!rule?.reasons?"全部适用":v}</option>)}
       </select>}
-      {Object.keys(s.sources).length>1&&!f.term&&<select aria-label="来源批次" value={f.source||""} onChange={e=>update({source:e.target.value})}>
+      {!!reasons.length&&<select aria-label="判定原因" value={f.reason||""} onChange={e=>update({reason:e.target.value})}>
+        <option value="">全部原因</option>{reasons.map(([k,r])=><option key={k} value={k}>{r.label} · {count(r.count)}</option>)}
+      </select>}
+      {Object.keys(s.sources).length>1&&!f.term&&<select aria-label="来源批次" value={f.source||""} onChange={e=>update({source:e.target.value,item:undefined,patient:undefined})}>
         <option value="">全部来源批次</option>{Object.entries(s.sources).map(([id,a])=><option key={id} value={id}>{a.name}</option>)}
       </select>}
     </div>
@@ -54,16 +83,16 @@ function FiltersBar({s,filter:f,update,terms=false}:{s:Summary;filter:Filters;up
       <input aria-label={terms?"检索本批词条":s.step==="project"?"检索全项目记录":"检索本批记录"} placeholder={terms?"原码、名称、单位或标准码":"编码、名称或完整追溯号"}
         type="search" maxLength={100} value={query} onChange={e=>{write(e.target.value);if(!e.target.value)update({query:""});}}/>
       <button className="btn btn-sm">查询</button>
-      {(f.query||f.source||f.domain)&&<button type="button" className="btn-link" onClick={()=>{
-        write("");update({query:"",source:"",domain:""});
+      {(f.query||f.source||f.domain||f.reason||f.item||f.patient||f.priorGroup)&&<button type="button" className="btn-link" onClick={()=>{
+        write("");update({query:"",source:"",domain:"",reason:undefined,item:undefined,patient:undefined,priorGroup:undefined});
       }}>清除筛选</button>}
     </form>
   </div>;
 }
 
-export function Mapping({s,open,refresh}:{s:Summary;open:Open;refresh:()=>void}){
+export function Mapping({s,open,refresh,initial}:{s:Summary;open:Open;refresh:()=>void;initial:Selection}){
   const {activeTenant,canEdit,reload,notify}=usePlatform();
-  const {filter,update,value:p,error,go}=useList<TermPage>(s,"terms",{domain:s.totals.domains.LIS?"MEASUREMENT_LIS":""});
+  const {filter,update,value:p,error,go}=useList<TermPage>(s,"terms",{domain:s.totals.domains.LIS?"MEASUREMENT_LIS":"",...initial});
   const [selected,pick]=useState<Term>();
   const [lab,show]=useState<Lab>();
   const [busy,wait]=useState(false);
@@ -122,7 +151,7 @@ export function Mapping({s,open,refresh}:{s:Summary;open:Open;refresh:()=>void})
       <div className="gd-map gd-header"><span>来源项目 / 原码</span><span>来源单位</span><span>标准码或候选</span><span>审核状态</span><span>涉及行数 ›</span></div>
       {!p.total&&<p className="gd-empty">当前筛选下没有匹配的词条。</p>}
       {p.rows.map(t=><div className="gd-map" key={t.key}>
-        <button className="gd-name" onClick={()=>pick(t)}><strong>{t.name||t.code}</strong><small>{t.code} · {termDomains[t.domain]}</small></button>
+        <button className="gd-name" onClick={()=>pick(t)}><strong>{t.displayName||t.name||t.code}</strong><small>{t.code} · {termDomains[t.domain]}</small></button>
         <span>{t.unit||"—"}</span><button className="gd-name" onClick={()=>pick(t)}>{display(t)}
           <small>{t.targetName||t.reason}</small></button>
         <span><small className={"gd-badge "+(t.pending?"past":t.target?"ok":"idle")}>{mappingNames[t.state]||"未生效"}</small></span>
@@ -142,10 +171,14 @@ export function Mapping({s,open,refresh}:{s:Summary;open:Open;refresh:()=>void})
 function Item({t,s}:{t:Term;s:Summary}){
   const {activeTenant}=usePlatform();
   return <div className="gd-item">
-    <h3>{t.name||t.code}</h3>
+    <h3>{t.displayName||t.name||t.code}</h3>
     <p>{sourceTitle(s,t.batch)}　{identity(t)} → <strong>{display(t)}</strong>　{t.targetName}</p>
-    <p>{t.system} · {t.version||"无生效版本"}{t.source&&" · 来源声明 "+t.source}</p>
-    {t.domain==="MEASUREMENT_LIS"&&<p>标本 {t.specimen||"待核实"} · 方法 {t.method||"未提供"} · UCUM {t.ucum||"待核对"}</p>}
+    {t.displayName&&t.name!==t.displayName&&<p>来源名称 · {t.name}</p>}
+    <p>{t.system} · {t.edition||t.version||"无生效版本"}{t.source&&" · 来源声明 "+t.source}</p>
+    {t.domain==="MEASUREMENT_LIS"&&<p>标本 {t.specimen||"待核实"} · 方法 {t.method||"未提供"} · UCUM {t.ucum||(t.unitAssessment?.state==="dimensionless"?"无量纲":"待核对")}</p>}
+    <Unit value={t.unitAssessment}/>
+    {t.assessment&&<p>MIMIC-IV 高频第 {t.assessment.rank} 项 · {t.assessment.reason}</p>}
+    {!!t.assessment?.isolated&&<p>同名同单位原表记录中，{count(t.assessment.isolated)} 条空结果已隔离，不参与映射。</p>}
     <p>{t.reason} {t.caution}</p>
     {t.trialState&&<p>试跑时 {mappingNames[t.trialState]||"仅供参考"} · {count(t.trialRows)} 行</p>}
     {[...t.history].reverse().map(h=><div className="gd-decision" key={h.id}>
@@ -159,10 +192,15 @@ function Item({t,s}:{t:Term;s:Summary}){
 }
 
 
-function Change({r}:{r:Row}){
+function Change({r,rule}:{r:Row;rule?:Rule}){
   const t=r.mapping;
+  if(rule?.code.startsWith("LAB-U")&&t?.unitAssessment){
+    const u=t.unitAssessment;
+    return <><span>{t.displayName||t.name||t.code}<small>{t.code} · 原单位 {t.unit?.trim()||"空"}</small></span>
+      <span>{noMeasurement(r.reasons?.[rule.code]||"")?"不作单位检查":<>{u.state==="dimensionless"?"无量纲":u.code||"未确定规范码"}<Unit value={u}/></>}</span></>;
+  }
   return <>
-    <span>{t?<>{t.name||t.code}<small>{identity(t)}{r.sourceCode&&" · "+r.sourceCode}</small></>:r.before||r.name}</span>
+    <span>{t?<>{t.displayName||t.name||t.code}<small>{identity(t)}{r.sourceCode&&!r.sourceIcd&&" · "+r.sourceCode}</small></>:r.before||r.name}{r.sourceIcd&&<small>原码 ICD-{r.sourceIcd[0]} · {r.sourceIcd[1]}</small>}</span>
     <span>{t?.target?<><strong className="gd-good">{display(t)}</strong><small>{t.targetName}</small></>:
       r.sourceCode?"沿用 "+r.sourceCode:r.after||"保留原值 · 未映射"}
       {r.delta&&<small>{r.delta==="resolved"?"编码条件已满足":"新增编码问题"}</small>}
@@ -172,6 +210,9 @@ function Change({r}:{r:Row}){
 
 function Comparison({s,open}:{s:Summary;open:Open}){
   const rows=s.rules.filter(r=>r.beforeHits!=null&&r.checked);
+  const choices=s.rules.filter(r=>r.inputs);
+  const [code,choose]=useState(choices[0]?.code);
+  const previous=s.history.find(r=>!s.runId||r.id<s.runId);
   return <>
     <div className="gd-line"><h3>来源与治理结果</h3><span>共 {count(s.totals.rows)} 条 · 变化 {count(s.totals.changed)} 条</span></div>
     <div className="gd-breakdown">{Object.entries(domains).map(([domain,label])=>s.totals.domains[domain]?
@@ -188,23 +229,45 @@ function Comparison({s,open}:{s:Summary;open:Open}){
     </div>}
     <p className="gd-note">{rows.length>0&&"同一批记录按同一编码条件核算，数量表示问题条数。格式通过不代表语义正确。"}
       变化包括已审映射、文书去标识或修订、影像复核副本。原件、原文和直接身份信息不在此展示。</p>
+    {s.edition==="QC-3"&&choices.length>0&&<div className="gd-line qd-period">
+      <strong>按规则对比执行结果</strong>
+      {previous?<>
+        <select aria-label="对比质控规则" value={code} onChange={e=>choose(e.target.value)}>
+          {choices.map(r=><option key={r.code} value={r.code}>{r.name} · {r.code}</option>)}
+        </select>
+        <button className="btn btn-sm" onClick={()=>open({rule:code,group:"hits",compareId:previous.id,by:"items"})}>对比执行 #{previous.id} →</button>
+      </>:<small>{s.runId?"无更早的执行记录。":"首次执行并留存后，可查看同一记录在四类判定之间的变化。"}</small>}
+    </div>}
   </>;
 }
 
-type ReturnTo=(tab:"rules"|"mapping"|"trace"|"compare")=>void;
-export function Records({s,filter:initial,compare,fromCompare,open,back}:{s:Summary;filter:Selection;compare:boolean;fromCompare:boolean;open:Open;back:ReturnTo}){
-  const {filter,update,value:p,error,go}=useList<Paged<Row>>(s,"rows",initial);
+type ReturnTo=(tab:"rules"|"mapping"|"trace"|"compare"|"balance")=>void;
+export function Records({s,filter:initial,compare,from,open,back}:{s:Summary;filter:Selection;compare:boolean;from?:"compare"|"balance";open:Open;back:ReturnTo}){
+  const drill=!!initial.rule&&s.edition==="QC-3";
+  const {filter,update,value:p,error,go}=useList<Results>(s,"rows",drill?{by:"records",...initial}:initial);
+  const top=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(drill&&top.current&&top.current.getBoundingClientRect().top<0)top.current.scrollIntoView({block:"start"});
+  },[drill]);
   const [row,inspect]=useState<Row>();
   const rule=s.rules.find(r=>r.code===filter.rule);
   const source=Object.keys(s.sources);
-  const total=rule&&filter.group==="missed"?rule.checked-rule.hits:rule&&filter.group==="hits"?rule.hits:null;
+  const totals:Record<string,number|undefined>=rule?{hits:rule.hits,missed:rule.checked-rule.hits,checked:rule.checked,
+    skipped:rule.inputs-rule.checked,inapplicable:rule.inapplicable,insufficient:rule.insufficient}:{};
+  const records=p?.breakdown?.records??p?.total;
+  const total=totals[filter.group||"hits"];
+  const grouped=filter.by==="items"||filter.by==="patients";
   const [which,set]=useState(source[0]);
   const origin=s.sources[which];
-  return <div className="gd-pad">
-    {fromCompare&&<button className="btn-link" onClick={()=>back("compare")}>← 返回治理前后对比</button>}
-    {rule&&<div className="gd-line gd-summary"><div><strong>{rule.name}</strong><p>{rule.condition}</p></div>
+  return <div className="gd-pad" ref={top}>
+    {from&&<button className="btn-link" onClick={()=>back(from)}>← 返回{from==="balance"?"治理对账":"治理前后对比"}</button>}
+    {rule&&<div className="gd-line gd-summary"><div><strong>{rule.name} · {s.edition}</strong><p>{rule.condition}</p></div>
       <button className="btn-link" onClick={()=>back("rules")}>{s.step==="project"?"返回质控建议":"返回质控规则"}</button></div>}
-    {filter.term&&<div className="gd-line gd-summary"><strong>当前词条　{p?.rows[0]?.mapping?.name} · {p?.rows[0]?.mapping?.code}</strong>
+    {rule&&drill&&<>
+      <OutcomeBar rule={rule} filter={filter} update={update}/>
+      <Contrast s={s} rule={rule} filter={filter} comparison={p?.comparison} update={update}/>
+    </>}
+    {filter.term&&<div className="gd-line gd-summary"><strong>当前词条　{p?.rows[0]?.mapping?.displayName||p?.rows[0]?.mapping?.name} · {p?.rows[0]?.mapping?.code}</strong>
       <button className="btn-link" onClick={()=>back("mapping")}>返回映射规则</button></div>}
     {compare?<Comparison s={s} open={open}/>:
       !rule&&!filter.term&&origin&&<details className="gd-source">
@@ -217,28 +280,43 @@ export function Records({s,filter:initial,compare,fromCompare,open,back}:{s:Summ
           {!!f.unmappedColumns?.length&&<p>待核实字段　{f.unmappedColumns.join("、")}</p>}</div>)}
         <p className="gd-note">来源清单中的原件差额保留历史口径。下表仅含当前有逐条索引的资料。</p>
       </details>}
-    {rule&&filter.group==="missed"&&<p className="gd-note">仅含适用且未触发本规则的记录，不含跳过项。{rule.code.startsWith("STD-LAB")?"编码格式通过仍须核对检验项目、标本和单位。":"其他规则可能仍有命中。"}</p>}
+    {rule&&!drill&&filter.group==="missed"&&<p className="gd-note">仅含可判定且未触发本规则的记录，不含跳过项。{rule.code.startsWith("STD-LAB")?"编码格式通过仍须核对检验项目、标本和单位。":"其他规则可能仍有命中。"}</p>}
+    {!drill&&rule?.eventsByGroup&&filter.group==="insufficient"&&<p className="gd-note">本规则共 {count(rule.insufficient)} 条证据不足，涉及 {count(rule.eventsByGroup.insufficient)} 次就诊。</p>}
+    {rule?.reasons&&filter.group==="skipped"&&<p className="gd-note">条件不适用 {count(rule.inapplicable)} 条 · 证据不足 {count(rule.insufficient)} 条。切换查看范围可分别核对。</p>}
     <FiltersBar s={s} filter={filter} update={update}/>
     {error?<p role="alert">{error}</p>:!p?<p role="status">正在定位明细…</p>:<>
-      <div className="gd-line gd-summary"><strong>{total!=null&&total!==p.total&&"当前筛选 "+count(p.total)+" 条 / 共 "}{count(total??p.total)} 条 · {rule?comparisonGroups[filter.group as keyof typeof comparisonGroups||"hits"]:filter.term?"词条记录":recordGroups[filter.group as keyof typeof recordGroups||"all"]}</strong>
+      {rule&&p.breakdown&&<Guidance rule={rule} info={p.breakdown} filter={filter} update={update}/>}
+      <div className="gd-line gd-summary"><strong>{total!=null&&total!==records&&"当前筛选 "+count(records)+" 条 / 共 "}{count(total??records)} 条 · {rule?comparisonGroups[filter.group as keyof typeof comparisonGroups||"hits"]:filter.term?"词条记录":recordGroups[filter.group as keyof typeof recordGroups||"all"]}</strong>
         {s.step!=="project"&&(rule||filter.term||initial.group||initial.domain)&&<button className="btn-link" onClick={()=>back("trace")}>查看本批全部记录</button>}</div>
-      <div className="gd-record gd-header"><span>来源与事件</span><span>治理前</span><span>治理后</span><span>{s.runId?"留存结果":"数值 / 研究日期"}</span><span>命中与追溯</span></div>
-      {!p.total&&<p className="gd-empty">该范围没有记录。可切换查看范围或清空搜索条件。</p>}
-      {p.rows.map(r=><button key={r.id} className="gd-record" onClick={()=>inspect(r)}>
-        <span>{domains[r.domain]} · {r.name||r.case?.alias||"未关联"}<small>{r.ref||sourceTitle(s,r.batch)}</small></span>
-        <Change r={r}/>
+      {rule&&grouped?<Groups s={s} rule={rule} filter={filter} update={update} results={p}/>:<>
+      <div className="gd-record gd-header"><span>来源与事件</span><span>{rule?.code.startsWith("LAB-U")?"项目及原单位":"治理前"}</span><span>{rule?.code.startsWith("LAB-U")?"单位核对（未改写）":"治理后"}</span><span>{s.runId?"留存结果":"数值 / 研究日期"}</span><span>{rule?"本项判定":"命中与追溯"}</span></div>
+      {p.rows.map(r=>"id" in r&&<button key={r.id} className="gd-record" onClick={()=>inspect(r)}>
+        <span>{domains[r.domain]} · {r.case?.separate||r.name||r.case?.alias||"未关联"}<small>{r.ref||sourceTitle(s,r.batch)}</small></span>
+        <Change r={r} rule={rule}/>
         <span>{r.current?.value!=null?r.current.value+" "+(r.mapping?.unit||""):r.changed?"已处理":r.current?.date?"无数值":"—"}
           <small>{r.current?.date||""}</small></span>
-        <span className="gd-action">{r.hits.length?r.hits.length+" 项命中":"查看追溯"} ›<small>{r.hits.slice(0,2).join(" · ")}{r.case&&!r.case.passed&&" 事件阻断"}</small></span>
-      </button>)}
+        <span className="gd-action">{r.priorGroup&&outcomes[r.priorGroup]+" → "}{rule?result(r,rule).label:r.hits.length?r.hits.length+" 项命中":"查看追溯"} ›
+          <small>{rule?result(r,rule).reason:r.hits.slice(0,2).join(" · ")}{r.case&&!r.case.passed&&" 事件阻断"}</small></span>
+      </button>)}</>}
+      {!p.total&&<p className="gd-empty">该范围没有记录。可切换查看范围或清空搜索条件。</p>}
       <Pager {...p} go={go}/>
     </>}
-    {row&&<Trace s={s} row={row} close={()=>inspect(undefined)} open={open}/>}
+    {row&&<Trace s={s} row={row} rule={rule} close={()=>inspect(undefined)} open={open}/>}
   </div>;
 }
 
 const links:Record<string,string>={VISIT_ONLY:"仅就诊",STANDALONE:"独立资料",EXACT_APPLY_NO:"来源键匹配",MANUAL_LINK:"人工关联",TEMPORAL_WINDOW:"时间窗匹配"};
-function Trace({s,row:r,close,open}:{s:Summary;row:Row;close:()=>void;open:Open}){
+type Usage={id:string;name?:string;version?:string;status?:string;use:string;variables:string[]};
+function UsageList({s,row}:{s:Summary;row:string}){
+  const {value,error}=useEvidence<{versions:Usage[]}>({...scope(s),view:"usage",row});
+  if(error)return <p role="alert">{error}</p>;
+  if(!value)return <p role="status">核对冻结行…</p>;
+  return <>{value.versions.map(v=><p key={v.id}><strong>{v.use}</strong>　{v.name&&v.name+" · "+v.version}{v.status&&" · "+(releaseNames[v.status]||"已暂停")}
+    {!!v.variables.length&&<small> · {v.variables.join("、")}</small>}</p>)}
+    <small>按冻结记录核实直接取值。仅用于入组条件的记录另查名单依据。</small></>;
+}
+
+function Trace({s,row:r,rule,close,open}:{s:Summary;row:Row;rule?:Rule;close:()=>void;open:Open}){
   const {activeTenant,openEpisodeDrawer}=usePlatform();
   const tid=activeTenant.tenantId;
   const [busy,wait]=useState(false);
@@ -253,10 +331,18 @@ function Trace({s,row:r,close,open}:{s:Summary;row:Row;close:()=>void;open:Open}
     }catch(e){warn(errorMessage(e));}finally{wait(false);}
   }
   const related=s.rules.filter(q=>q.domain===r.domain);
+  const focus=rule&&result(r,rule);
   return <WorkDrawer title="记录追溯" close={close} busy={busy}>
     <div className="gd-trace">
-      <strong>{domains[r.domain]} · {r.mapping?.name||r.name||r.ref}</strong>
+      <strong>{domains[r.domain]} · {r.mapping?.displayName||r.mapping?.name||r.name||r.ref}</strong>
       <small>追溯号 {r.id}　{s.runId?"执行 #"+s.runId:"当前重算"}</small>
+      {focus&&<div className="qd-focus"><strong>{rule?.name} · {focus.label}</strong>
+        <p>{focus.reason||"此版本没有留存详细原因。"}</p>
+        {focus.action&&<p>建议　{focus.action}</p>}
+        {rule?.code.startsWith("LAB-U")&&!noMeasurement(r.reasons?.[rule.code]||"")&&<Unit value={r.mapping?.unitAssessment}/>}
+      </div>}
+      {s.runId?<small>仅查看当时的留存依据，不读取当前原始记录和数值。</small>:
+        related.length>0&&<Original s={s} id={r.id}/>}
       <section><h3>01　来源批次</h3><p>{src?.name} · {src?.created} · {src?.operator}</p>
         <p>{r.batch}　{src?.template}</p>
         {current?.recordId&&<small>本地记录 {current.recordId}</small>}</section>
@@ -266,10 +352,12 @@ function Trace({s,row:r,close,open}:{s:Summary;row:Row;close:()=>void;open:Open}
       <section><h3>03　适用与命中 · {r.hits.length} 项命中</h3>
         {related.map(q=>{
           const issue=r.issues?.[q.code];
-          const group=r.hits.includes(q.code)?"hits":r.checked.includes(q.code)?"missed":"skipped";
+          const {group,label,reason,action}=result(r,q);
           return <div key={q.code} className="gd-decision">
             <button className="btn-link" onClick={()=>{close();open({rule:q.code,group});}}>
-              {q.name} · {q.kind} · {group==="hits"?"命中":group==="missed"?"未命中":"跳过"} ›</button>
+              {q.name} · {q.kind} · {label} ›</button>
+            {reason&&<p>{reason}</p>}
+            {action&&<p>建议　{action}</p>}
             <small>{q.condition}{q.local&&"　限定原码 "+q.local}</small>
             {issue&&<p>关联工单　{status[issue.status]||issue.status} {issue.by} {issue.at}</p>}
           </div>;
@@ -277,13 +365,14 @@ function Trace({s,row:r,close,open}:{s:Summary;row:Row;close:()=>void;open:Open}
         {!related.length&&<p>此类型未进入当前质控检查。</p>}
       </section>
       <section><h3>04　关联与取数</h3>
-        {r.case?<><p>{r.case.alias} · {r.ref} · {r.case.passed?"事件通过":"事件阻断"}</p>
+        {r.case?<><p>{r.case.separate||r.case.alias} · {r.ref} · {r.case.passed?"事件未阻断":"事件阻断"}</p>
           <small>{current?.alignment||links[r.case.link]||r.case.link}</small>
-          {r.case.datasets?.length?<><p>包含同一事件或患者的版本，具体取数以冻结内容为准。</p>
-            {r.case.datasets.map(v=><p key={v.id}>{v.name} · {v.version}</p>)}</>:<p>此时未关联科研数据集。</p>}
+          {r.case.datasets?.length?s.runId||s.study?<><p>仅核实成员关联，未留存逐行采用情况。</p>
+            {r.case.datasets.map(v=><p key={v.id}>{v.name} · {v.version}</p>)}</>:<UsageList s={s} row={r.id}/>:<p>未见当前有权查看的关联版本。</p>}
           {!s.runId&&(s.study?<Link to={"/oncology?"+new URLSearchParams({tenantId:tid,ref:r.ref,cohort:r.case.cohort||""})}>查看专题病程 →</Link>:
             <button className="btn btn-primary" disabled={busy} onClick={visit}>查看本项目完整就诊 →</button>)}
-        </>:<p>这条资料尚未进入关联就诊范围。</p>}
+        </>:r.domain==="PATIENT_LAB"?<p>仅确认患者归属，未纳入住院统计、入组或科研取数。</p>:
+          <p>这条资料尚未进入关联就诊范围。</p>}
         {error&&<p role="alert">{error}</p>}
       </section>
     </div>

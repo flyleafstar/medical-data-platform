@@ -148,6 +148,15 @@ class Plan:
                 self.errors.append("当前范围没有质控通过的成员")
             if self.gov and self.gov["counts"]["orphans"]:
                 self.errors.append("治理范围仍有待关联资料")
+        recheck = False
+        if self.gov and index.ctl.space:
+            from app.intake_review import link_failures
+            recheck = any(r["batch_id"] in self.gov["sources"] for r,_,_ in link_failures(index.ctl.conn,index.ctl.tid).values())
+            if recheck:
+                self.errors.append("检验关联依据已变化，请在异常数据复核中重新核验或确认排除")
+            pending = x.rows("SELECT DISTINCT batch_id FROM asset_decisions WHERE tenant_id=? AND status='PENDING'")
+            if any(r[0] in self.gov["sources"] for r in pending):
+                self.errors.append("所选批次还有独立资料的就诊归属待复核")
         if self.gov and index.ctl.space and any(t["state"] not in ("APPROVED", "CANCELLED") for t in index.tasks[self.id]):
             pending = [json.loads(r[0])["batchId"] for r in x.rows(
                 "SELECT proposal FROM standard_changes WHERE tenant_id=? AND status='PENDING'")]
@@ -158,7 +167,7 @@ class Plan:
             waiting = x.rows("""SELECT DISTINCT h.batch_id FROM intake_holds h LEFT JOIN intake_decisions d
                 ON h.tenant_id=d.tenant_id AND h.decision=d.id
                 WHERE h.tenant_id=? AND (h.decision IS NULL OR d.status='PENDING')""")
-            if any(row[0] in self.gov["sources"] for row in waiting):
+            if not recheck and any(row[0] in self.gov["sources"] for row in waiting):
                 self.errors.append("所选批次还有接入异常待复核，请先确认关联或排除")
         self.target = set(self.valid)
         self.scope = fingerprint([gid, c.checksums.get(gid), ref, sorted(self.target), project["mode"],

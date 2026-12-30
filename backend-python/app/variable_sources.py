@@ -2,33 +2,22 @@
 import csv
 import datetime as dt
 import hashlib
-import re
 from collections import Counter, defaultdict
 
-from app import lab_timing as clock, stay_cohort
+from app import lab_timing as clock, service_timeline, stay_cohort
 from app.batch_index import fingerprint
+from app.care_events import validate_events
 from app.governance import RequestError
 
-GRANTS = ("treatment", "diagnosis", "followup")
-
-
-def validate_events(rows, visits):
-    by_visit = {v["syxh"]: v for v in visits if v["visit_type"] == "INPATIENT"}
-    for n, r in enumerate(rows, 2):
-        v = by_visit.get(r["visit_id"])
-        if not (v and r["patient_id"] and v["id_card"] == r["patient_id"]):
-            raise ValueError(f"科研事件第 {n} 行与同批住院、患者不匹配")
-        start, end, at = map(clock.instant, (v["admitted"], v["discharged"], r["event_time"]))
-        kind, code, value = r["kind"], r["code"], r["value"]
-        if not (start and end and start <= end and at and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}|[0-9.]{1,12}", code)):
-            raise ValueError(f"科研事件第 {n} 行请核对编码和完整时间")
-        if not (kind == "treatment" and value == "GIVEN" and start <= at <= end
-                or kind == "diagnosis" and value in ("ICD9", "ICD10") and at == end
-                or kind == "followup" and value in ("0", "1") and at > end):
-            raise ValueError(f"科研事件第 {n} 行类型、执行状态或相对出院时间不符")
+GRANTS = ("treatment", "diagnosis", "followup", "service")
 
 
 def event(table, r):
+    if table == "增量":
+        if r["domain"] == "EVENT" and r.get("operation", "UPSERT") == "UPSERT":
+            return (r["visit_key"], r["patient_key"], r["event_kind"], r["event_code"],
+                    r["event_value"], clock.instant(r["event_time"]))
+        return
     if table == "events":
         return r["visit_id"], r["patient_id"], r["kind"], r["code"], r["value"], clock.instant(r["event_time"])
     visit = "MIMIC_H_" + r["hadm_id"].strip()
@@ -42,7 +31,7 @@ def event(table, r):
 def events(files, grants, eligible, times, scope):
     result = defaultdict(list)
     for batch, table, meta, data in files:
-        if table not in ("diagnoses_icd", "emar", "events"):
+        if table not in ("diagnoses_icd", "emar", "events", "增量"):
             continue
         for i, row in enumerate(clock.rows(table, meta, data)):
             values = event(table, row)
@@ -50,10 +39,16 @@ def events(files, grants, eligible, times, scope):
                 continue
             key, patient, kind, code, value, at = values
             ep = eligible.get(key)
-            if (kind not in grants or not code or not ep or ep["batchId"] != batch
-                    or key not in times or times[key][0] != patient):
+            if (kind not in grants or not code or not ep or key not in times or times[key][0] != patient):
                 continue
             _, start, duration = times[key]
+            if table == "增量":
+                # 增量的住院与明细可以分批，原件位置使用来源变更序号。
+                if at is None or (kind == "diagnosis" and at != start + dt.timedelta(seconds=duration)):
+                    continue
+                i = row["seq"]
+            elif ep["batchId"] != batch:
+                continue
             seconds = duration if kind=="diagnosis" else int((at-start).total_seconds()) if at else None
             if seconds is None:
                 if scope["start"] or scope["end"]:
@@ -83,9 +78,18 @@ def records(ctl, sources, scope, episodes, grants, codes=()):
         # The reader is scoped to one user and project. Re-read and hash the authenticated files on every request.
         basis = [(b,t,m,hashlib.sha256(data).hexdigest()) for b,t,m,data in files]
         view = ctl.view
-        event_key = fingerprint([basis,scope,sorted(allowed),sorted(grants)])
+        # 转科可以分批到达。漏选其中一批时，不能让前一科室延续到出院。
+        partial = set()
+        if "service" in grants:
+            partial = {key for key, batch in ctl.conn.execute(
+                "SELECT DISTINCT syxh,batch_id FROM raw_care_events WHERE tenant_id=? AND kind='service'",
+                (ctl.tid,)) if key in allowed and batch not in sources}
+        event_key = fingerprint([basis,scope,sorted(allowed),sorted(grants),sorted(partial)])
         if view.get("eventKey") != event_key:
-            view.update(eventKey=event_key, tableEvents=events(files, grants, allowed, times, scope))
+            observed = events(files, grants, allowed, times, scope)
+            for key in partial:
+                observed[key] = [e for e in observed.get(key, ()) if e["kind"] != "service"]
+            view.update(eventKey=event_key, tableEvents=observed)
         labs = {}
         if codes:
             token = fingerprint([sorted(codes), basis])
@@ -98,6 +102,63 @@ def records(ctl, sources, scope, episodes, grants, codes=()):
         return times, addresses, view["tableEvents"], labs
     except (OSError, ValueError, csv.Error, KeyError, OverflowError) as exc:
         raise RequestError(409, "无法核对科研变量原件，请检查本项目来源与时间字段") from exc
+
+
+def with_course(ctl, ep, scope, *, prepared=None):
+    """在当前项目内按就诊核对来源，不向历史快照追加今天的记录。"""
+    grants = scope.get("variables", ())
+    if (not grants or ep.get("visitTypeStd") != "INPATIENT" or ep.get("identityPending")
+            or scope["department"] and scope["department"] != ep.get("deptName")
+            or not stay_cohort.in_window(ep["anchorEventDate"], scope)):
+        return ep
+    visit = ep["rawSyxh"]
+    labs = ep["lisDetails"]
+    partial = ()
+    if prepared is not None:
+        sources, times, events, offsets, partial = prepared
+    else:
+        sources = {ep["batchId"], *(r["batchId"] for r in ep["lisDetails"])}
+        sources.update(r[0] for r in ctl.conn.execute(
+            "SELECT DISTINCT batch_id FROM raw_care_events WHERE tenant_id=? AND syxh=?", (ctl.tid, visit)))
+        sources.difference_update(r[0] for r in ctl.conn.execute(
+            "SELECT item_id FROM work_batches WHERE tenant_id=? AND archived=1", (ctl.tid,)))
+        codes = {r["localCode"] for r in labs} if "service" in grants else set()
+        times, _, events, offsets = records(ctl, sources, scope, [ep], grants, codes)
+    if visit not in times:
+        return ep
+    _, start, duration = times[visit]
+    observed = sorted(events.get(visit, []), key=lambda row: (row["seconds"] is None, row["seconds"], row["line"]))
+    course = dict(duration=duration, events=observed)
+    if scope["end"]:
+        days = (dt.date.fromisoformat(scope["end"]) - dt.date.fromisoformat(ep["anchorEventDate"])).days
+        cutoff = (days + 1) * 86400 - (start.hour * 3600 + start.minute * 60 + start.second)
+        if cutoff <= duration:
+            duration = cutoff
+            course = dict(truncated=True, events=observed)
+    if "service" not in grants:
+        return dict(ep, course=course)
+    service_events = () if visit in partial else observed
+    counts = dict.fromkeys(("matched","outside","unknown","conflict"), 0)
+    totals, annotated = Counter(), []
+    for lab in labs:
+        if lab["batchId"] not in sources or not stay_cohort.in_window(lab["measureTimeShifted"], scope):
+            annotated.append(lab)
+            continue
+        point = offsets.get(lab["measurementId"])
+        at = point[1] if point and point[0] == visit else None
+        state, event = service_timeline.assign(service_events, duration, at)
+        counts[state] += 1
+        item = dict(lab, serviceStatus=state)
+        if at is not None:
+            item["sampleSeconds"] = at
+        if event:
+            item["service"] = event["code"]
+            totals[event["seconds"]] += 1
+        annotated.append(item)
+    segments = [dict(code=s["code"], start=s["start"], end=s["end"], count=totals[s["start"]])
+                for s in service_timeline.timeline(service_events, duration)]
+    course.update(counts=counts, segments=segments)
+    return dict(ep, course=course, lisDetails=annotated)
 
 
 def catalog(ctl, plan, scope):

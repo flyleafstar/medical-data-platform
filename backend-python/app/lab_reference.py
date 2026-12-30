@@ -14,6 +14,10 @@ OMOP_DIGEST = "0c7741d7a1808ec3eb77c9bebe8ebc9494cc5934bbee5f50a3c0d988d0ad4d0f"
 DIGEST = "2e4994fa858b55cae48286728fb6ba8dde019716080e34759fbde3d604d8ce64"
 
 
+def missing_unit(unit):
+    return (unit or "").strip().casefold() in {"", "-", "--", "—", "–", "n/a", "null", "unknown", "未提供", "未知"}
+
+
 @lru_cache(maxsize=4096)
 def valid_loinc(code):
     """LOINC Users' Guide Appendix C.1, numeric codes only. Does not prove membership."""

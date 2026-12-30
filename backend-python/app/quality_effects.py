@@ -6,16 +6,13 @@ from app.batch_index import fingerprint
 from app.fusion_service import compute_tenant_multimodal_state
 from app.governance import RequestError, positive_int
 from app.quality_advisor import EDITION, measure, require_project
-from app.quality_checks import CHECKS, DETAILS, IDENTIFIER, definition, supported
+from app.quality_checks import IDENTIFIER, classify, definition, enriched, records, supported, templates
 
 
-def population(episodes, domain, local=""):
-    def rows(ep):
-        if domain == "HIS":
-            return [ep] if "HIS" in ep["modalitiesBitmap"] else []
-        return ep[DETAILS[domain]]
+def population(episodes, domain, code=""):
     return fingerprint(sorted((ep["episodeId"], ep["personId"], r["batchId"], r[IDENTIFIER[domain]])
-                              for ep in episodes for r in rows(ep) if not local or r["localCode"] == local))
+                              for ep in episodes for r in records(domain, ep, ep["qcContext"])
+                              if not code or classify(code, r, ep.get("qcContext"))[0] in ("hits", "missed")))
 
 
 def activity(ctl, episodes):
@@ -39,13 +36,17 @@ def activity(ctl, episodes):
 def snapshot(ctl, mapped=True, state=None):
     if state is None:
         state = ctl.clinical_state() if mapped else compute_tenant_multimodal_state(ctl.conn, ctl.tid, apply_mappings=False)
-    episodes = state["episodes"]
+    episodes = enriched(ctl, state)
     scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=? ORDER BY rule_code",
                                                 (ctl.tid,)) if "@" in code and supported(code)]
-    stats = {k: measure(ctl.tid, k, episodes, [])[0]["stats"] for k in (*CHECKS, *scoped)}
+    stats = {}
+    for code in (*templates(True), *scoped):
+        result = measure(ctl.tid, code, episodes, [])[0]
+        stats[code] = {**result["stats"], **result["coverage"]}
     scope = {d: population(episodes, d) for d in IDENTIFIER}
-    for local in {code.partition("@")[2] for code in scoped}:
-        scope["LIS@" + local] = population(episodes, "LIS", local)
+    for code, counts in stats.items():
+        if counts["checked"] != counts["inputs"]:
+            scope[code] = population(episodes, definition(code)[0], code)
     passed = sum(e["crossModalQcStatus"]=="PASS" for e in episodes)
     totals = dict(passed=passed, blocked=len(episodes)-passed, unlinked=len(state["orphanRecords"]),
                   copies=sum(bool(s.get("pixelCopyId")) for e in episodes for s in e["pacsSeriesList"]))
@@ -98,12 +99,11 @@ def handle(ctl, route, body):
     for code, current in after["stats"].items():
         domain, name = definition(code)
         prior = before["stats"].get(code)
-        _, mark, local = code.partition("@")
-        group = domain + mark + local
         same = bool(prior and before["edition"]==after["edition"] and prior["records"]==current["records"]
-                    and before["scope"].get(group)==after["scope"][group])
-        rows.append(dict(code=code,name=name,before=prior,after=current,comparable=same,
+                    and before["scope"].get(code, before["scope"][domain])==after["scope"].get(code, after["scope"][domain]))
+        rows.append(dict(code=code,name=name,domain=domain,before=prior,after=current,comparable=same,
                          reduction=prior["hits"]-current["hits"] if same else None))
     return dict(proof=proof, history=history, baselineId=key, version=after["version"], events=after["events"],
+                edition=after["edition"], priorEdition=before["edition"],
                 unlinked=after["unlinked"], activity=after["activity"], rows=rows,
                 priorTotals=before.get("totals") if key else None, totals=after["totals"])

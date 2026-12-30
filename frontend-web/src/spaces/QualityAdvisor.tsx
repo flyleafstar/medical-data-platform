@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
 import { Pager } from "../components/RecordBrowser";
@@ -7,29 +7,31 @@ import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { count } from "../types/batches";
 import type { MultimodalEpisode } from "../types/cdm";
-import { Records } from "../governance/Details";
-import { useEvidence, type Selection, type Summary } from "../governance/model";
+import { ReasonLinks, Records } from "../governance/Details";
+import { domains, useEvidence, type Coverage, type Open, type Rule, type Selection, type Summary } from "../governance/model";
 import { useFlow } from "./Flow";
 import { QualityEffects } from "./QualityEffects";
+import { categoryOf, pendingOf, RuleAction, stateOf, useRuleList } from "../governance/RuleCatalog";
 
 const outcomes={APPROVED:"已通过",REJECTED:"已退回",WITHDRAWN:"已撤回",PENDING:"待复核"};
-export type Stats={records:number; hits:number; events:number; people:number};
+export type Stats=Partial<Coverage>&{records:number; hits:number; events:number; people:number};
 type Advice={id:number; model:string; code?:string; proof?:string; rationale?:string; message?:string};
 type Overlap={label:string; events:number};
 type Origin={code:string;id:number;revision:number};
 type Decision={origin?:Origin;trialId?:number; source?:string; draftId?:number; overlap:Overlap[]; id:number; enabled:boolean; severity:string; basis:string; author:string; submitted:string;
-  status:keyof typeof outcomes; stats:Stats; version:number; edition:string; mine:boolean; adviceId?:number;
+  status:keyof typeof outcomes; coverage?:Coverage; stats:Stats; version:number; edition:string; mine:boolean; adviceId?:number;
   model?:string; rationale?:string; reason?:string; reviewed?:string; reviewer?:string};
 type Sample={episodeId:string; recordId:string; hits:number};
 type Term={key:string;batchId:string;name:string;local:string;unit:string;hits:number};
-type Check={local:string;conflict:boolean;aims:string[];overlap:Overlap[]; advisory:boolean;top:Term[];termCount:number;code:string; name:string; domain:string; guide:string; stats:Stats; samples:Sample[];
+type Check=Pick<Rule,"code"|"name"|"domain"|"general"|"category">&{coverage:Coverage;local:string;conflict:boolean;aims:string[];overlap:Overlap[]; advisory:boolean;top:Term[];termCount:number; guide:string; stats:Stats; samples:Sample[];
   batches:Record<string,number>; proof:string; enabled:boolean; severity?:string; quarantined:number;
   stale:boolean; pending?:Decision; history:Decision[]};
 type Scan={items:Check[];reusable:Origin[]; recent?:Advice; version:number; model:string; edition:string; events:number; unlinked:number; published:number};
 const summary=(s:Stats)=>`命中 ${count(s.hits)} / ${count(s.records)} 条 · ${count(s.events)} 次事件 · ${count(s.people)} 人`;
-const status=(i:Check)=>i.pending?i.stale?"待退回":"待复核":i.enabled?"已启用":i.severity?"已停用":!i.stats.records?"无资料":i.stats.hits?"待核对":"无命中";
+const status=(i:Check)=>i.pending?i.stale?"待退回":"待复核":i.enabled?"已启用":i.severity?"已停用":!i.coverage.inputs?"无资料":!i.stats.records?"无可判定":i.stats.hits?"待核对":"无命中";
 const grade=(level:string)=>level==="CRITICAL"?"严重":level==="BLOCKER"?"阻断":"提示";
 const action=(d:Decision)=>(d.enabled?"启用":"停用")+grade(d.severity);
+const isTemplate=(i:Check)=>!i.general&&!i.local;
 
 type Trial={origin?:Origin;trialId:number; source:string; model:string; item:Check};
 type Draft={id?:number; base:string; local:string; source:string; model:string; message:string};
@@ -48,33 +50,45 @@ export function QualityAdvisor({panel}:{panel:[string,(key:string)=>void]}){
   const [code,open]=useState(params.has("trial")?"":params.get("rule")||"");
   const [dialog,display]=panel;
   const [trial,preview]=useState<Trial>();
+  const [attempt,retry]=useState(0);
   const trialId=params.get("trial"),rule=params.get("rule");
   useEffect(()=>{
-    let live=true;
+    const stop=new AbortController();
+    const {signal}=stop;
     warn("");show(undefined);suggest(undefined);preview(undefined);inspectBuiltin(undefined);open(trialId?"":rule||"");
-    void api.data<Scan>("qc/scan").then(async v=>{
-      if(!live)return;
+    void api.data<Scan>("qc/scan",undefined,signal).then(async v=>{
+      if(signal.aborted)return;
       if(rule&&!trialId&&!v.items.some(i=>i.code===rule)){
-        try{
-          const result=await api.data<Scan>("qc/builtin",{code:rule});
-          if(live)inspectBuiltin(result.items[0]);
-        }catch(e){if(live)warn(errorMessage(e));}
+        const result=await api.data<Scan>("qc/builtin",{code:rule},signal);
+        if(!signal.aborted)inspectBuiltin(result.items[0]);
       }
       if(trialId&&rule){
-        try{
-          const t=await api.data<Trial>("qc/trial",{code:rule,trialId:Number(trialId)});
-          if(live)preview(t);
-        }catch(e){if(live)warn(errorMessage(e));}
+        const t=await api.data<Trial>("qc/trial",{code:rule,trialId:Number(trialId)},signal);
+        if(!signal.aborted)preview(t);
       }
-      if(live)show(v);
-    }).catch(e=>{if(live)warn(errorMessage(e));});
-    return ()=>{live=false;};
-  },[tid,board,rule,trialId]);
-  if(!scan)return <section className="sp-box">{error?<p role="alert">{error}</p>:<span role="status">正在试跑项目质控检查…</span>}</section>;
-  if(detail)return <ProjectRecords filter={detail} open={inspect} close={()=>inspect(undefined)}/>;
+      if(!signal.aborted)show(v);
+    }).catch(e=>{if(!signal.aborted)warn(errorMessage(e));});
+    return ()=>stop.abort();
+  },[tid,board,rule,trialId,attempt]);
+  function closeRule(){
+    open("");suggest(undefined);preview(undefined);warn("");
+    if(!params.has("rule"))return;
+    const next=new URLSearchParams(params);
+    next.delete("rule");next.delete("trial");
+    setParams(next,{replace:true});
+  }
+  if(!scan){
+    const message=error?<p role="alert">{error} <button className="btn-link" onClick={()=>retry(n=>n+1)}>重试</button></p>:
+      <span role="status">正在试跑项目质控检查，核对受影响的记录和发布版本…</span>;
+    if(rule)return <WorkDrawer title="质控规则试跑" close={closeRule}>{message}</WorkDrawer>;
+    if(dialog==="draft")return <WorkDrawer title="起草质控规则" close={()=>display("")}>{message}</WorkDrawer>;
+    return <section className="sp-box">{message}</section>;
+  }
+  if(detail)return <ProjectRecords trial={trial} filter={detail} open={inspect} close={()=>inspect(undefined)}/>;
   const selected=trial?.item||(builtin?.code===code?builtin:scan.items.find(i=>i.code===code));
   const current=advice||(params.has("rule")?scan.recent:undefined);
-  const available=scan.items.some(i=>i.aims.includes(aim));
+  const available=scan.items.some(i=>isTemplate(i)&&i.aims.includes(aim));
+  const general=scan.items.filter(i=>i.general).length;
   const pending=scan.items.filter(i=>i.pending).length;
   const findings=scan.items.filter(i=>i.stats.hits);
   const first=scan.items.filter((i,j)=>i.pending||i.enabled||j<3&&i.stats.hits);
@@ -83,7 +97,7 @@ export function QualityAdvisor({panel}:{panel:[string,(key:string)=>void]}){
     wait(true);suggest(undefined);warn("");
     try{
       const a=await api.data<Advice>("qc/assist",{aim});
-      if(a.code&&scan?.items.some(i=>i.code===a.code&&i.proof===a.proof)){
+      if(a.code&&scan?.items.some(i=>isTemplate(i)&&i.code===a.code&&i.proof===a.proof)){
         suggest(a);open(a.code);
       }else warn(a.message||"范围已变化，请刷新后重试");
     }catch(e){warn(errorMessage(e));}finally{wait(false);}
@@ -91,7 +105,8 @@ export function QualityAdvisor({panel}:{panel:[string,(key:string)=>void]}){
   return <section className="sp-box sp-stack">
     <div className="sp-between">
       <div><h2>质控建议　{findings.length} 项有命中{pending>0&&<span className="sp-warn">　{pending} 项待审</span>}</h2>
-        <p>全项目 · {count(scan.events)} 次事件 · {scan.items.length} 项检查
+        <p>全项目 · {scan.edition} · {count(scan.events)} 次事件 · 模板与原码 {scan.items.length-general} 项
+          {general>0&&` · 通用规则 ${general} 项`}
           {scan.unlinked>0&&` · 另有 ${count(scan.unlinked)} 条资料待关联`}</p></div>
       <div className="sp-row">
         <button className="btn" onClick={()=>display("reuse")} disabled={busy}>复用质控规则 · {scan.reusable.length}</button>
@@ -109,8 +124,9 @@ export function QualityAdvisor({panel}:{panel:[string,(key:string)=>void]}){
     {s.duty!=="REVIEW"&&scan.model&&!available&&<p>当前目标没有可新增的提示建议。</p>}
     <div className="qa-list">
       {rows.map(i=><div key={i.code} className="qa-item"><button className="qa-check" disabled={busy} onClick={()=>open(i.code)}>
-        <span><strong>{i.name}</strong><small>{i.domain} · {i.code}</small></span>
-        <span>命中 {count(i.stats.hits)} / {count(i.stats.records)} 条
+        <span><strong>{i.name}</strong><small>{domains[i.domain]} {i.domain} · {categoryOf(i)} · {i.code} · 输入 {count(i.coverage.inputs)} 条</small>
+          <small>{i.general&&"通用规则 · 仅提示 · "}条件不适用 {count(i.coverage.inapplicable)} · 证据不足 {count(i.coverage.insufficient)}</small></span>
+        <span>命中 {count(i.stats.hits)} / 可判定 {count(i.stats.records)} 条
           <small>{count(i.stats.events)} 次事件 · {count(i.stats.people)} 人</small></span>
         <span className={i.pending?"sp-warn":i.enabled?"sp-ok":""}>{status(i)}　›</span>
       </button>
@@ -123,29 +139,30 @@ export function QualityAdvisor({panel}:{panel:[string,(key:string)=>void]}){
       </div>)}
       {!rows.length&&<p>当前项目未命中检查。展开全部可查看各类资料的检查范围。</p>}
     </div>
-    <div className="sp-between"><p>{scan.model?"模型仅在点击起草或推荐时参与。":"本地规则试跑。"} 各项可能重叠，未关联资料不计入。</p>
+    <div className="sp-between"><p>{scan.model?"模型仅在点击起草或推荐时参与。":"本地规则试跑。"} 分母仅含可判定记录，各项命中可能重叠。点击规则可分组核对。</p>
       {scan.items.length>first.length&&<button className="btn-link" onClick={()=>expand(!all)}>{all?"收起":"全部检查与历史"}</button>}</div>
     {dialog==="effects"&&<QualityEffects close={()=>display("")} editor={s.duty!=="REVIEW"}/>}
     {dialog==="reuse"&&<Reuse scan={scan} close={()=>display("")} done={t=>{display("");preview(t);}}/>}
     {dialog==="draft"&&<Composer scan={scan} close={()=>display("")} done={t=>{display("");preview(t);}}/>}
-    {selected&&<Inspector key={selected.code} item={selected} scan={scan} trial={trial} advice={!trial&&current?.proof===selected.proof?current:undefined}
-      close={()=>{open("");suggest(undefined);preview(undefined);if(params.has("rule")){const next=new URLSearchParams(params);next.delete("rule");next.delete("trial");setParams(next,{replace:true});}}}/>}
+    {selected&&<Inspector key={selected.code} item={selected} scan={scan} drill={inspect} trial={trial} advice={!trial&&isTemplate(selected)&&current?.proof===selected.proof?current:undefined}
+      close={closeRule}/>}
   </section>;
 }
 
-function ProjectRecords({filter,open,close}:{filter:Selection;open:(f:Selection)=>void;close:()=>void}){
-  const {value:s,error}=useEvidence<Summary>({id:"project-qa"});
+function ProjectRecords({filter,open,close,trial}:{filter:Selection;open:Open;close:()=>void;trial?:Trial}){
+  const scope=trial?{trialCode:trial.item.code,qualityTrialId:trial.trialId}:{};
+  const {value:s,error}=useEvidence<Summary>({id:"project-qa",...scope});
   return <section className="gd" aria-label="全项目质控明细">
     <div className="gd-pad"><h2>全项目质控明细</h2>
       <p className="gd-note">合并当前项目各批次的已关联记录。可按来源批次缩小范围。</p>
       {!s&&<><button className="btn-link" onClick={close}>返回质控建议</button>
         {error?<p role="alert">{error}</p>:<p role="status">正在核对全项目记录…</p>}</>}
     </div>
-    {s&&<Records s={s} key={JSON.stringify(filter)+s.proof} filter={filter} compare={false} fromCompare={false} open={open} back={close}/>}
+    {s&&<Records s={{...s,...scope}} key={JSON.stringify(filter)+s.proof} filter={filter} compare={false} open={open} back={close}/>}
   </section>;
 }
 
-function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:()=>void;advice?:Advice;trial?:Trial}){
+function Inspector({item:i,scan,close,advice,trial,drill}:{item:Check;scan:Scan;close:()=>void;advice?:Advice;trial?:Trial;drill:Open}){
   const {tid,board,s}=useFlow();
   const {reload,notify,openEpisodeDrawer}=usePlatform();
   const [note,write]=useState("");
@@ -154,7 +171,9 @@ function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:
   const [busy,wait]=useState(false);
   const p=i.pending;
   const review=s.duty==="REVIEW";
-  const edit=!review&&!p&&!i.quarantined&&!i.conflict;
+  const noLocal=i.local&&!i.enabled&&i.coverage.inputs<=
+    (i.coverage.reasons.otherCode?.count||0)+(i.coverage.reasons.noCode?.count||0);
+  const edit=!review&&!p&&!i.quarantined&&!i.conflict&&!noLocal;
   const approve=review&&p&&!p.mine;
   const active=p?p.enabled:!i.enabled;
   const blocking=(p?.severity||level)!=="WARNING";
@@ -172,18 +191,28 @@ function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:
     wait(true);warn("");
     try{
       const ep=await api.data<MultimodalEpisode>("records/episode",{episodeId:r.episodeId});
-      const tab=i.domain==="LIS"?"lis":i.domain==="EMR"?"emr":i.domain==="PACS"?"pacs":"overview";
+      const tab=i.domain==="LIS"?"lis":i.domain==="EMR"?"emr":i.domain==="PACS"?"pacs":i.domain==="PATH"?"sources":"overview";
       close();openEpisodeDrawer({...ep,focus:{tab,id:r.recordId}});
     }catch(e){warn(errorMessage(e));}finally{wait(false);}
   }
   return <WorkDrawer title="质控规则试跑" close={close} busy={busy}>
     <div><strong>{i.name}</strong><p>{scan.edition} · {i.code} · {status(i)}</p>
-      <p>下方试跑覆盖本项目全部关联记录。复核通过后，变更对项目内所有批次生效，不改写已留存结果。</p></div>
+      {i.general&&<p>{domains[i.domain]} · {categoryOf(i)} · 通用规则，仅提示。</p>}
+      <p>当前{i.enabled?"已启用":i.severity?"已停用":"仅试跑"}{i.severity&&" · "+grade(i.severity)}。下方试跑覆盖本项目全部关联记录，独立复核通过后对全部批次和后续接入生效。</p></div>
     {trial&&<div className="sp-strip">试跑 #{trial.trialId} · {trial.source} {trial.model} · 仅提示，尚未生效</div>}
     {trial?.origin&&<OriginInfo origin={trial.origin}/>}
+    {noLocal&&<p className="sp-warn">项目内暂无该原码的关联检验，暂不能启用。请先核对数据范围。</p>}
     {i.conflict&&<p className="sp-warn">已有全项目规则或原码规则覆盖同一范围，请先核对正在使用或待审的规则。</p>}
     {advice&&<div className="sp-strip">本机 AI 推荐 · {advice.model} · 同组候选中{advice.rationale}。仅可建议提示规则。</div>}
-    <div className="qa-impact"><strong>{summary(i.stats)}</strong><p>{i.guide}</p>
+    <div className="qa-impact"><strong>{summary(i.stats)}</strong>
+      <p>输入 {count(i.coverage.inputs)} 条 · 可判定 {count(i.coverage.checked)} 条。{i.guide}</p>
+      {!i.coverage.checked&&<p className="sp-warn">{i.coverage.inputs?"本项目暂无可判定记录，不能视为全部通过。":"本项目暂无对应的关联资料，无法评估当前影响。"}</p>}
+      <div className="sp-row">
+        {([["hits","命中"],["missed","未命中"],["inapplicable","条件不适用"],["insufficient","证据不足"]] as const).map(([key,label])=>
+          <button className="btn-link" key={key} disabled={busy||!i.coverage[key]} onClick={()=>drill({rule:i.code,group:key})}>
+            {label} {count(i.coverage[key])} 条</button>)}
+      </div>
+      <ReasonLinks rule={{code:i.code,reasons:i.coverage.reasons}} open={drill}/>
       {i.samples.length>0&&<div className="sp-row">{i.samples.map((r,j)=>
         <button key={r.episodeId} disabled={busy} className="btn-link" onClick={()=>inspect(r)}>事件 {j+1} · {count(r.hits)} 条</button>)}</div>}
       {!!Object.keys(i.batches).length&&<details><summary>查看命中的接入批次</summary>
@@ -196,10 +225,10 @@ function Inspector({item:i,scan,close,advice,trial}:{item:Check;scan:Scan;close:
     {i.stale&&<p role="alert">影响范围或依据已变化，请退回后重新试跑。</p>}
     {!!i.quarantined&&<p className="sp-warn">尚有 {i.quarantined} 张隔离工单，停用前请先核对并重新打开。</p>}
     {(edit||approve||p?.mine)&&<div className="sp-stack">
-      {edit&&!trial&&!i.severity&&!advice&&!i.advisory&&<label>执行级别
+      {edit&&!trial&&!i.severity&&!advice&&!i.advisory&&!i.general&&<label>执行级别
         <select value={level} disabled={busy} onChange={e=>set(e.target.value)}>
           <option value="WARNING">提示 · 保留可用数据</option><option value="BLOCKER">阻断 · 未处理事件暂停使用</option></select></label>}
-      <p className="sp-warn">适用于本项目全部批次和后续接入{i.local&&"，仅检查原码 "+i.local+"，区分大小写"}。{active?"启用":"停用"}{grade(p?.severity||level)}后，异常范围变化会要求重新核验治理批次。
+      <p className="sp-warn">{active?"启用":"停用"}{grade(p?.severity||level)}{i.local&&" · 仅检查原码 "+i.local+"，区分大小写"}。{!active&&"停用后保留试跑与历史，不自动恢复已暂停的交付。"}异常范围变化需重新核验治理批次。
         {scan.published>0&&(active&&blocking&&i.overlap.length?` 与 ${i.overlap.length} 个发布版的事件重叠。阻断后，相关版本会暂停交付并撤销导出授权。`:
           ` 将重新核验 ${scan.published} 个发布版。`)}</p>
       {active&&blocking&&i.overlap.map((v,j)=><strong key={j}>{v.label} · 涉及 {count(v.events)} 次事件</strong>)}
@@ -259,7 +288,8 @@ function Change({row:d}:{row:Decision}){
     {d.origin&&<OriginInfo origin={d.origin}/>}
     {d.adviceId&&<p>{d.model} · 建议 #{d.adviceId} · {d.rationale}</p>}
     <p>{d.edition} · 提交时 v{d.version} · {summary(d.stats)}</p>
-    {d.enabled&&d.severity==="BLOCKER"&&d.overlap?.map((v,j)=><p key={j}>提交时涉及 {v.label} · {count(v.events)} 次事件</p>)}
+    {d.coverage&&<p>输入 {count(d.coverage.inputs)} · 可判定 {count(d.coverage.checked)} · 条件不适用 {count(d.coverage.inapplicable)} · 证据不足 {count(d.coverage.insufficient)}</p>}
+    {d.enabled&&["BLOCKER","CRITICAL"].includes(d.severity)&&d.overlap?.map((v,j)=><p key={j}>提交时涉及 {v.label} · {count(v.events)} 次事件</p>)}
     {d.reviewer&&<p>{d.reviewer} · {d.reviewed?.slice(0,10)} · {d.reason}</p>}</div>;
 }
 
@@ -301,20 +331,70 @@ function Reuse({scan,close,done}:{scan:Scan;close:()=>void;done:(trial:Trial)=>v
   </WorkDrawer>;
 }
 
+function ExistingRules({scan,apply,leave}:{scan:Scan;apply:(item:Check,origin?:Origin)=>void;leave:(e:MouseEvent<HTMLAnchorElement>)=>void}){
+  const {p}=useFlow();
+  const [retry,refresh]=useState(0);
+  const {value:s,error}=useEvidence<Summary>({id:p.governanceId||"project-qa"},retry);
+  const [code,pick]=useState("");
+  const [expanded,toggle]=useState(true);
+  const {rows:rules,filters,result}=useRuleList(s?.rules||[],true);
+  const r=rules.find(v=>v.code===code);
+  const item=scan.items.find(i=>i.code===r?.code);
+  const origin=scan.reusable.find(i=>i.code===r?.code);
+  const general=r?.general||item?.general;
+  const canUse=item&&!general&&!s?.runId&&!s?.inactive&&!s?.study&&!r?.pending&&!item.pending&&(origin||!item.enabled&&!item.conflict&&item.severity!=="BLOCKER");
+  return <section className="qd-library" aria-label="已有质控规则">
+    <button className="sp-between" aria-expanded={expanded} onClick={()=>toggle(!expanded)}>
+      <strong>已有规则 {s&&"· "+s.rules.length+" 项"}</strong>
+      <span>{expanded?"收起 ↑":"展开 ↓"}</span>
+    </button>
+    {expanded&&(error?<p role="alert">{error} <button className="btn-link" onClick={()=>refresh(retry+1)}>重试</button></p>:
+      !s?<small role="status">正在读取规则…</small>:<>
+        <small>{s.step==="project"?"全项目":s.name} · {result||"点规则看条件与结果"}</small>
+        <div className="qd-filters">{filters}</div>
+        <div className="qd-options" key={rules.map(v=>v.code).join(",")}>
+          {rules.map(v=><div className="qd-option" key={v.code}>
+            <button aria-pressed={v===r} onClick={()=>pick(v===r?"":v.code)}>
+              <span>{v.name}<small>{categoryOf(v)} · {domains[v.domain]} · {v.code}</small></span>
+              <span>{stateOf(v)}{v.severity&&" · "+grade(v.severity)}<small>{v.pending?pendingOf(v):v.inputs?"命中 "+count(v.hits):"无资料"}</small></span>
+            </button>
+            {v.kind==="强制"?<small>不可停用</small>:<RuleAction s={s} r={v} leave={leave}/>}
+          </div>)}
+          {!rules.length&&<small>未找到匹配规则</small>}
+        </div>
+        {r&&<div className="qd-picked">
+          <strong>{r.name}</strong>
+          <small>{general?"通用规则":r.builtin?"内置检查":r.kind==="强制"?"强制检查":r.local?"原码规则":"项目模板"} · {stateOf(r)}{r.severity&&" · "+grade(r.severity)}</small>
+          <p>{r.condition}</p>
+          {r.local&&<p>仅限原码 {r.local}</p>}
+          <small>命中 {count(r.hits)}　未命中 {count(r.checked-r.hits)}　不适用 {count(r.inapplicable)}　证据不足 {count(r.insufficient)}</small>
+          {canUse?<button className="btn btn-sm" onClick={()=>{apply(item,origin);toggle(false);}}>
+            {origin?"复用至其他原码":"带入起草"}</button>:
+            <small>{s.runId||s.inactive?"历史结果只读。":r.pending?pendingOf(r)+"，仍按原配置执行。":item?.conflict?"与已有规则重叠，请先核对适用范围。":
+              r.kind==="强制"?"强制检查由平台执行。":general?"仅提示，按项目申请启停，条件固定。":r.kind==="正式"?"已启用，无需重复起草。":"可申请按原级别重新启用。"}</small>}
+        </div>}
+        <small>{s.runId||s.inactive?"历史执行只读。":"启停先试跑，独立复核通过后对全项目生效。停用后保留试跑与历史。"}</small>
+      </>)}
+  </section>;
+}
+
 function Composer({scan,close,done}:{scan:Scan;close:()=>void;done:(trial:Trial)=>void}){
   const [text,type]=useState("");
   const [draft,show]=useState<Draft>();
+  const [origin,reuse]=useState<Origin>();
   const [base,choose]=useState("");
   const [local,limit]=useState("");
   const [busy,wait]=useState(false);
   const [error,warn]=useState("");
-  const templates=scan.items.filter(t=>!t.local);
+  const templates=scan.items.filter(isTemplate);
   const check=templates.find(t=>t.code===base);
+  const target=local.trim()?scan.items.find(t=>t.code===base+"@"+local.trim()):check;
+  const duplicate=target?.enabled||target?.pending||check?.enabled||check?.pending||target?.conflict;
   function write(value:string){
-    type(value);show(undefined);choose("");limit("");warn("");
+    type(value);show(undefined);reuse(undefined);choose("");limit("");warn("");
   }
-  function manual(value:string,code:string){
-    type("");show(undefined);choose(value);limit(code);warn("");
+  function manual(value:string,code:string,source?:Origin){
+    type("");show(undefined);reuse(source);choose(value);limit(code);warn("");
   }
   async function run(generate:boolean){
     wait(true);warn("");
@@ -323,11 +403,17 @@ function Composer({scan,close,done}:{scan:Scan;close:()=>void;done:(trial:Trial)
         const d=await api.data<Draft>("qc/draft",{instruction:text});
         if(d.id){show(d);choose(d.base);limit(d.local);}
         else warn(d.message);
-      }else done(await api.data<Trial>("qc/trial",{base,local:local.trim(),draftId:draft?.id}));
+      }else done(await api.data<Trial>("qc/trial",{base,local:local.trim(),draftId:draft?.id,origin}));
     }catch(e){warn(errorMessage(e));}finally{wait(false);}
+  }
+  function leave(e:MouseEvent<HTMLAnchorElement>){
+    if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    if(busy||((text.trim()||base||local.trim())&&!window.confirm("查看规则试跑将关闭当前草稿，是否继续？")))e.preventDefault();
+    else close();
   }
   return <WorkDrawer title="起草质控规则" close={close} busy={busy}>
     <fieldset className="mp-controls rb-form" disabled={busy}>
+      <ExistingRules scan={scan} leave={leave} apply={(item,source)=>manual(item.code.split("@")[0],source?"":item.local,source)}/>
       <label>用一句话描述检查<textarea value={text} maxLength={120} onChange={e=>write(e.target.value)}
         placeholder="例如，数值型检验缺少单位时提示"/></label>
       <div className="sp-row">
@@ -342,13 +428,15 @@ function Composer({scan,close,done}:{scan:Scan;close:()=>void;done:(trial:Trial)
       <label>检查类型<select value={base} onChange={e=>manual(e.target.value,"")}>
         <option value="">也可手工选择</option>
         {templates.map(t=><option key={t.code} value={t.code}>{t.name}</option>)}</select></label>
-      {check?.domain==="LIS"&&<label>限定检验原码（选填）<input value={local} maxLength={32}
-        onChange={e=>manual(base,e.target.value)} placeholder="不填时检查项目内全部检验"/></label>}
+      {origin&&<OriginInfo origin={origin}/>}
+      {check?.domain==="LIS"&&<label>{origin?"新的检验原码":"限定检验原码（选填）"}<input value={local} maxLength={32}
+        onChange={e=>manual(base,e.target.value,origin)} placeholder={origin?"填写另一个原码，区分大小写":"不填时检查项目内全部检验"}/></label>}
       {check&&<div className="qa-impact"><b>{check.name}</b>
-        <p>{local.trim()?"仅检查原码 "+local.trim()+"，区分大小写。":"本项目对应类型的全部资料。"}适用于全部批次和后续接入，仅提示。</p>
+        <p>{local.trim()?"仅检查原码 "+local.trim()+"，区分大小写。":origin?"请指定新原码。":"本项目对应类型的全部资料。"}适用于全部批次和后续接入，仅提示。</p>
         <small>修改条件后按人工选择试跑。完成独立复核才会生效。</small></div>}
       {error&&<p role="alert">{error}</p>}
-      <button className="btn btn-primary" disabled={!check} onClick={()=>run(false)}>试跑并核对影响</button>
+      {duplicate&&<p className="sp-warn">该范围已有启用、待复核或重叠的规则，请在上方核对已有规则。</p>}
+      <button className="btn btn-primary" disabled={!check||!!duplicate||!!origin&&(!local.trim()||base+"@"+local.trim()===origin.code)} onClick={()=>run(false)}>试跑并核对影响</button>
     </fieldset>
   </WorkDrawer>;
 }

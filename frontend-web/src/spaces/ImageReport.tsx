@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { governanceClient as api } from "../api/governanceClient";
+import { stageBody, useStage } from "./StageScope";
 import { errorMessage } from "../pilot/api";
 
 export type Reading={
@@ -28,6 +29,7 @@ export function ImageReport({data,sequence}:{data:Reading;sequence?:number}){
 
 // A live gallery may show only part of a study. Resolve the source sequence before choosing its text.
 export function LinkedReport({scope,series}:{scope:ReportScope;series:string}){
+  const stage=useStage();
   const {tenantId,version,batchId}=scope;
   const [data,set]=useState<{selected:Reading&{exam?:{series:{seriesKey:string}[]}};textAllowed?:boolean}>();
   const [error,warn]=useState("");
@@ -35,11 +37,11 @@ export function LinkedReport({scope,series}:{scope:ReportScope;series:string}){
   useEffect(()=>{
     const request=new AbortController();
     if(api.getTenantId()!==tenantId){warn("项目已切换，请重新打开检查。");return;}
-    api.data<NonNullable<typeof data>>("records/reports",{domain:"images",item:series,version,size:1,...(batchId?{batchId}:{})},request.signal)
+    api.data<NonNullable<typeof data>>("records/reports",{...stageBody(stage),domain:"images",item:series,version,size:1,...(batchId?{batchId}:{})},request.signal)
       .then(r=>{if(!request.signal.aborted)set(r);})
       .catch(e=>{if(!request.signal.aborted)warn(errorMessage(e));});
     return ()=>request.abort();
-  },[tenantId,version,batchId,series,retry]);
+  },[tenantId,version,batchId,series,retry,stage]);
   if(error)return <div className="film-report" role="alert">{error} <button className="btn-link" onClick={()=>{warn("");again(n=>n+1);}}>重试</button></div>;
   if(!data)return <p className="film-report" role="status">正在核对配套报告…</p>;
   const index=data.selected?.exam?.series.findIndex(s=>s.seriesKey===series)??-1;

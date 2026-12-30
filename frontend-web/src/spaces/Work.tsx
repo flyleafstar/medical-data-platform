@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { BatchDesk } from "../governance/Desk";
 import { deskUrl } from "../governance/model";
@@ -9,18 +9,29 @@ import { History } from "../projects/shared";
 import { InspectionList } from "../projects/TaskDetail";
 import { link, taskNames } from "../projects/model";
 import { count, revision } from "../types/batches";
-import { overview, path } from "./model";
+import { overview, path, panels, type Panel } from "./model";
 import { toggle } from "./Scope";
 import { useFlow } from "./Flow";
 import { QualityAdvisor } from "./QualityAdvisor";
-import { BatchPreview } from "./Dashboard";
+import { BatchPreview, useData } from "./Dashboard";
+import { matchesStage, withStage } from "./StagePicker";
+import { Associations } from "./Associations";
+import { Collection } from "./Collection";
+import { HospitalFeed } from "../components/HospitalFeed";
 import { IntakeFiles } from "./IntakeFiles";
 import { IntakeReview } from "./IntakeReview";
 import { PixelReview } from "./PixelReview";
+import { PatientLabs } from "./PatientLabs";
 
-export function Intake(){
+export function Intake({panel}:{panel?:Panel}){
   const {p,s,tid,board,post}=useFlow();
   const prior=board.assets.find(a=>a.id===p.governanceId);
+  const [query,changeTab]=useSearchParams();
+  function choose(key:string){
+    const next=new URLSearchParams(query);
+    if(key)next.set("panel",key);else next.delete("panel");
+    changeTab(next);
+  }
   const [ids,pick]=useState<string[]>(()=>prior?.stale?prior.sources:[]);
   const [preview,show]=useState<{id:string;name:string}>();
   const [reason,explain]=useState("");
@@ -33,10 +44,17 @@ export function Intake(){
     <section className="sp-box sp-stack">
       <div className="sp-between"><h2>接入本项目的数据</h2>
         <Link to={link("ingestion",tid,p.id)}>院内增量、AI 字段映射与文件夹接入 →</Link></div>
-      <IntakeFiles onImport={(id,name)=>show({id,name})}/>
+      <nav className="rp-nav" aria-label="采集方式">
+        {Object.entries({"":"文件接入",coverage:panels.coverage,feed:panels.feed}).map(([k,name])=>
+          <button type="button" key={k} aria-pressed={(panel||"")===k}
+            className={"btn btn-sm"+((panel||"")===k?" btn-primary":"")} onClick={()=>choose(k)}>{name}</button>)}
+      </nav>
+      <div hidden={!!panel}><IntakeFiles onImport={(id,name)=>show({id,name})}/></div>
+      {panel==="coverage"&&<Collection key={tid}/>}
+      {panel==="feed"&&<HospitalFeed key={tid}/>}
     </section>}
-    {preview&&<section className="sp-box"><BatchPreview key={preview.id} tid={tid} batchId={preview.id} name={preview.name}/></section>}
-    {!s.scope?.fields.study&&incoming.length>0&&<IntakeReview/>}
+    {!panel&&preview&&<section className="sp-box"><BatchPreview key={preview.id} tid={tid} batchId={preview.id} name={preview.name}/></section>}
+    {!panel&&!s.scope?.fields.study&&incoming.length>0&&<IntakeReview/>}
     <section className="sp-box">
       <div className="sp-between"><h2>接入批次 · {incoming.length}</h2>
         <Link to={link("batches",tid,p.id,{step:"ingest"})}>批次管理 →</Link></div>
@@ -50,6 +68,7 @@ export function Intake(){
         <div className="sp-row">
           <button type="button" className="btn-link" onClick={()=>show(a)}>预览数据</button>
           <Link to={deskUrl(tid,a.id)}>规则与追溯</Link>
+          {!s.scope?.fields.study&&<Link to={deskUrl(tid,a.id,"balance")}>治理对账</Link>}
           <Link to={link("batches",tid,p.id,{step:"ingest",id:a.id})}>查看明细</Link>
         </div>
       </div>)}
@@ -113,26 +132,69 @@ function Actions({fusion}:{fusion:boolean}){
         <button className="btn" disabled={!comment.trim()} onClick={()=>send("return","已退回治理任务","govern")}>退回治理</button>
         <button className="btn btn-primary" disabled={!ready||!comment.trim()} onClick={()=>send("approve","统一复核通过")}>统一复核通过</button>
       </>}
-      {p.ready&&s.duty==="OWNER"&&<Link className="btn btn-primary" to={path(tid,"extract")}>前往科研取数</Link>}
+      {p.ready&&s.duty==="OWNER"&&<Link className="btn" to={path(tid,"extract")}>按需科研取数 →</Link>}
     </div>
   </section>;
 }
 
-export function Work({fusion}:{fusion:boolean}){
-  const {task,p,tid,s,board,run}=useFlow();
+function FusionResult(){
+  const {tid,p}=useFlow();
+  const scope={stage:"fusion",stageBatch:p.governanceId} as const;
+  const {data,pending}=useData(tid,{...scope,view:"visits",size:1});
+  if(!data)return <section className="sp-box">{pending}</section>;
+  const current=data.dataScope;
+  if(!current?.available||current.stageVersion||!matchesStage(current,scope))
+    return <p className="sp-box sp-warn" role="alert">当前融合范围已变化，请刷新并核对批次。</p>;
+  const browse=withStage(overview(tid,"browse"),scope);
+  const metrics=[["patients","患者人数"],["visits","就诊次数"],["labs","关联检验"],["series","影像序列"],["notes","文书"],["slides","病理与图像"]];
+  return <section className="sp-box sp-stack" aria-label="本批融合成果">
+    <div className="sp-between">
+      <div><h2>融合成果 · 统一复核已通过</h2><p>仅统计已归入就诊的授权记录。点击数字查看明细，科研取数按需进行。</p></div>
+      <div className="sp-row">
+        <Link className="btn" to={withStage(overview(tid),scope)}>数据总览</Link>
+        <Link className="btn btn-primary" to={browse}>查看融合成果 →</Link>
+      </div>
+    </div>
+    <div className="sp-metrics">
+      {metrics.filter(([key],i)=>i<2||data.counts[key]).map(([key,name])=>
+        <Link key={key} to={browse+"&view="+key}><p>{name} ↗</p><strong>{count(data.counts[key]||0)}</strong></Link>)}
+    </div>
+  </section>;
+}
+
+export function Work({fusion,view}:{fusion:boolean;view?:Panel}){
+  const {task,p,tid,s,board,run,busy}=useFlow();
   const {activeTenant}=usePlatform();
   const [details,show]=useState(false);
   const [query,search]=useSearchParams();
   const toolsPanel=useRef<HTMLElement>(null);
   const panel=useState("");
   const [historyOpen,setHistoryOpen]=useState(false);
+  const [prepared,prepare]=useState("");
+  useEffect(()=>{
+    if(fusion||view||busy||prepared===tid)return;
+    // 快速切页或领取任务时，避免已离开的页面继续占用整批质控计算。
+    const timer=window.setTimeout(()=>prepare(tid),250);
+    return ()=>window.clearTimeout(timer);
+  },[tid,prepared,view,fusion,busy]);
   const batches=board.assets.filter(a=>a.step!=="dataset");
   const requested=query.getAll("batchId");
   if(requested.length&&(requested.length!==1||!batches.some(a=>a.id===requested[0])||fusion&&requested[0]!==p.governanceId))
     return <div className="scope-bar" role="alert">批次与当前项目或任务不符，请重新选择。
       <Link to={path(tid,"govern")}>返回当前治理任务 →</Link></div>;
+  if(view==="coverage")return <section className="sp-box sp-stack"><Collection/></section>;
+  if(view==="review")return <IntakeReview dedicated/>;
+  const independent=fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study;
+  const tabs=independent&&<nav className="rp-nav" aria-label="融合工作">
+    <Link to={path(tid,"fusion")} aria-current={!view?"page":undefined}>融合核对</Link>
+    <Link to={path(tid,"fusion",{panel:"independent"})} aria-current={view==="independent"?"page":undefined}>独立资料归属</Link>
+  </nav>;
+  if(view==="independent")return <>{tabs}
+    <p>这里核对尚未归入就诊的资料。确认归属前，资料单独保留，不计入该次就诊的融合成果。</p>
+    <Associations dedicated/><PatientLabs governanceId={p.governanceId||undefined}/></>;
+  const ready=prepared===tid||query.has("rule")||query.has("batchId");
   const batchId=requested[0]||p.governanceId||batches[0]?.id;
-  const desk=!fusion&&batchId&&<BatchDesk key={batchId} id={batchId}
+  const desk=!fusion&&batchId&&(!ready?<p role="status">正在准备本批质控…</p>:<BatchDesk key={batchId} id={batchId}
     onDraft={s.duty!=="REVIEW"&&batchId===p.governanceId?()=>panel[1]("draft"):undefined}
     onWork={task&&batchId===p.governanceId?()=>toolsPanel.current?.scrollIntoView({block:"start"}):undefined} selector={
     <select className="gd-batch" aria-label="选择治理范围" value={batchId}
@@ -141,30 +203,33 @@ export function Work({fusion}:{fusion:boolean}){
         {batches.filter(b=>b.step===k).map(b=><option key={b.id} value={b.id}>
           {b.id===p.governanceId?"当前任务 · ":b.step==="ingest"?"接入 · ":"治理 · "}{b.name}{b.inactive&&" · 已暂停"}</option>)}
       </optgroup>)}
-    </select>}/>;
-  const advisor=!fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study&&board.assets.some(a=>a.step==="ingest")&&<>
+    </select>}/>);
+  const advisor=ready&&!fusion&&!activeTenant.oncologyStudy&&!s.scope?.fields.study&&board.assets.some(a=>a.step==="ingest")&&<>
     <IntakeReview/><PixelReview/><QualityAdvisor key={tid} panel={panel}/>
   </>;
-  if(!task)return <>{desk}{advisor}<div className="sp-box">还没有治理批次。{s.duty==="OWNER"?<Link to={path(tid,"intake")}>请选择接入批次 →</Link>:"请等待负责人分配任务。"}</div></>;
+  if(!task)return <>{tabs}{desk}{advisor}<div className="sp-box">还没有治理批次。{s.duty==="OWNER"?<Link to={path(tid,"intake")}>请选择接入批次 →</Link>:"请等待负责人分配任务。"}</div></>;
   if(!fusion&&batchId!==p.governanceId)return <>{desk}{query.has("rule")&&<QualityAdvisor key={tid} panel={panel}/>}<Link to={path(tid,"govern")}>返回当前治理任务 →</Link></>;
   const gov=board.assets.find(a=>a.id===p.governanceId);
   const params={batchId:p.governanceId,jobId:task.id};
   const i=p.inventory;
   const study=activeTenant.oncologyStudy;
-  const metrics=fusion?[[study?"病程事件":"关联检验",study?i.events:i.labs],["影像序列",i.series],["文书",i.documents],["病理",i.slides],["待关联",i.unlinked]]:
+  const metrics=fusion?[[study?"病程事件":"关联检验",study?i.events:i.labs],["影像序列",i.series],["文书",i.documents],["病理",i.slides],["入库待关联",i.unlinked]]:
     [["来源批次",i.sources],["质控通过",i.passed],["已有异常的事件",i.flagged],["阻断",i.blocked]];
   const tools=study?[["oncology","查看专题病程"]]:fusion?[["fusion","关联明细与时间窗"],["identity","主索引纠错"]]:
     [["privacy","核对脱敏"],["governance","标准映射"],["quality","处理质控问题"]];
   return <>
+    {tabs}
+    {independent&&p.ready&&<FusionResult/>}
     {desk}
     <section className="sp-box sp-stack" ref={toolsPanel}>
-      <div className="sp-between"><h2>{fusion?"融合核对":"本批处理"}</h2>
+      <div className="sp-between"><h2>{independent?"治理批次核对 · 含独立资料":fusion?"融合核对":"本批处理"}</h2>
+        {fusion&&!study&&p.governanceId&&<Link to={deskUrl(tid,p.governanceId,"balance")}>本批治理对账 →</Link>}
         {!fusion&&<span>{task.assignee||"待领取"} · {taskNames[task.state]}</span>}</div>
       {fusion&&<div className="sp-metrics">{metrics.map(([k,v])=><div key={k}><p>{k}</p><strong>{count(Number(v||0))}</strong></div>)}</div>}
       {fusion&&!study&&<p>共 {count(p.total)} 次事件，其中 {count(i.linked)} 次关联到其他资料。同一事件可对应多条记录。</p>}
       <div className="sp-row">
         {tools.filter(([k])=>s.duty!=="REVIEW"||k==="governance").map(([k,label])=><Link key={k} className="btn" to={link(k,tid,p.id,params)}>{label}</Link>)}
-        {!study&&!!i.documents&&<Link className="btn" to={overview(tid,"browse")+"&view=notes"}>文书证据核验</Link>}
+        {!study&&!!i.documents&&<Link className="btn" to={withStage(overview(tid,"browse")+"&view=notes",independent&&p.ready?{stage:"govern",stageBatch:p.governanceId}:undefined)}>文书证据核验</Link>}
         {!study&&!fusion&&<Link className="btn" to={link("governance",tid,p.id,{...params,scope:"knowledge"})}>项目映射库</Link>}
         <button className="btn" aria-expanded={details} onClick={()=>show(!details)}>{details?"收起清单":"核对事件清单"}</button>
       </div>

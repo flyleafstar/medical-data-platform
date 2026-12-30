@@ -17,6 +17,8 @@
 .jr-media :is(a,.jr-scan){display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--text-primary);text-decoration:none}
 .jr-media :is(a,.jr-scan) span:last-child{margin-left:auto}
 .jr-media :is(a,.jr-scan):hover{background:var(--primary-tint)}
+.jr-scale{font-size:13px;margin:10px 0;align-items:center}
+.jr-scale input{vertical-align:middle}
 .jr-chart select{max-width:100%;text-overflow:ellipsis}
 .jr-chart b{font-size:26px;color:#0b8176}
 .jr-plot{color:#1b74d8;height:145px;position:relative}

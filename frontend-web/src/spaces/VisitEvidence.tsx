@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { governanceClient as api } from "../api/governanceClient";
+import { stageBody, useStage } from "./StageScope";
 import { errorMessage } from "../pilot/api";
 
 type Diagnosis={rank:number;code:string;version:string;name:string;label?:string;line:number};
@@ -17,7 +18,7 @@ type Props={tenant:string;version:number;episode:string;document:string;batchId?
 export function DocumentEvidence({tenant,version,episode,document,batchId}:Props){
   const [show,set]=useState(false);
   const [result,load]=useState<{key:string;data?:Document;error?:string}>();
-  const body=JSON.stringify({version,episodeId:episode,document,...(batchId?{batchId}:{})});
+  const body=JSON.stringify({...stageBody(useStage()),version,episodeId:episode,document,...(batchId?{batchId}:{})});
   const key=tenant+body;
   const current=result?.key===key?result:undefined;
   const d=current?.data;

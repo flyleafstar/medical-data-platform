@@ -30,7 +30,7 @@ def identity(headers) -> Actor:
 
 # These routes read clinical data and only record access. Mutations use a separate
 # transaction and never reuse a projection, including release and export checks.
-BROWSE = {"POST /dashboard", "POST /records", "POST /records/episode", "POST /records/journey", "POST /records/reports",
+BROWSE = {"POST /dashboard", "POST /intake/inspect", "POST /records", "POST /records/episode", "POST /records/journey", "POST /records/reports",
           "GET /bootstrap", "GET /qc/catalog", "GET /qc/scan", "POST /qc/builtin", "POST /batches/evidence", "GET /qc/preview", "POST /qc/effects",
           "GET /catalog", "GET /projects", "GET /projects/home", "GET /release", "GET /datasets", "POST /projects/content",
           "POST /projects/preview-cohort", "POST /projects/participants", "POST /projects/preview-extract"}
@@ -170,9 +170,14 @@ class ResearchRoutes:
         if parse_qs(urlparse(self.path).query).get("compact") == ["1"]:
             result["releaseDetails"] = self.control.summary(computed_state=state)
             if "episodes" in result:
+                from app.clinical_labels import visit_labels
+                from app.quality_checks import source_diagnoses
+                original = source_diagnoses(self.control) if self.control.actor.role!="VIEWER" else {}
                 result["episodes"] = [
-                    {k: v for k, v in ep.items() if k != "lisDetails"} | {"labsDeferred": True}
-                    if ep.get("lisMetricCount") else ep for ep in result["episodes"]
+                    {**({k:v for k,v in ep.items() if k!="lisDetails"} | {"labsDeferred": True}
+                         if ep.get("lisMetricCount") else ep), **visit_labels(ep),
+                     **({"sourceIcd": original[ep["episodeId"]]} if ep["episodeId"] in original else {})}
+                    for ep in result["episodes"]
                 ]
         self._send_envelope(result)
 
@@ -301,7 +306,8 @@ class ResearchRoutes:
                 return result
             self._send_envelope(result)
             return
-        if route in ("GET /catalog", "POST /records", "POST /records/episode", "POST /records/journey"):
+        if route in ("GET /catalog", "POST /records", "POST /records/episode", "POST /records/journey") or (
+                ctl.space and route == "POST /cdr/multimodal-search"):
             from app.records import handle
             result = handle(ctl, route, self._read_json())
             if route == "GET /catalog":
@@ -315,6 +321,20 @@ class ResearchRoutes:
             if route == "POST /cdr/multimodal-search":
                 ctl.audit("SEARCH", tid, {"version": ctl.release["version"]})
             return
+        if ctl.space and route == "POST /intake/backlog":
+            from app.backlog import handle
+            self._send_envelope(handle(ctl,body))
+            return
+        if ctl.space and route == "POST /intake/manifest":
+            from app.collection import handle
+            self._send_envelope(handle(ctl, body))
+            return
+        if ctl.space and route == "POST /fusion/associations":
+            from app.associations import handle
+            self._send_envelope(handle(ctl, body))
+            return
+        if ctl.space and route == "POST /fusion/links":
+            raise RequestError(409,"项目资料请在数据融合中核对患者和就诊，由另一位审核人确认")
         if self.endpoint.split("/")[1] == "feeds":
             from app.incremental import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
@@ -399,12 +419,13 @@ class ResearchRoutes:
         if self.endpoint.startswith(("/audit/", "/vault/")) and not self.actor.reviewer:
             raise RequestError(403, "需要审核权限")
         if route == "GET /qc/preview":
-            from app.quality_checks import preview, supported
-            state = ctl.clinical_state()
+            from app.quality_checks import BUILTIN, EDITION, enriched, preview, supported
+            episodes = enriched(ctl, ctl.clinical_state())
             scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=?", (tid,))
                       if ctl.space and "@" in code and supported(code)]
-            self._send_envelope({"version":ctl.release["version"],
-                                 "checks":preview(state["episodes"], project=bool(ctl.space), scoped=scoped)})
+            self._send_envelope({"version": ctl.release["version"], "edition": EDITION,
+                                 "checks": preview(episodes, project=bool(ctl.space), scoped=scoped),
+                                 "builtins": preview(episodes, codes=BUILTIN)})
             return
         if self.command == "GET":
             self._route_GET()
@@ -437,8 +458,9 @@ class ResearchRoutes:
             from app.field_advisor import save
             self._send_envelope(save(ctl, self._read_json(), service))
             return
-        getattr(self, "_route_" + self.command)()
-        ctl.changed(self.endpoint)
+        # 仅重算或原样保存仍记审计，不重开版本、不撤销下载。
+        if getattr(self, "_route_" + self.command)() is not False:
+            ctl.changed(self.endpoint)
 
     def _dispatch(self):
         parsed = urlparse(self.path)

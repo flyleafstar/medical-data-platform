@@ -1,0 +1,9 @@
+.col-check {overflow-wrap:anywhere}
+.col-check label,.col-check input,.col-check select,.sp-stack[aria-label="独立资料归属"] select {min-width:0;max-width:100%}
+.col-file {flex:1 1 220px}
+.col-sources {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr));gap:6px 14px;max-height:170px;overflow:auto}
+.col-sources label {padding:8px;border-radius:5px;background:#f4f7fb}
+.col-numbers {display:grid;grid-template-columns:repeat(auto-fit,minmax(98px,1fr));background:#f3f7fb;border-radius:7px;padding:10px;gap:10px}
+.col-numbers span {color:#536788;font-size:12px}
+.col-numbers b {display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.col-numbers div:nth-child(n+4) b {color:#985008}

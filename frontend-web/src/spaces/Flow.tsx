@@ -8,7 +8,7 @@ import { Episode360Drawer } from "../components/Episode360Drawer";
 import { Frame } from "./Frame";
 import { flowStep } from "./navigation";
 import { Steps } from "./Steps";
-import { auth, overview, path, projectGroups, projectSteps, stages, type Space, type Step } from "./model";
+import { auth, overview, panels, path, projectGroups, projectSteps, selectedPanel, stages, type Space, type Step } from "./model";
 import { Manage } from "./Manage";
 import { Intake, Work } from "./Work";
 import { Extract } from "./Extract";
@@ -54,6 +54,7 @@ export default function ProjectFlow(){
   const s=board.space, p=board.projects[0];
   const task=p?.tasks?.find(t=>t.state!=="CANCELLED");
   const step=flowStep(params);
+  const panel=selectedPanel(activeTenant,step,params);
   if(!Object.keys(stages).includes(step))return <Navigate to={overview(tid)} replace/>;
   const run:Flow["run"]=async(call,message,go)=>{
     if(lock.current)return;
@@ -73,7 +74,7 @@ export default function ProjectFlow(){
   return <ProjectFrame step={step}>
     <Context.Provider value={context}>
       <div className="sp-between">
-        <div><h1>{stages[step]}</h1><p>{s.title} · {s.state!=="ACTIVE"?auth[s.state]:s.authorization!=="APPROVED"?auth[s.authorization]:s.available?"已获批":"已到期"}</p></div>
+        <div><h1>{panel&&panel!=="independent"?panels[panel]:stages[step]}</h1><p>{s.title} · {s.state!=="ACTIVE"?auth[s.state]:s.authorization!=="APPROVED"?auth[s.authorization]:s.available?"已获批":"已到期"}</p></div>
         <button className="btn btn-sm" disabled={busy} onClick={()=>run(reload)}>{busy?"处理中…":"刷新"}</button>
       </div>
       {s.available&&step!=="manage"&&<Steps menu={Object.values(projectGroups(activeTenant)).flat()} current={stages[step]}/>}
@@ -84,8 +85,8 @@ export default function ProjectFlow(){
       </div>}
       <fieldset disabled={busy} className="sp-stack" key={step}>
         {step==="manage"&&<Manage/>}
-        {step==="intake"&&<Intake/>}
-        {(step==="govern"||step==="fusion")&&<Work fusion={step==="fusion"}/>}
+        {step==="intake"&&<Intake panel={panel}/>}
+        {(step==="govern"||step==="fusion")&&<Work fusion={step==="fusion"} view={panel}/>}
         {step==="extract"&&<Extract/>}
         {step==="versions"&&<Versions/>}
         {step==="delivery"&&<Delivery/>}

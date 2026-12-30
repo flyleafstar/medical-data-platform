@@ -48,10 +48,14 @@ def exercise(a, folder, kind):
         if media and op == "submit":
             scan = q("GET", "/qc/scan")
             assert scan["events"] == n
-            stats = {i["code"]: i["stats"] for i in scan["items"] if i["domain"] in ("EMR","PACS")}
+            stats = {i["code"]: i["stats"] for i in scan["items"] if i["domain"] in ("EMR","PACS","PATH")}
             assert stats["EMR-TEXT"]["records"] == 9 and not stats["EMR-TEXT"]["hits"], stats
             assert stats["PACS-TYPE"]["records"] == stats["STD-PACS"]["records"] == 13, stats
-            a.ok("项目文书与影像质控试跑", checks=stats)
+            for code, records, hits in [("EMR-DATE",9,9), ("EMR-PAGES",2,0), ("PACS-BODY",13,8),
+                                        ("PACS-REPORT",13,13), ("PACS-THICKNESS",3,1), ("PATH-SIZE",22,0),
+                                        ("PATH-PAGE",22,0), ("PATH-SCALE",4,0)]:
+                assert stats[code] == dict(records=records, hits=hits, events=hits, people=0), (code, stats[code])
+            a.ok("项目文书、影像与切片质控试跑", checks=stats)
             assert len(q("POST", "/fusion/execute", {})) == n
         p = q("GET", "/projects")["projects"][0]
         action(a, p, "task", a.review_a if op == "approve" else None, taskId=task, action=op, comment=PURPOSE)

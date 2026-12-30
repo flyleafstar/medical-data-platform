@@ -63,6 +63,7 @@ def active(row):
 
 
 class Controls:
+    stage = None
     def __init__(self, db: ResearchDatabase, conn: sqlite3.Connection, tid: str, actor: Actor):
         self.db, self.conn, self.tid, self.actor = db, conn, tid, actor
         workspace = conn.execute("SELECT is_sample FROM workspaces WHERE tenant_id=?", (tid,)).fetchone()
@@ -93,6 +94,8 @@ class Controls:
 
     @property
     def view(self):
+        if self.stage:
+            return self.stage_view
         scope = (self.tid, self.actor.id, self.actor.role, self.space["duty"] if self.space else None,
                  self.release["version"], self.release["status"])
         return self.db.projection(self.conn, scope)
@@ -105,10 +108,16 @@ class Controls:
 
     @cached_property
     def unlinked_events(self):
+        from app.asset_events import historical
         from app.identity import episode_id
-        return {episode_id(self.tid, row[0]) for row in self.conn.execute(
-            """SELECT syxh FROM raw_visits WHERE tenant_id=? AND channel='ASSET'
-               AND id_card='UNLINKED_' || syxh""", (self.tid,))}
+        from app.intake_gate import is_missing
+        result = {episode_id(self.tid, key) for key,card in self.conn.execute(
+            "SELECT syxh,id_card FROM raw_visits WHERE tenant_id=? AND channel='ASSET'",(self.tid,))
+            if is_missing(card)}
+        if self.space:
+            result.update(episode_id(self.tid,r["syxh"]) for r in historical(self.conn,self.tid).values()
+                          if is_missing(r["id_card"]))
+        return result
 
     def _revoke_exports(self):
         self.conn.execute(

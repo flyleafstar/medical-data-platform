@@ -7,6 +7,7 @@ from app.crypto_utils import shift_date_str
 from app.fusion_service import compute_tenant_multimodal_state, lab_record
 from app.incremental import lab_context
 from app.lab_reference import valid_loinc
+from app.lab_revisions import history, project
 from app.standards import approved
 
 
@@ -65,6 +66,7 @@ class LabPages:
         self.state = compute_tenant_multimodal_state(conn, tid, lab_counts=visits)
         self.offsets = {p["personId"]:p["dateShiftDays"] for p in self.state["empiRecords"]}
         self.context = lab_context(conn, tid)
+        self.versions = history(conn, tid)
         self.shift = lru_cache(4096)(shift_date_str)
         self.last_person, self.last_visits = None, None
 
@@ -80,7 +82,7 @@ class LabPages:
     def record(self, ep, row, source=None):
         if source is not None:
             source[row["lab_id"]] = row["loinc_code"]
-        return lab_record(row, self.offsets[ep["personId"]], "EXACT_APPLY_NO", self.mappings, self.context, self.shift)
+        return lab_record(project(row, self.versions), self.offsets[ep["personId"]], "EXACT_APPLY_NO", self.mappings, self.context, self.shift)
 
     def details(self, conn, ep, skip=0, size=-1, source=None):
         rows = conn.execute("""SELECT * FROM raw_labs WHERE tenant_id=? AND syxh=?

@@ -25,7 +25,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.research_routes import ResearchRoutes, RequestError
-from app.quality_checks import BUILTIN, ADVISORY, definition, supported
+from app.quality_checks import BUILTIN, ADVISORY, GENERAL, definition, supported
 from app.crypto_utils import deidentify_clinical_text, now_str, sm3_hex  # noqa: E402
 from app.dataset_service import (  # noqa: E402
     create_research_dataset,
@@ -159,7 +159,7 @@ class ResearchPlatformService:
             self.db.append_audit(conn, tid, "SYSTEM", "CREATE_RESEARCH_DB", tid, owner, {"name": name, "withSampleCases": with_sample})
         return next(w for w in self.list_workspaces() if w["tenantId"] == tid)
 
-    def update_workspace(self, tenant_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def update_workspace(self, tenant_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         with self.db.session() as conn:
             row = conn.execute("SELECT * FROM workspaces WHERE tenant_id = ?", (tenant_id,)).fetchone()
             if not row:
@@ -168,12 +168,16 @@ class ResearchPlatformService:
             deploy_mode = str(payload.get("deployMode") or row["deploy_mode"]).strip()
             npu_spec = str(payload.get("npuNodeSpec") or row["npu_node_spec"]).strip()
             desc = str(payload.get("description") if payload.get("description") is not None else row["description"]).strip()
-            conn.execute(
-                "UPDATE workspaces SET hospital_name = ?, deploy_mode = ?, npu_node_spec = ?, description = ? WHERE tenant_id = ?",
-                (name, deploy_mode, npu_spec, desc, tenant_id),
-            )
-            self.db.append_audit(conn, tenant_id, "SYSTEM", "UPDATE_WORKSPACE", tenant_id, "林主治医师", {"hospitalName": name, "deployMode": deploy_mode})
-        return next(w for w in self.list_workspaces() if w["tenantId"] == tenant_id)
+            values = name, deploy_mode, npu_spec, desc
+            changed = values != (row["hospital_name"], row["deploy_mode"], row["npu_node_spec"], row["description"])
+            if changed:
+                conn.execute(
+                    "UPDATE workspaces SET hospital_name=?, deploy_mode=?, npu_node_spec=?, description=? WHERE tenant_id=?",
+                    (*values, tenant_id),
+                )
+            self.db.append_audit(conn, tenant_id, "SYSTEM", "UPDATE_WORKSPACE", tenant_id, "林主治医师",
+                                 {"hospitalName": name, "deployMode": deploy_mode, "changed": changed})
+        return next(w for w in self.list_workspaces() if w["tenantId"] == tenant_id), changed
 
     @staticmethod
     def mapping_templates(conn, tid):
@@ -234,6 +238,9 @@ class ResearchPlatformService:
                 }
                 for r in conn.execute("SELECT * FROM import_batches WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC", (tid,)).fetchall()
             ]
+            for batch in batches:
+                if batch["manifest"] and "gate" in batch["manifest"][0]:
+                    batch["gate"] = batch["manifest"][0]["gate"]
             templates = self.mapping_templates(conn, tid)
             qc_rules = []
             issue_hit_map: dict[str, int] = {}
@@ -404,8 +411,9 @@ class ResearchPlatformService:
         if not isinstance(enabled, bool) or not isinstance(code, str):
             raise ValueError("请指定规则与启用状态")
         with self.db.session() as conn:
-            if (code in ADVISORY or "@" in code) and not conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?", (tid,)).fetchone():
-                raise RequestError(403, "限定范围和对照表覆盖检查需要在独立项目内送审")
+            if (code in GENERAL or code in ADVISORY or "@" in code) and not conn.execute(
+                    "SELECT 1 FROM project_spaces WHERE tenant_id=?", (tid,)).fetchone():
+                raise RequestError(403, "此检查需要在独立项目内送审")
             row = conn.execute("SELECT * FROM qc_rules WHERE tenant_id=? AND rule_code=?", (tid,code)).fetchone()
             if row:
                 if code not in BUILTIN and (not supported(code) or row["engine_expr_type"] != "LOCAL"):
@@ -422,7 +430,8 @@ class ResearchPlatformService:
                 severity = row["severity"]
             else:
                 severity = payload.get("severity")
-                if not supported(code) or severity not in ("WARNING","BLOCKER") or "@" in code and severity != "WARNING":
+                if not supported(code) or severity not in ("WARNING","BLOCKER") or (
+                        "@" in code or code in GENERAL or code in ADVISORY) and severity != "WARNING":
                     raise ValueError("请选择支持的本地质控检查和级别")
                 version = conn.execute("SELECT version FROM workspace_releases WHERE tenant_id=?", (tid,)).fetchone()
                 if not version or version[0] != payload.get("expectedVersion"):
@@ -430,6 +439,8 @@ class ResearchPlatformService:
                 domain, name = definition(code)
                 base = code.partition("@")[0]
                 dimension = "规范性" if base.startswith("STD-") or base in ADVISORY else "合理性" if base=="LAB-RANGE" else "完整性"
+                if code in GENERAL:
+                    dimension = GENERAL[code].category
                 conn.execute("""INSERT INTO qc_rules (rule_code,tenant_id,target_domain,dimension,rule_name,
                     engine_expr_type,rule_expression,clean_operator_code,severity,enabled,updated_at)
                     VALUES (?,?,?,?,?,'LOCAL',?,'CHECK_SOURCE',?,?,?)""",
@@ -438,46 +449,42 @@ class ResearchPlatformService:
                                  {"enabled":enabled, "severity":severity})
         return {"ruleCode":code, "enabled":enabled}
 
-    def save_fusion_policy(self, tenant_id: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    def save_fusion_policy(self, tenant_id: str, payload: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
         tid = self._ensure_tenant_exists(tenant_id)
         ts = now_str()
-        ep_type_key = payload.get("episodeType") or ""
-        pid = str(payload.get("policyId") or "").strip() or f"POL_{sm3_hex(f'{tid}|{ep_type_key}|{ts}')[:8]}"
+        pid = str(payload.get("policyId") or "").strip()
         with self.db.session() as conn:
-            conn.execute(
-                """
-                INSERT INTO fusion_policies (
-                    policy_id, tenant_id, episode_type, anchor_event_domain,
-                    lis_pre_days, lis_post_days, pacs_pre_days, pacs_post_days,
-                    pathology_post_days, priority_exact_key, dept_match_hint, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(policy_id) DO UPDATE SET
-                    episode_type = excluded.episode_type,
-                    anchor_event_domain = excluded.anchor_event_domain,
-                    lis_pre_days = excluded.lis_pre_days,
-                    lis_post_days = excluded.lis_post_days,
-                    pacs_pre_days = excluded.pacs_pre_days,
-                    pacs_post_days = excluded.pacs_post_days,
-                    pathology_post_days = excluded.pathology_post_days,
-                    priority_exact_key = excluded.priority_exact_key,
-                    dept_match_hint = excluded.dept_match_hint,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    pid, tid, str(payload.get("episodeType") or "自定义专病融合策略"),
-                    str(payload.get("anchorEventDomain") or "ADMISSION"),
-                    max(0, int(payload.get("lisWindowPreDays", 14))),
-                    max(0, int(payload.get("lisWindowPostDays", 7))),
-                    max(0, int(payload.get("pacsWindowPreDays", 30))),
-                    max(0, int(payload.get("pacsWindowPostDays", 7))),
-                    max(0, int(payload.get("pathologyPostDays", 30))),
-                    1 if payload.get("priorityExactKey", True) else 0,
-                    str(payload.get("deptMatchHint") or ""),
-                    ts,
-                ),
+            previous = conn.execute("SELECT * FROM fusion_policies WHERE policy_id=?", (pid,)).fetchone() if pid else None
+            pid = pid or "POL_" + uuid.uuid4().hex
+            if previous and previous["tenant_id"] != tid:
+                raise ValueError("当前项目找不到该融合策略")
+            for key in ("lisWindowPreDays","lisWindowPostDays","pacsWindowPreDays","pacsWindowPostDays","pathologyPostDays"):
+                if key in payload and (type(payload[key]) != int or not 0 <= payload[key] <= 180):
+                    raise ValueError("融合窗口须为 0 至 180 天的整数")
+            fields = dict(
+                episode_type=str(payload.get("episodeType") or "自定义专病融合策略"),
+                anchor_event_domain=str(payload.get("anchorEventDomain") or "ADMISSION"),
+                lis_pre_days=payload.get("lisWindowPreDays", 14),
+                lis_post_days=payload.get("lisWindowPostDays", 7),
+                pacs_pre_days=payload.get("pacsWindowPreDays", 30),
+                pacs_post_days=payload.get("pacsWindowPostDays", 7),
+                pathology_post_days=payload.get("pathologyPostDays", 30),
+                priority_exact_key=int(bool(payload.get("priorityExactKey", True))),
+                dept_match_hint=str(payload.get("deptMatchHint") or ""),
             )
-            self.db.append_audit(conn, tid, "FUSION", "SAVE_FUSION_POLICY", pid, "林主治医师", payload)
-            return compute_tenant_multimodal_state(conn, tid)["fusionPolicies"]
+            changed = not previous or any(previous[k] != v for k, v in fields.items())
+            if changed:
+                # 列名只来自上面的固定字段。原样保存时保留快照所引用的策略时间。
+                fields["updated_at"] = ts
+                if previous:
+                    assignments = ",".join(f"{k}=?" for k in fields)
+                    conn.execute(f"UPDATE fusion_policies SET {assignments} WHERE policy_id=? AND tenant_id=?",
+                                 (*fields.values(), pid, tid))
+                else:
+                    conn.execute(f"INSERT INTO fusion_policies(policy_id,tenant_id,{','.join(fields)}) "
+                                 f"VALUES(?,?,{','.join('?' for _ in fields)})", (pid, tid, *fields.values()))
+            self.db.append_audit(conn, tid, "FUSION", "SAVE_FUSION_POLICY", pid, "林主治医师", {**payload, "changed": changed})
+            return compute_tenant_multimodal_state(conn, tid)["fusionPolicies"], changed
 
     def execute_fusion(self, tenant_id: str) -> dict[str, Any]:
         """按已保存的各病种策略重算。只有 save_fusion_policy 可修改时间窗。"""
@@ -811,7 +818,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
 
             raise RequestError(404, "未找到科研资源")
 
-        def _route_POST(self) -> None:
+        def _route_POST(self) -> bool | None:
             parsed = urlparse(self.path)
             path = parsed.path
             tid = self._tenant_id()
@@ -821,6 +828,8 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                 if "multipart/form-data" in ctype.lower():
                     fields, files = parse_multipart_form_data(ctype, body)
                     meta = json.loads(fields.get("metadata") or "{}")
+                    if not isinstance(meta, dict):
+                        raise ValueError("上传参数格式无效")
                     pkg_name = meta.get("packageName") or (files[0]["name"] if files else "本地数据包.zip")
                     src_type = "UPLOAD_ZIP" if (len(files) == 1 and files[0]["name"].lower().endswith(".zip")) else "UPLOAD_FOLDER"
                     res = ingest_uploaded_files(
@@ -835,11 +844,13 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                         template_id=meta.get("templateId"),
                         template_name=meta.get("templateName", ""),
                         custom_mapping_override=meta.get("customMapping"),
+                        profile=meta.get("profile", "") if self.control.space else "",
+                        gate_mode=meta.get("gateMode", "isolate"),
                     )
                     self._send_envelope(res)
                     return
                 if "application/json" in ctype.lower():
-                    body_json = json.loads(body.decode("utf-8")) if body else {}
+                    body_json = self._read_json()
                     res = ingest_uploaded_files(
                         operator=self.actor.name,
                         db=service.db,
@@ -852,6 +863,8 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                         template_id=body_json.get("templateId"),
                         template_name=body_json.get("templateName", ""),
                         custom_mapping_override=body_json.get("customMapping"),
+                        profile=body_json.get("profile", "") if self.control.space else "",
+                        gate_mode=body_json.get("gateMode", "isolate"),
                     )
                     self._send_envelope(res)
                     return
@@ -864,6 +877,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                     file_items=[{"name": fname, "relative_path": fname, "bytes": body, "size": len(body)}],
                     package_name=fname,
                     source_type="UPLOAD_ZIP",
+                    gate_mode=self.headers.get("X-Gate-Mode", "isolate"),
                 )
                 self._send_envelope(res)
                 return
@@ -912,10 +926,11 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
             if path == "/api/v1/fusion/execute":
                 res = service.execute_fusion(tid)
                 self._send_envelope(res["episodes"])
-                return
+                return False
             if path == "/api/v1/fusion/policies":
-                self._send_envelope(service.save_fusion_policy(tid, body_json))
-                return
+                policies, changed = service.save_fusion_policy(tid, body_json)
+                self._send_envelope(policies)
+                return changed
             if path == "/api/v1/fusion/links":
                 res = save_manual_fusion_link(
                     db=service.db,
@@ -949,15 +964,16 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
 
             self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 API: {path}")
 
-        def _route_PUT(self) -> None:
+        def _route_PUT(self) -> bool | None:
             parsed = urlparse(self.path)
             path = parsed.path
             tid = self._tenant_id()
             body_json = self._read_json()
             m = re.fullmatch(r"/api/v1/workspaces/([^/]+)", path)
             if m:
-                self._send_envelope(service.update_workspace(unquote(m.group(1)), body_json))
-                return
+                workspace, changed = service.update_workspace(unquote(m.group(1)), body_json)
+                self._send_envelope(workspace)
+                return changed
             self._send_envelope(None, HTTPStatus.NOT_FOUND, f"未知 PUT API: {path}")
 
         def _route_DELETE(self) -> None:

@@ -7,6 +7,8 @@ import { count } from "../types/batches";
 import { ImagePreview, type Exam } from "./ImageBrowser";
 import { ImageReport, type Reading } from "./ImageReport";
 import { overview } from "./model";
+import { withStage } from "./StagePicker";
+import { stageBody, useStage } from "./StageScope";
 import { reportLabels, type Domain } from "./reportLink";
 import "../styles/reports.css";
 
@@ -84,17 +86,18 @@ function Imaging({s,item,onSeries}:{s:Sheet;item?:string;onSeries:(id:string)=>v
 }
 
 function Report({s,item,tenantId,history}:{s:Sheet;item?:string;tenantId:string;history?:()=>void}){
+  const scope=useStage();
   const {state,search}=useLocation();
   const navigate=useNavigate();
   const series=s.exam?.series.find(v=>v.seriesKey===state?.scan)?.seriesKey||s.initialSeries||item;
   const pick=(scan:string)=>navigate({search},{replace:true,state:{...state,scan}});
-  const journey=(measurement?:string)=>(s.person&&s.episode?<Link to={overview(tenantId,"browse")}
+  const journey=(measurement?:string)=>(s.person&&s.episode?<Link to={withStage(overview(tenantId,"browse"),scope)}
     state={{tenantId,patient:true,episode:s.episode,fromReport:true,
       measurement:measurement||s.labs?.find(r=>r.item===item)?.item||s.labs?.[0]?.item,
       reportItem:!s.labs?series||s.exam?.series[0]?.seriesKey||s.sections?.[0]?.doc:undefined}}>{measurement?"追溯病程":"患者 360° →"}</Link>:null);
   return <article className="rp-sheet" aria-label="脱敏报告详情">
     <div className="sp-between"><span className="rp-kind">{s.labs?"LIS":"PACS"} · {!s.labs&&s.kind==="report"?"影像报告":labels[s.kind]}</span>
-      <small><span className={s.status==="PASS"?"":"rp-flag"}>{s.status==="PASS"?"质控通过":"质控阻断"}</span>　{journey()}</small></div>
+      <small>{scope?.stage==="intake"?"接入记录 · 未判定":<span className={s.status==="PASS"?"":"rp-flag"}>{s.status==="PASS"?"质控通过":"质控阻断"}</span>}　{journey()}</small></div>
     <h2>{s.labs?(s.kind==="report"?s.title:
       s.kind==="specimen"?"同一标本检验结果":"检验单项结果"):s.title}</h2>
     <div className="rp-facts"><b>{patient(s)}</b>
@@ -135,7 +138,7 @@ export function Reports({domain,tenantId,version,batchId,revision}:Input){
   const {query="",filter="",episodeId,personId,item}=selection;
   const loose=domain==="unlinked";
   const labs=domain==="labs";
-  const body=JSON.stringify({...selection,version,size:loose?25:12,...(batchId?{batchId}:{})});
+  const body=JSON.stringify({...stageBody(useStage()),...selection,version,size:loose?25:12,...(batchId?{batchId}:{})});
   const key=JSON.stringify([tenantId,revision,body]);
   const [retry,again]=useState(0);
   const [result,load]=useState<{key:string;error?:string;data?:Results|(Page&{rows:Loose[]})}>();
@@ -234,7 +237,7 @@ export function VisitLabs({tenantId,episode,version,item,locate}:{
   const [query,filter]=useState("");
   const [page,move]=useState(0);
   const [retry,again]=useState(0);
-  const body=JSON.stringify({domain:"labs",episodeId:episode,version,query,size:1,...(page?{page}:{item})});
+  const body=JSON.stringify({...stageBody(useStage()),domain:"labs",episodeId:episode,version,query,size:1,...(page?{page}:{item})});
   const [result,set]=useState<{key:string;data?:Results;error?:string}>();
   const key=tenantId+body+retry;
   const current=result?.key===key?result:undefined;

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { useStage } from "./StageScope";
 import { ImageReport, LinkedReport, type Reading, type ReportScope } from "./ImageReport";
 import { Pager } from "../projects/shared";
 import { IconImages } from "../components/Icons";
@@ -27,6 +28,7 @@ const groups:Record<string,string>={TRAIN:"训练集",VAL:"验证集",TEST:"测�
 
 type Preview={exam:Exam;kind?:string;initial?:string;action?:Action;compact?:boolean;report?:Reading|ReportScope;onSeries?:(id:string)=>void};
 export function ImagePreview({exam:e,kind="",initial,action,compact=false,report,onSeries}:Preview){
+  const snapshot=!!useStage()?.stageVersion;
   const all=e.series;
   const [key,pick]=useState(initial||"");
   const s=all.find(x=>x.seriesKey===key)??all.find(x=>x.modality===kind&&x.available)??all.find(x=>x.modality===kind)
@@ -34,7 +36,7 @@ export function ImagePreview({exam:e,kind="",initial,action,compact=false,report
   const i=all.indexOf(s);
   const seg=all.filter(v=>v.modality==="SEG").length;
   const viewer=<Suspense fallback={<p role="status">正在加载阅片组件…</p>}>
-    {e.image?<SlideReader image={e.image} key={e.id}/>:!s.available?
+    {snapshot?<p className="film-index">阶段快照保留检查信息，不包含原片。请切换到当前数据核对图像。</p>:e.image?<SlideReader image={e.image} key={e.id}/>:!s.available?
       <p className="film-index">当前仅有序列信息，没有可核对的原片。</p>:
       "exam" in s?<div className="onc-solo"><Slice series={s} pane="当前序列"/></div>:
       <DicomReader series={s.seriesKey} key={s.seriesKey}/>}
@@ -46,11 +48,11 @@ export function ImagePreview({exam:e,kind="",initial,action,compact=false,report
     {s&&<>
       {!compact&&<div className="film-caption"><strong>本次检查共 {all.length} 个序列</strong>
         {!!seg&&<span>{all.length-seg} 个影像 · {seg} 个分割</span>}
-        <span>{count(all.reduce((n,v)=>n+v.frames,0))} 帧合计</span>
+        {all.every(v=>v.frames!=null)&&<span>{count(all.reduce((n,v)=>n+v.frames,0))} 帧合计</span>}
         <span>{!s.available?"仅有索引":s.modality==="SEG"?"研究分割掩膜":"copy" in s&&s.copy?"已登记原片 · 脱敏副本已核准":"已登记原片"}</span>
       </div>}
       {all.length===1?(!compact&&<p className="film-single">{s.modalityLabel||s.modality} · {s.sequence}</p>):<SeriesSwitch index={i} pick={j=>{pick(all[j].seriesKey);onSeries?.(all[j].seriesKey);}}
-        labels={all.map(v=>[v.modalityLabel||v.modality,v.sequence!==v.modality&&v.sequence!==v.modalityLabel?v.sequence:"",count(v.frames)+" 帧",v.available?"":"仅索引"].filter(Boolean).join(" · "))}/>}
+        labels={all.map(v=>[v.modalityLabel||v.modality,v.sequence!==v.modality&&v.sequence!==v.modalityLabel?v.sequence:"",v.frames!=null&&count(v.frames)+" 帧",v.available?"":"仅索引"].filter(Boolean).join(" · "))}/>}
     </>}
     {s&&"exam" in s?<div className="film-pair">
       <div>{viewer}</div><StageEvidence series={s} reading={e.stage}/>

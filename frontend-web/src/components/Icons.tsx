@@ -15,6 +15,24 @@ const baseProps = (size: number) => ({
   strokeLinejoin: "round" as const,
 });
 
+export const IconSync: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)} aria-hidden="true">
+    <path d="M2 7a6 6 0 0 1 10-3l1.5 1.5M14 9a6 6 0 0 1-10 3l-1.5-1.5M13.5 2v3.5H10M2.5 14v-3.5H6"/>
+  </svg>
+);
+
+export const IconReview: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)} aria-hidden="true">
+    <circle cx="7" cy="7" r="5.4"/><path d="M11 11l3.5 3.5M7 4.3v3M7 9.5v.1"/>
+  </svg>
+);
+
+export const IconChecklist: React.FC<IconProps> = ({ size = 15 }) => (
+  <svg {...baseProps(size)} aria-hidden="true">
+    <path d="M2 4l1.6 1.6L6.5 2.5M2 10.5l1.6 1.6L6.5 9M9 4.5h5m-5 6.4h5"/>
+  </svg>
+);
+
 export const IconImages: React.FC<IconProps> = ({ size = 15 }) => (
   <svg {...baseProps(size)} aria-hidden="true">
     <rect x="1.5" y="2" width="13" height="12" rx="2"/>

@@ -60,8 +60,9 @@ class Catalog:
                 detail = json.loads(r[4])
                 self.logs[r[0]].append({"action": r[1], "operator": r[2], "date": r[3], "detail": detail.get("detail", "")})
         # Derive defaults from actual records. Never insert synthetic imports or approvals on a read.
-        linked = dict(index.rows("""SELECT batch_id,sum(count) FROM intake_decisions
-            WHERE tenant_id=? AND status='LINKED' GROUP BY batch_id"""))
+        linked = dict(index.rows("""SELECT h.batch_id,count(*) FROM intake_holds h
+            JOIN intake_decisions d ON h.tenant_id=d.tenant_id AND h.decision=d.id
+            WHERE h.tenant_id=? AND d.status='LINKED' GROUP BY h.batch_id"""))
         for key, r in index.imports.items():
             raw = {"files": r["file_count"], "records": r["parsed_record_cnt"], **index.metrics[key]}
             raw["records"] += linked.get(key,0)
@@ -206,7 +207,7 @@ class Catalog:
             row["archived"] = action == "archive"
             detail = "保留来源和历史版本" if row["archived"] else "恢复目录项"
         result = self.save(row, spec, action.upper(), detail)
-        if self.ctl.space and action == "archive":
+        if self.ctl.space and action in ("archive","restore"):
             from app.version_release import recheck
             recheck(self.ctl)
         return result

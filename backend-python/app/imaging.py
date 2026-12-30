@@ -137,7 +137,7 @@ def browse(ctl, body):
     if ctl.oncology:
         rows = study_groups(ctl.conn,ctl.tid)
     else:
-        episodes = compute_tenant_multimodal_state(ctl.conn,ctl.tid)["episodes"]
+        episodes = ctl.clinical_state()["episodes"]
         rows = clinical_groups(ctl, ((e,s) for e in episodes for key in ("pacsSeriesList","sourceImages")
                                      for s in e.get(key,())))
     if body.get("episodeId"):

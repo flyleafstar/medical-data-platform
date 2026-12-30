@@ -3,7 +3,8 @@ import type { Role } from "../pilot/api";
 import { centers, link } from "../projects/model";
 import type { Picked } from "../types/batches";
 import type { WorkspaceTenant } from "../types/cdm";
-import { overview, projectGroups, projectSteps, stages, type Menu, type Step } from "./model";
+import { invalidStage, stageParams, withStage } from "./StagePicker";
+import { overview, panels, projectGroups, projectSteps, selectedPanel, stages, type Menu, type Step } from "./model";
 
 export const tabs:Record<string,string>={projects:"我的项目",tasks:"我的任务",history:"历史科研库",new:"新建项目"};
 export const canCreate=(role:Role)=>role==="ADMIN"||role==="OPERATOR";
@@ -78,8 +79,11 @@ export function navigation({source:w,first,projectId,batchId,checked}:Navigation
   const home=!page||page==="home";
   const groups:Groups=w?.projectId?projectGroups(w):{数据空间:[["数据总览",overview(tid)]]};
   if(w?.projectId){
+    if(q.get("tenantId")===tid&&!invalidStage(q,true)&&q.has("stage"))
+      groups.数据空间=groups.数据空间.map(([name,to])=>[name,withStage(to,stageParams(q))]);
     const step=projectSection(page,q,w);
-    if(!home)current=step==="browse"?"数据浏览":stages[step];
+    const panel=page==="flow"&&step!=="browse"&&selectedPanel(w,step,q);
+    if(!home)current=panel&&panel!=="independent"?panels[panel]:step==="browse"?"数据浏览":stages[step];
   }else if(w&&!w.sourceUnavailable){
     const project=staff?q.get("projectId")||undefined:undefined;
     const jobId=project?q.get("jobId")||undefined:undefined;
@@ -99,16 +103,21 @@ export function navigation({source:w,first,projectId,batchId,checked}:Navigation
       });
     }
     if(canOpen(w,role))groups.数据空间.push(["数据浏览",overview(tid,"browse")]);
-    groups.科研工作=study?tools("oncology","datasets","release"):
-      tools(...(editor?["archive"]:[]),"datasets","search","release");
+    if(!study)groups.数据空间.push(...tools("search"));
+    const feed=editor&&!study&&!w.isSample;
     if(staff){
-      groups.治理工具=study?tools("batches","ingestion"):editor?
-        tools("batches","ingestion","identity","privacy","quality","governance","fusion"):tools("batches","identity","governance");
-      groups.库内管理=tools(...Object.keys(centers));
-      if(!study)groups.工作空间=tools("system");
+      groups.数据采集=editor||study?tools("ingestion"):[];
+      if(feed)groups.数据采集.push([panels.feed,link("ingestion",tid,project,{jobId})+"&tab=incremental"]);
+      groups.数据采集.push(...tools("batches"));
+      if(!study)groups.治理与融合=editor?tools("quality","governance","identity","fusion","privacy"):tools("governance","identity");
     }
-    if(!home)current=toolName(page==="oncology"&&q.has("datasetId")?"datasets":page==="evidence"?"batches":page,study);
+    groups.科研交付=study?tools("oncology","datasets","release"):tools(...(editor?["archive"]:[]),"datasets","release");
+    if(!home)current=feed&&page==="ingestion"&&q.get("tab")==="incremental"&&!q.has("batchId")?panels.feed:
+      toolName(page==="oncology"&&q.has("datasetId")?"datasets":page==="evidence"?"batches":page,study);
+    groups.项目协作=[];
+    if(staff)groups.本库管理=tools(...Object.keys(centers),...(study?[]:["system"]));
   }
-  groups.项目协作=Object.keys(tabs).filter(k=>editor||k!=="new").map(k=>[tabs[k],overview(tid,k)]);
+  groups.项目协作??=[];
+  for(const k of Object.keys(tabs))if(editor||k!=="new")groups.项目协作.push([tabs[k],overview(tid,k)]);
   return {groups,current,tid};
 }

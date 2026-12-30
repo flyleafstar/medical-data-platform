@@ -4,6 +4,7 @@ import json
 
 from app.crypto_utils import compute_patient_empi, sm3_hex
 from app.governance import RequestError, required_text, utc_now
+from app.intake_gate import is_missing
 
 
 def episode_id(tid, visit):
@@ -16,11 +17,47 @@ def person(digest):
     return "EMPI_" + digest[:10]
 
 
+CASE_REASON = "患者编号大小写存在冲突，请核对来源后拆分或确认保留"
+
+
+def case_conflict(incoming, existing=()):
+    """按现有主索引的大写规则查冲突，仅检查本批涉及的键。"""
+    spellings = {}
+    for row in incoming:
+        if "channel" in row.keys() and row["channel"] == "MIMIC_IV":
+            continue
+        raw = (row["id_card"] or "").strip()
+        if not is_missing(raw) and spellings.setdefault(raw.upper(), raw) != raw:
+            return True
+    if spellings:
+        for row in existing:
+            raw = (row["id_card"] or "").strip()
+            if row["channel"] != "MIMIC_IV" and spellings.get(raw.upper(), raw) != raw:
+                return True
+    return False
+
+
+def case_alerts(groups, tid, history):
+    # 只保护当前投影。双人确认仅对当时的成员有效；撤销或增加成员会重新触发。
+    confirmed = None
+    for digest, rows in groups.items():
+        if len(rows) < 2 or not case_conflict(rows):
+            continue
+        if confirmed is None:
+            active = reversible(history)
+            confirmed = {json.loads(r["plan"]).get("alert") for r in history if r["id"] in active}
+        refs = sorted(episode_id(tid, v["syxh"]) for v in rows)
+        key = sm3_hex(json.dumps([tid, digest, refs, CASE_REASON]))
+        if key not in confirmed:
+            yield dict(key=key, people=[person(digest)], reason=CASE_REASON), refs
+
+
 def assignments(conn, tid, visits):
     moves = {}
-    for row, in conn.execute("""SELECT plan FROM identity_changes WHERE tenant_id=? AND status='APPROVED'
-                              ORDER BY id""", (tid,)):
-        plan = json.loads(row)
+    history = conn.execute("""SELECT id,status,plan FROM identity_changes WHERE tenant_id=?
+                           AND status='APPROVED' ORDER BY id DESC""", (tid,)).fetchall()
+    for row in reversed(history):
+        plan = json.loads(row["plan"])
         if plan["before"] != plan["after"]:
             moves.update(plan["after"])
     # 同一来源键只在已有唯一归属时沿用纠错结果。曾拆分的键不自动选择患者。
@@ -30,7 +67,11 @@ def assignments(conn, tid, visits):
         if key in keys:
             raise RequestError(409, "就诊事件标识冲突，已停止自动归并")
         raw = (v["id_card"] or "").strip() or "UNLINKED:" + v["id"]
-        keys[key] = compute_patient_empi(raw, tid)[1]
+        if v["channel"]=="ASSET" and is_missing(raw):
+            raw = "UNLINKED_" + v["syxh"]
+        # MIMIC 的内部编号不与普通来源的同名（含大小写变体）编号互认。
+        namespace = "LOCAL|"+tid if v["channel"]!="MIMIC_IV" and raw.upper().startswith("MIMIC_P_") else tid
+        keys[key] = compute_patient_empi(raw, namespace)[1]
         if key in moves:
             owners[keys[key]].add(moves[key])
     groups, unresolved = defaultdict(list), set()
@@ -47,6 +88,8 @@ def assignments(conn, tid, visits):
         groups[digest].append(v)
     if len({person(h) for h in groups}) != len(groups):
         raise RequestError(409, "主索引存在冲突，请先核对标识")
+    for _, refs in case_alerts(groups, tid, history):
+        unresolved.update(refs)
     return groups, unresolved
 
 
@@ -56,8 +99,9 @@ def link_guard(tid, groups):
     for h, visits in groups.items():
         for v in visits:
             owners[v["syxh"]] = h
-            targets[episode_id(tid, v["syxh"])] = h
-            if v["id_card"]:
+            if v["channel"]!="ASSET":
+                targets[episode_id(tid, v["syxh"])] = h
+            if not is_missing(v["id_card"]):
                 cards[v["id_card"]].add(h)
 
     def permitted(record, target):
@@ -68,7 +112,7 @@ def link_guard(tid, groups):
             return False
         if key in owners:
             return owners[key] == targets[target] and (not card or owners[key] in cards[card])
-        return not card or cards[card] == {targets[target]}
+        return not is_missing(card) and cards[card] == {targets[target]}
 
     return permitted
 
@@ -101,11 +145,17 @@ def public(plan):
     return result
 
 
+def real_visits(groups):
+    return {h:rows for h,group in groups.items() if (rows:=[v for v in group if v["channel"]!="ASSET"])}
+
+
 def alerts(groups, tid, history):
     """Only disclose pseudonymous indices and the reason to investigate."""
+    result = [alert for alert, _ in case_alerts(groups, tid, history)]
+    groups = real_visits(groups)
     active = reversible(history)
     confirmed = {json.loads(r["plan"]).get("alert") for r in history if r["id"] in active}
-    names, result = defaultdict(set), []
+    names = defaultdict(set)
 
     def flag(ids, reason):
         refs = sorted(episode_id(tid, v["syxh"]) for h in ids for v in groups[h])
@@ -114,8 +164,6 @@ def alerts(groups, tid, history):
             result.append({"key": case, "people": sorted(person(h) for h in ids), "reason": reason})
 
     for h, rows in groups.items():
-        if any(v["channel"] == "ASSET" for v in rows):
-            continue
         for v in rows:
             name = (v["pat_name"] or "").strip().casefold()
             if name and name not in ("未知", "未提供", "___") and v["birth_date"]:
@@ -128,24 +176,34 @@ def alerts(groups, tid, history):
     return result
 
 
+def conflicted(conn, tid, groups):
+    history = conn.execute("SELECT * FROM identity_changes WHERE tenant_id=? ORDER BY id DESC", (tid,)).fetchall()
+    return {p for case in alerts(groups, tid, history) for p in case["people"]}
+
+
 def current(ctl):
     visits = ctl.conn.execute("SELECT * FROM raw_visits WHERE tenant_id=? ORDER BY id", (ctl.tid,)).fetchall()
     return assignments(ctl.conn, ctl.tid, visits)
 
 
 def propose(ctl, body, history):
-    groups, unresolved = current(ctl)
+    all_groups, unresolved = current(ctl)
+    groups = real_visits(all_groups)
     items = {person(h): h for h in groups}
     original = {episode_id(ctl.tid, v["syxh"]): h for h, rows in groups.items() for v in rows}
     action = body.get("action")
     version = ctl.release["version"]
     origin, alert = None, None
+    case_review = False
     if action == "KEEP":
         alert = required_text(body, "case")
-        match = next((c for c in alerts(groups, ctl.tid, history) if c["key"] == alert), None)
+        match = next((c for c in alerts(all_groups, ctl.tid, history) if c["key"] == alert), None)
         if not match:
             raise RequestError(409, "待核对项已变化，请刷新")
         before = after = {k: v for k, v in original.items() if person(v) in match["people"]}
+        if not before:
+            raise RequestError(409, "独立资料没有可确认的就诊，请先核对来源")
+        case_review = match["reason"] == CASE_REASON
     elif action == "UNDO":
         origin = body.get("changeId")
         row = next((r for r in history if r["id"] == origin and r["status"] == "APPROVED"), None)
@@ -153,6 +211,7 @@ def propose(ctl, body, history):
             raise RequestError(404, "未找到已通过的纠错")
         previous = json.loads(row["plan"])
         alert = previous.get("alert")
+        case_review = previous.get("caseReview", False)
         before, after = previous["after"], previous["before"]
         if origin not in reversible(history):
             raise RequestError(409, "已撤销或存在后续纠错，请核对最新归属")
@@ -168,7 +227,7 @@ def propose(ctl, body, history):
             target = items.get(required_text(body, "target"))
             if not target or target == source:
                 raise RequestError(400, "请指定本库另一主索引")
-            if any(original[e] == target for e in unresolved):
+            if any(original.get(e) == target for e in unresolved):
                 raise RequestError(409, "不能合并到归属尚未核实的主索引")
             selected = members
         else:
@@ -189,8 +248,6 @@ def propose(ctl, body, history):
         raise RequestError(409, "相关患者已有待复核纠错")
     involved = set(before.values())
     people = [v for h in involved for v in groups[h]]
-    if any(v["channel"] == "ASSET" for v in people):
-        raise RequestError(409, "独立资料没有已核实的患者身份，请在融合工作台核对来源")
     warnings = []
     for field, label in (("sex_name", "性别"), ("birth_date", "出生日期")):
         if len({v[field] for v in people if v[field] not in ("", "未知", "未提供")}) > 1:
@@ -205,7 +262,7 @@ def propose(ctl, body, history):
     if overlap:
         warnings.append(f"{overlap} 个版本将出现患者跨组，需重新分组后才能交付")
     return {"action": action, "alert": alert, "before": before, "after": after, "version": version, "undo": origin,
-            "affected": affected, "warnings": warnings, "members": len(before)}
+            **({"caseReview": True} if case_review else {}), "affected": affected, "warnings": warnings, "members": len(before)}
 
 
 def handle(ctl, route, body):
@@ -232,15 +289,18 @@ def handle(ctl, route, body):
             raise RequestError(400, "请选择通过或退回")
         plan = json.loads(row["plan"])
         if decision == "APPROVED":
+            if ctl.space and not conn.execute("""SELECT 1 FROM project_members WHERE tenant_id=? AND user_id=?
+                    AND duty IN ('OWNER','GOVERN')""",(tid,row["author_id"])).fetchone():
+                raise RequestError(409,"发起人已无项目治理权限，请退回")
             if plan["version"] != ctl.release["version"]:
                 raise RequestError(409, "科研库已变化，请退回并重新核对")
             if plan["warnings"] and body.get("acknowledged") is not True:
                 raise RequestError(409, "请核对冲突与分组影响")
-            if plan["before"] != plan["after"]:
-                conn.execute("INSERT OR IGNORE INTO workspace_editors VALUES (?,?)", (tid, row["author_id"]))
-                ctl.changed("/identity/review")
         conn.execute("""UPDATE identity_changes SET status=?,reviewer_id=?,reviewer=?,reviewed=?,comment=?
                      WHERE tenant_id=? AND id=?""", (decision, actor.id, actor.name, now, required_text(body, "comment", 2), tid, key))
+        if decision=="APPROVED" and (plan["before"] != plan["after"] or plan.get("caseReview")):
+            conn.execute("INSERT OR IGNORE INTO workspace_editors VALUES (?,?)", (tid, row["author_id"]))
+            ctl.changed("/identity/review")
     elif route in ("POST /identity/preview", "POST /identity/submit") and actor.editor:
         plan = propose(ctl, body, history)
         token = sm3_hex(json.dumps([tid, actor.id, plan], sort_keys=True))

@@ -5,7 +5,10 @@ import csv
 import datetime as dt
 import io
 import math
+import re
 from pathlib import Path
+
+from app import intake_gate
 
 COLUMNS = {
     "admissions": {"subject_id", "hadm_id", "admittime", "dischtime"},
@@ -42,7 +45,7 @@ def _reader(item):
     return csv.DictReader(io.TextIOWrapper(io.BytesIO(item["bytes"]), encoding="utf-8-sig", newline=""), strict=True)
 
 
-def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, existing_mimic, holds=None):
+def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, existing_mimic, holds=None, *, registered=None):
     """Recognize a named set only with matching headers. Return the other files unchanged."""
     by_name = {}
     remaining = []
@@ -69,23 +72,30 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
     counts = {"admissions": 0, "labRows": 0, "linkedLabs": 0, "noAdmissionId": 0, "unmatchedVisit": 0}
     table_counts = {}
 
-    def rows(table):
+    def rows(table, with_lines=False):
         table_counts[table] = 0
         if table not in by_name:
             return
         reader = _reader(by_name[table])
         if len(set(reader.fieldnames)) != len(reader.fieldnames):
             raise ValueError(f"{table} 列名重复")
-        for row in reader:
-            if None in row or None in row.values():
-                raise ValueError(f"{table} 数据行和表头列数不同")
+        start = reader.line_num + 1
+        for values in reader.reader:
+            line, start = start, reader.reader.line_num + 1
+            if not values:
+                continue
+            if len(values) != len(reader.fieldnames):
+                raise ValueError(f"{table} 第 {line} 行数据和表头列数不同")
+            row = dict(zip(reader.fieldnames, values))
             table_counts[table] += 1
             for field in ("subject_id", "hadm_id", "labevent_id", "itemid"):
                 if field in row:
                     row[field] = row[field].strip()
+                    if table == "labevents" and holds is not None and field != "labevent_id":
+                        continue
                     if (field != "hadm_id" or row[field]) and not row[field].isdecimal():
-                        raise ValueError(f"{table} 编号字段 {field} 缺失或非数字")
-            yield row
+                        raise ValueError(f"{table} 第 {line} 行编号字段 {field} 缺失或非数字")
+            yield (line, row) if with_lines else row
 
     patients = {r["subject_id"]: r["gender"] for r in rows("patients")}
     label = {r["itemid"]: r["label"] for r in rows("d_labitems")}
@@ -103,19 +113,22 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
         if key in needed:
             titles[key] = row["long_title"]
 
-    for index, row in enumerate(rows("admissions")):
+    for index, (line, row) in enumerate(rows("admissions", True)):
         subject, admission = row["subject_id"], row["hadm_id"]
         if not subject.isdecimal() or not admission.isdecimal():
-            raise ValueError("MIMIC-IV 住院记录缺少明确的患者或住院号")
+            raise ValueError(f"MIMIC-IV 住院表第 {line} 行缺少明确的患者或住院号")
         visit, patient = "MIMIC_H_" + admission, "MIMIC_P_" + subject
         if visit in visit_patients:
-            raise ValueError("MIMIC-IV 住院号重复，请勿重复导入")
+            raise ValueError(f"MIMIC-IV 住院表第 {line} 行住院号重复，请勿重复导入")
         visit_patients[visit] = patient
         existing_mimic.add(visit)
         icd = primary.get((subject, admission))
-        admit, discharge = _date(row["admittime"]), _date(row["dischtime"])
-        if discharge < admit:
-            raise ValueError("MIMIC-IV 出院日期早于入院日期")
+        try:
+            admit, discharge = _date(row["admittime"]), _date(row["dischtime"])
+        except ValueError as exc:
+            raise ValueError(f"MIMIC-IV 住院表第 {line} 行日期缺失或无效") from exc
+        if discharge < admit or holds is not None and intake_gate.earlier(row["dischtime"].strip(),row["admittime"].strip()):
+            raise ValueError(f"MIMIC-IV 住院表第 {line} 行出院时间早于入院时间")
         visits.append({
             "id": f"{batch}_M{index}", "syxh": visit, "channel": "MIMIC_IV",
             "source_table": "admissions", "visit_type": "INPATIENT", "zyhm": "",
@@ -151,13 +164,19 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
         counts["linkedAdministrations"] = len(given)
 
     seen = set()
-    for index, row in enumerate(rows("labevents")):
+    table_number = list(by_name).index("labevents") + 1 if "labevents" in by_name else 0
+    for index, (line, row) in enumerate(rows("labevents", True)):
         counts["labRows"] += 1
         if not row["labevent_id"] or row["labevent_id"] in seen:
-            raise ValueError("MIMIC-IV 检验记录编号缺失或重复")
+            raise ValueError(f"MIMIC-IV 检验表第 {line} 行记录编号缺失或重复")
         seen.add(row["labevent_id"])
+        if registered is not None and (key:="MIMIC_IV:"+row["labevent_id"]) in registered:
+            if registered[key]!=f"{batch}_ML{index}" or not row["hadm_id"]:
+                raise ValueError("历史原件与检验记录顺序不一致")
+            counts["linkedLabs"] += 1
+            continue
         visit = "MIMIC_H_" + row["hadm_id"] if row["hadm_id"] else ""
-        patient = "MIMIC_P_" + row["subject_id"]
+        patient = "MIMIC_P_" + row["subject_id"] if row["subject_id"].isdecimal() else ""
         unmatched = visit not in existing_mimic
         if unmatched:
             counts["unmatchedVisit" if visit else "noAdmissionId"] += 1
@@ -174,20 +193,44 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
             when = ""
         code = row["itemid"]
         name = label.get(code) or "MIMIC 项目 " + code
+        invalid = ""
+        try:
+            number = _numeric(row["valuenum"])
+        except ValueError:
+            if holds is None:
+                raise
+            number, invalid = None, "NUMBER"
+        try:
+            lo, hi = _numeric(row.get("ref_range_lower", "")), _numeric(row.get("ref_range_upper", ""))
+        except ValueError:
+            if holds is None:
+                raise
+            lo, hi, invalid = None, None, "REFERENCE"
         lab = {
             "source_record_id": "MIMIC_IV:" + row["labevent_id"],
             "lab_id": f"{batch}_ML{index}", "syxh": visit, "pat_id_card": patient,
             "exam_date": when, "local_code": code, "local_name": name,
-            "loinc_code": "", "loinc_std_name": "", "val": _numeric(row["valuenum"]),
+            "loinc_code": "", "loinc_std_name": "", "val": number,
             "val_text": row["value"], "unit": row["valueuom"], "ref_range": "",
-            "range_low": _numeric(row.get("ref_range_lower", "")),
-            "range_high": _numeric(row.get("ref_range_upper", "")),
+            "range_low": lo, "range_high": hi,
             "abnormal_flag": row.get("flag", "").strip().upper() or "UNKNOWN",
         }
-        if unmatched or conflict or not when:
-            kind = "DATE" if not when else "CONFLICT" if conflict else "VISIT" if visit else "WINDOW"
-            holds.append((lab["source_record_id"],kind,index+2,patient,row["charttime"],lab))
-            continue
+        if holds is not None:
+            if not patient:
+                invalid = "PATIENT"
+            elif not re.fullmatch("[0-9]{1,6}", code):
+                invalid = "ITEM"
+            elif visit and not row["hadm_id"].isdecimal() or unmatched and visit in visit_patients:
+                invalid = "CONFLICT"
+            lab.update(source_table=table_number, source_row=line, observed=row["charttime"].strip(), invalid=invalid)
+            kind = intake_gate.lab_issue(lab)
+            if not kind and (conflict or unmatched):
+                kind = "CONFLICT" if conflict else "VISIT" if visit else "WINDOW"
+            if kind:
+                holds.append((lab["source_record_id"],kind,line,patient,row["charttime"],lab))
+                if unmatched and kind in intake_gate.INVALID:
+                    counts["unmatchedInvalid"] = counts.get("unmatchedInvalid", 0) + 1
+                continue
         labs.append(lab)
         counts["linkedLabs"] += 1
     if counts["linkedLabs"]:
@@ -211,6 +254,7 @@ def collect(staged, batch, visits, labs, manifest, visit_patients, modalities, e
             note += "，仅用于匹配本批次记录"
         manifest.append({
             "relativePath": item["relative_path"], "ext": ".csv.gz" if item.get("table_ext") else ".csv",
+            **({"sourceLines": True} if table == "labevents" and holds is not None else {}),
             "size": item["size"], "modality": domain, "mappingStatus": "PARTIAL_MAPPED" if partial else "MAPPED",
             "headers": _reader(item).fieldnames, "unmappedColumns": [], "rowCount": rows_count, "detail": note,
         })

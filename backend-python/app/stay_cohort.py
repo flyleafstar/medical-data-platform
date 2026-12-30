@@ -4,13 +4,17 @@ from collections import Counter
 from app.batch_index import fingerprint
 from app.batch_service import conflict, option, page_of
 from app.governance import RequestError, required_text
+from app.intake_gate import is_missing
+from app.lab_conditions import profile, profile_id, same_test, check_profile
+from app.clinical_labels import lab_name
 from app.lab_timing import timing
+from app.lab_reference import missing_unit
 
 REQUIRED = {"personId", "episodeId", "measureTimeShifted", "localCode", "unitStd", "valueAsNumber"}
 GROUPS = ("included", "excluded", "unknown")
 PICKS = {"any", "first", "last", "min", "max"}
 STEPS = {
-    "value": ("noLabs", "noItem", "unit", "noValue"), "precision": ("noTime",),
+    "value": ("noLabs", "noItem", "unit", "condition", "noValue"), "precision": ("noTime",),
     "stay": ("outside",), "window": ("window",), "unique": ("tie",), "threshold": ("noneMet", "otherMet")
 }
 
@@ -44,14 +48,20 @@ def in_window(date, spec):
     return bool(date and date[:4].isdecimal() and spec["start"] <= date[:10] <= (spec["end"] or "9999-12-31"))
 
 
-def stays(plan, scope):
+def _visits(plan, scope):
+    if plan.idx.ctl.oncology:
+        return
     sources = plan.gov["sources"]
     for key in sorted(plan.target):
         ep = plan.idx.x.cases[key]
-        if (ep.get("visitTypeStd") == "INPATIENT" and ep.get("batchId") in sources
+        if (ep.get("batchId") in sources
                 and (not scope["department"] or ep["deptName"] == scope["department"])
                 and in_window(ep["anchorEventDate"], scope)):
             yield ep
+
+
+def stays(plan, scope):
+    return (ep for ep in _visits(plan, scope) if ep.get("visitTypeStd") == "INPATIENT")
 
 
 def labs(ep, scope, sources):
@@ -60,29 +70,50 @@ def labs(ep, scope, sources):
             yield lab
 
 
-def items_for(episodes, scope, sources):
+def items_for(episodes, scope, sources, pair=None):
     fields = scope["fields"]["labs"]
-    items = {}
+    groups = Counter()
     for ep in episodes:
         for r in labs(ep, scope, sources):
             code, unit = r["localCode"], r["unitStd"]
-            if not code or not unit or r["valueAsNumber"] is None:
+            if not code or missing_unit(unit) or r["valueAsNumber"] is None or pair and pair != (code, unit):
                 continue
-            label = r["localItemName"] if "localItemName" in fields else ""
-            standard = r["loincCode"] if "loincCode" in fields else ""
-            item = items.setdefault((code, unit), dict(code=code, unit=unit, name=label, loinc=standard, count=0))
-            if (label, standard) != (item["name"], item["loinc"]):
-                item.update(name="", loinc="")
-            item["count"] += 1
+            groups[profile(r)] += 1
+    variants = Counter((k[0],k[2]) for k in groups)
+    items = {}
+    for key, n in groups.items():
+        code, name, unit, specimen, method, standard, source, edition = key
+        item = dict(code=code, unit=unit, name=name if "localItemName" in fields else "",
+                    loinc=standard if "loincCode" in fields else "", count=n)
+        if item["name"]:
+            item["displayName"] = lab_name(code, name, mimic=source=="MIMIC-IV")
+        if "specimen" in fields and specimen:
+            item["specimen"] = specimen
+        if "method" in fields and method:
+            item["method"] = method
+        if item["loinc"] and edition:
+            item["standardEdition"] = edition
+        token = ""
+        if variants[code, unit]>1:
+            token = item["profile"] = profile_id(key)
+        items[code,unit,token] = item
     return items
 
 
 def options(ctl, plan, scope):
     authorize(scope)
-    episodes = list(stays(plan, scope))
+    episodes, missing = [], 0
+    for ep in _visits(plan, scope):
+        kind = ep.get("visitTypeStd")
+        if kind == "INPATIENT":
+            episodes.append(ep)
+        elif (is_missing(kind, "item") and ep["alignmentMethod"] not in ("STANDALONE", "STUDY_TIMELINE", "SAME_DAY_STUDY")
+              and ep["episodeId"] not in ctl.unlinked_events):
+            missing += 1
     items = items_for(episodes, scope, plan.gov["sources"])
     ctl.audit("COHORT_ITEMS", plan.id, {"items": len(items)})
-    return dict(stays=len(episodes), items=sorted(items.values(), key=lambda r: (-r["count"], r["code"], r["unit"])))
+    return dict(stays=len(episodes), missingVisitType=missing,
+                items=sorted(items.values(), key=lambda r: (-r["count"], r["code"], r["unit"])))
 
 
 def assess(ep, scope, sources, rule, times):
@@ -90,6 +121,10 @@ def assess(ep, scope, sources, rule, times):
     spec = rule["encounter"]
     window, pick = spec["window"], spec["pick"]
     values, eligible, selected = [], [], []
+    if not rule.get("profile"):
+        variants = {profile(r) for r in labs(ep, scope, sources) if same_test(r, rule) and r["valueAsNumber"] is not None}
+        if len(variants)>1:
+            raise RequestError(409, "检测条件不一致，请按条件拆分后重新入组")
     has_labs = False
     for lab in labs(ep, scope, sources):
         date = lab["measureTimeShifted"]
@@ -110,6 +145,8 @@ def assess(ep, scope, sources, rule, times):
         values.append(row)
         if row["unit"] != rule["unit"]:
             row["why"] = "unit"
+        elif not same_test(lab, rule):
+            row["why"] = "condition"
         elif value is None:
             row["why"] = "noValue"
         elif seconds is None and (window != "linked" or pick in ("first", "last")):
@@ -129,7 +166,7 @@ def assess(ep, scope, sources, rule, times):
     if "noTime" in reasons and not (pick == "any" and matched):
         reason = "noTime"
     elif not eligible:
-        reason = next((k for k in ("window", "outside", "noValue", "unit") if k in reasons), reason)
+        reason = next((k for k in ("window", "outside", "noValue", "condition", "unit") if k in reasons), reason)
     elif pick == "any":
         selected = matched
         for row in eligible:
@@ -167,6 +204,9 @@ def decision(stay, values):
 
 def screen(ctl, plan, scope, rule, body, preview):
     sources = plan.gov["sources"]
+    pair = rule["code"], rule["unit"]
+    items = items_for(stays(plan, scope), scope, sources, pair)
+    check_profile(items, *pair, rule.get("profile", ""))
     spec = rule["encounter"]
     compare = option(body, "compare", {""} | (PICKS - {spec["pick"]}) if preview else {""})
     counts = dict(both=0, current=0, other=0, neither=0)
@@ -196,7 +236,7 @@ def screen(ctl, plan, scope, rule, body, preview):
             hits += len(selected)
             for r in labs(ep, scope, sources):
                 all_labs += 1
-                same += (r["localCode"], r["unitStd"]) == (rule["code"], rule["unit"])
+                same += same_test(r, rule)
         decisions.append((stay, fingerprint(values)))
         entry = dict(stay, **decision(stay, values))
         if compare:

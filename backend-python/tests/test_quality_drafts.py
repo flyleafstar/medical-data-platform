@@ -61,7 +61,9 @@ class Drafts(spaces.ProjectCase):
                 self.assertNotIn("id",self.generate("影像序列缺少协议编码时提示"))
         with patch.object(model,"predict",return_value={"error":"未响应"}):
             self.assertEqual(self.generate()["source"],"本地模板")
-        self.assertEqual(len(self.call("/qc/scan")["items"]),9)
+        checks = self.call("/qc/scan")["items"]
+        self.assertEqual(len([i for i in checks if not i.get("general")]), 9)
+        self.assertTrue(all(not i["aims"] for i in checks if i.get("general")))
 
     def test_targeted_rule_is_a_real_reviewed_check_on_this_project_only(self):
         self.project()

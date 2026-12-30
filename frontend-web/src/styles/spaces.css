@@ -49,6 +49,9 @@
 .sp-metrics strong {font-size:23px;font-weight:600}
 .sp-frame .sp-ok {color:#16705f}
 .sp-frame .sp-warn {color:#975817}
+.sp-lab-check {margin:8px 0;overflow-wrap:anywhere;font-size:13px}
+.sp-lab-check summary {cursor:pointer;color:var(--primary)}
+.sp-lab-check details>div {max-height:244px;overflow:auto}
 .sp-frame [role=alert] {background:#fff1e8;color:#8f3615;border-radius:5px;padding:10px 14px}
 .sp-body>[role=alert] {position:sticky;top:6px;z-index:5;border:1px solid #eccab6}
 .sp-scroll {overflow:auto;max-width:100%;border:1px solid var(--border-default);border-radius:5px;max-height:480px}

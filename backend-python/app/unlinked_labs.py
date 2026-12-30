@@ -12,10 +12,11 @@ from app.batch_service import page_of
 from app.clinical_labels import MIMIC
 from app.extraction import limits
 from app.governance import RequestError, required_text
+from app.intake_gate import INVALID
 from app.project_access import live
 
 
-FIELDS = {"localCode", "localItemName", "valueAsNumber", "unitStd"}
+FIELDS = {"localCode", "localItemName", "valueAsNumber", "valueAsConcept", "unitStd"}
 COUNTS = re.compile(r"MIMIC-IV labevents · 读取 (\d+) 行，已关联 (\d+) 行，缺少住院号 (\d+) 行，"
                     r"无对应住院 (\d+) 行。未关联行(仅保留在原件中|进入异常复核)")
 
@@ -25,7 +26,7 @@ def permitted(ctl):
     if not (ctl.actor.editor or ctl.actor.reviewer) or (space and space["duty"] not in ("OWNER", "GOVERN", "REVIEW")):
         raise RequestError(403, "仅负责人、治理或复核人员可核对未关联检验")
     if not space:
-        return FIELDS | {"valueAsConcept"}
+        return FIELDS.copy()
     if not live(space):
         raise RequestError(403, "项目未获批、已暂停或到期，不能核对未关联检验")
     try:
@@ -36,7 +37,7 @@ def permitted(ctl):
         raise RequestError(403, "未关联检验无法核实所属科室或研究日期，当前项目范围不允许查看")
     labs = set(scope["fields"].get("labs", ()))
     if FIELDS.isdisjoint(labs):
-        raise RequestError(403, "项目未获准查看检验项目编码、名称、数值或单位")
+        raise RequestError(403, "项目未获准查看检验项目编码、名称、结果或单位")
     return labs
 
 
@@ -46,7 +47,10 @@ def sources(ctl, selected, fields):
         LEFT JOIN work_batches w ON w.tenant_id=i.tenant_id AND w.item_id=i.batch_id
         WHERE i.tenant_id=? AND (?='' OR i.batch_id=?) AND NOT coalesce(w.archived,0)
         AND i.manifest_json LIKE '%MIMIC-IV labevents %' ORDER BY i.batch_id""", (ctl.tid, selected, selected))
+    allowed = {s["id"] for s in ctl.stage["sources"]} if ctl.stage else None
     for batch, manifest in batches:
+        if allowed is not None and batch not in allowed:
+            continue
         folder = root / ctl.tid / batch
         if folder.parts != (*root.parts, ctl.tid, batch):
             raise ValueError
@@ -65,7 +69,7 @@ def sources(ctl, selected, fields):
         yield batch, folder, files
 
 
-def read(store, folder, files, table):
+def original(store, folder, files, table):
     meta, stamp = files[table]
     path = folder / meta["relativePath"]
     raw = store.read(path)
@@ -74,7 +78,17 @@ def read(store, folder, files, table):
     trusted = hashlib.sha256(raw).hexdigest() == mimic_loinc.ORIGINALS[table + ".csv.gz"]
     item = {"relative_path": meta["relativePath"], "size": len(raw), "bytes": raw}
     file_inputs.expand_tables([item])
-    return lab_reports.source_rows(item["bytes"], meta, True), trusted
+    return item, trusted
+
+
+def read(store, folder, files, table):
+    item,trusted = original(store,folder,files,table)
+    return lab_reports.source_rows(item["bytes"],files[table][0],True), trusted
+
+
+def registered(ctl,batch):
+    return bool(ctl.conn.execute("SELECT 1 FROM intake_receipts WHERE tenant_id=? AND digest=?",
+                                 (ctl.tid,"mimic:"+batch)).fetchone())
 
 
 def names(store, folder, files):
@@ -96,10 +110,13 @@ def reconcile(ctl, batch, folder, files, fields, linked):
     if not match:
         raise ValueError
     total, direct, missing, unmatched = map(int, match.groups()[:4])
-    quarantine = match[5] == "进入异常复核"
+    recovered = match[5]=="仅保留在原件中" and registered(ctl,batch)
+    quarantine = match[5] == "进入异常复核" or recovered
     labels = names(ctl.db.upload_store, folder, files)
     records, trusted = read(ctl.db.upload_store, folder, files, "labevents")
-    held = {r[0]: r[1:] for r in ctl.conn.execute("""SELECT h.record_id,h.source_row,h.origin,
+    from app.intake_review import link_issues
+    failed = link_issues(ctl)
+    held = {r[0]: (*r[1:3],"OPEN" if r[0] in failed else r[3]) for r in ctl.conn.execute("""SELECT h.record_id,h.source_row,h.origin,
         CASE WHEN h.decision IS NULL THEN 'OPEN' ELSE d.status END FROM intake_holds h
         LEFT JOIN intake_decisions d ON d.tenant_id=h.tenant_id AND d.id=h.decision AND d.batch_id=h.batch_id
         WHERE h.tenant_id=? AND h.batch_id=? AND h.record_id GLOB 'MIMIC_IV:*'""", (ctl.tid, batch))}
@@ -109,8 +126,10 @@ def reconcile(ctl, batch, folder, files, fields, linked):
     for i, (source_line, r) in enumerate(records):
         rid = "MIMIC_IV:" + r["labevent_id"].strip()
         visit, code = r["hadm_id"].strip(), r["itemid"].strip()
-        if (rid in seen or not r["labevent_id"].strip().isdecimal() or not r["subject_id"].strip().isdecimal()
-                or visit and not visit.isdecimal() or not re.fullmatch("[0-9]{1,6}", code)):
+        invalid = rid in held and held[rid][1] in INVALID
+        if (rid in seen or not r["labevent_id"].strip().isdecimal() or not invalid and (
+                not r["subject_id"].strip().isdecimal() or visit and not visit.isdecimal()
+                or not re.fullmatch("[0-9]{1,6}", code))):
             raise ValueError
         seen.add(rid)
         stored = linked.get(rid) == (batch, f"{batch}_ML{i}")
@@ -118,18 +137,21 @@ def reconcile(ctl, batch, folder, files, fields, linked):
             missing -= 1
         if rid in held:
             line, origin, status = held.pop(rid)
-            if (not quarantine or line != i+2 or status not in ("OPEN", "PENDING", "LINKED", "EXCLUDED")
+            if (not quarantine or line != (source_line if recovered or meta.get("sourceLines") else i+2)
+                    or status not in ("OPEN", "PENDING", "LINKED", "EXCLUDED", "PATIENT_ONLY")
                     or (status == "LINKED") != stored):
                 raise ValueError
-            if origin in ("DATE", "CONFLICT"):
-                # 日期异常优先于关联异常记录，无法从待核原因还原其中有住院号的未匹配数。
-                uncertain += int(origin == "DATE" and bool(visit))
+            if invalid:
+                # 内容异常优先于缺关联，不能将此类行当作待补就诊。
+                if status in ("LINKED", "PATIENT_ONLY"):
+                    raise ValueError
+                uncertain += int(bool(visit) and (origin != "CONFLICT" or not visit.isdecimal()))
                 continue
             if origin != ("VISIT" if visit else "WINDOW"):
                 raise ValueError
             if visit:
                 unmatched -= 1
-            if status in ("LINKED", "EXCLUDED"):
+            if status in ("LINKED", "EXCLUDED", "PATIENT_ONLY"):
                 continue
         elif stored:
             if not visit:
@@ -174,8 +196,10 @@ def listing(ctl, body):
             if batch not in cache or cache[batch][0] != proof:
                 if linked is None:
                     # 跨批补录按租户全量入库记录排除。仅将最终获准显示的列缓存到已授权读视图。
+                    from app.intake_review import link_failures
+                    hidden = link_failures(ctl.conn,ctl.tid,excluded=True)
                     linked = {r[0]: r[1:] for r in ctl.conn.execute("""SELECT source_record_id,batch_id,lab_id
-                        FROM raw_labs WHERE tenant_id=? AND source_record_id GLOB 'MIMIC_IV:*'""", (ctl.tid,))}
+                        FROM raw_labs WHERE tenant_id=? AND source_record_id GLOB 'MIMIC_IV:*'""", (ctl.tid,)) if r[0] not in hidden}
                 cache[batch] = proof, reconcile(ctl, batch, folder, files, fields, linked)
             rows.extend(cache[batch][1])
     except (OSError, ValueError, TypeError, KeyError, AttributeError, csv.Error, zlib.error, RuntimeError) as exc:

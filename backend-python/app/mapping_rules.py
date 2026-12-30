@@ -98,6 +98,8 @@ def classify(t, action):
         if t.get("warning") or t.get("caution"):
             return "HOLD", t.get("warning") or t["caution"]
         return "INFO", "UCUM · " + t["ucum"] + "，不换算结果"
+    if t.get("mixed") or t.get("suspended"):
+        return "HOLD", t["warning"]
     if t.get("pending"):
         return "PENDING", "已在复核中"
     if t.get("active"):
@@ -111,7 +113,7 @@ def classify(t, action):
     if t.get("knowledge", {}).get("state") == "CONFLICT":
         return "HOLD", t["knowledge"]["reason"]
     c = t.get("candidate") or {}
-    if t.get("mixed") or t.get("warning") and c.get("editionId") != mimic_loinc.EDITION:
+    if t.get("warning") and c.get("editionId") != mimic_loinc.EDITION:
         return "HOLD", t["warning"]
     if t.get("caution"):
         return "HOLD", t["caution"]
@@ -168,6 +170,8 @@ def trial(ctl, body, terms, submit=False):
             continue
         if state == "READY":
             entry = mapping_knowledge.entry(t) if reuse else dict(t["candidate"], key=t["key"], revision=t["revision"])
+            if t.get("conditionProof"):
+                entry["conditionProof"] = t["conditionProof"]
             standards.proposal(t, entry)
             if preset:
                 entry["presetName"] = saved["name"]

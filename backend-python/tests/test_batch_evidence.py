@@ -105,6 +105,43 @@ class BatchEvidence(ProjectCase):
         self.assertTrue(all(r["issues"]["STD-LAB"]["status"]=="OPEN" for r in rows))
         self.assertEqual(self.read(key)["totals"]["formal"], 2)
 
+    def test_disable_restore_builtin_preserves_grade_and_active_state_until_review(self):
+        key = self.batch()
+        code = "WS445-TIME-001"
+        for active in (True, False):
+            item, = self.call("/qc/builtin", {"code": code})["items"]
+            self.assertEqual((item["enabled"], item["severity"]), (active, "CRITICAL"))
+            change = dict(code=code, proof=item["proof"], severity="CRITICAL", basis="保留原级别核对当前批次")
+            self.call("/qc/propose", {**change, "severity": "WARNING"}, status=400)
+            request = self.call("/qc/propose", change)
+            self.call("/qc/propose", change, status=409)
+            rule = next(r for r in self.read(key)["rules"] if r["code"] == code)
+            self.assertEqual((rule["pending"], rule["kind"], rule["configured"]),
+                             (True, "正式" if active else "试跑", True))
+            self.assertEqual(rule["history"][0]["enabled"], not active)
+            self.call("/qc/review", dict(id=request["id"], decision="APPROVED", reason="已复核影响"), A)
+        current, = self.call("/qc/builtin", {"code": code})["items"]
+        self.assertEqual((current["enabled"], current["severity"], current["pending"]), (True, "CRITICAL", None))
+        self.assertEqual([r["enabled"] for r in current["history"]], [True, False])
+
+    def test_mandatory_rules_cannot_be_proposed_or_drafted(self):
+        key = self.batch()
+        locked = {r["code"] for r in self.read(key)["rules"] if r["kind"] == "强制"}
+        self.assertEqual(locked, {"IDENTITY-SPLIT", "EMR-OCR-REVIEW"})
+        for code in locked:
+            self.call("/qc/builtin", dict(code=code), status=400)
+            self.call("/qc/trial", dict(base=code), status=400)
+            self.call("/qc/propose", dict(code=code, basis="测试强制检查", proof="invalid"), status=400)
+
+    def test_quarantined_rows_prevent_disabling_their_rule(self):
+        self.batch()
+        code = "LOINC-UNIT-008"
+        issue = next(i for i in self.call("/qc/catalog")["qcIssues"] if i["ruleCode"] == code)
+        self.call("/qc/issues/"+issue["issueId"]+"/resolve", {"status":"QUARANTINED"})
+        item, = self.call("/qc/builtin", dict(code=code))["items"]
+        self.assertEqual(item["quarantined"], 1)
+        self.call("/qc/propose", dict(code=code, proof=item["proof"], basis="隔离期间禁止停用"), status=409)
+
     def test_history_bound_to_actor_scope_and_batch(self):
         key = self.batch()
         self.member(SCIENTIST, "RESEARCH")

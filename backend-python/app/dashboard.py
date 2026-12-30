@@ -67,7 +67,7 @@ def clinical_index(ctl, batch, pages):
     people = defaultdict(list)
     items = defaultdict(list)
     for e in episodes:
-        own = not batch or e.get("batchId") == batch
+        own = (not batch or e.get("batchId") == batch) and e.get("_hasVisit",True)
         found = own
         for key, field in (("labs","lisDetails"), ("notes","emrNotes"), ("series","pacsSeriesList"), ("slides","sourceImages")):
             for r in e.get(field, ()):
@@ -75,18 +75,24 @@ def clinical_index(ctl, batch, pages):
                     continue
                 items[key].append((e, r))
                 found = True
-        if found:
+        if found or ctl.stage:
             items["events"].append((e,))
-            items["pass" if e["crossModalQcStatus"] == "PASS" else "blocked"].append((e,))
+            if not ctl.stage or ctl.stage["stage"] != "intake":
+                items["pass" if e["crossModalQcStatus"] == "PASS" else "blocked"].append((e,))
             if e["episodeId"] in independent:
                 items["assets"].append((e,))
             else:
-                people[e["personId"]].append(e)
+                if e["personId"]:
+                    people[e["personId"]].append(e)
                 if own:
                     items["visits"].append((e,))
-    checks = {} if public else note_checks.current(ctl)
-    if not public:
+    checks = data["checks"] if ctl.stage else {} if public else note_checks.current(ctl)
+    if note_checks.shows_status(ctl):
+        from app.reports import scope_for
+        scope = scope_for(ctl) if ctl.space else None
         for e, n in items["notes"]:
+            if not note_checks.readable(scope, e, n):
+                continue
             verified = note_checks.status(e, n, checks) in ("VERIFIED", "DISMISSED")
             items["verified" if verified else "pending"].append((e, n))
     items["patients"] = sorted(people.items(), key=lambda pair: -len(pair[1]))
@@ -110,7 +116,9 @@ def clinical_index(ctl, batch, pages):
     labs = items["labs"]
     # Only overridden codes need a source lookup. Never infer a match from a local code alone.
     source = {}
-    if not public and any(r.get("mappingRevision") for _,r in labs):
+    if ctl.stage:
+        source = {r["measurementId"]:r.get("_sourceLoinc") or "" for _,r in labs if r.get("mappingRevision")}
+    elif not public and any(r.get("mappingRevision") for _,r in labs):
         source = dict(conn.execute("SELECT lab_id,loinc_code FROM raw_labs WHERE tenant_id=? AND loinc_code<>''", (tid,)))
 
     top = pages.top if pages else Counter()
@@ -119,8 +127,10 @@ def clinical_index(ctl, batch, pages):
     for entry in labs:
         e,r = entry
         with_labs[e["episodeId"]] = (e,)
-        items["mapped" if valid_loinc(r["loincCode"]) else "unmapped"].append(entry)
-        if not public:
+        visible_code = not ctl.stage or "_sourceLoinc" in r
+        if visible_code and r.get("loincCode") is not None:
+            items["mapped" if valid_loinc(r["loincCode"]) else "unmapped"].append(entry)
+        if visible_code and not public and r.get("loincCode") is not None:
             if valid_loinc(source.get(r["measurementId"], "") if r.get("mappingRevision") else r["loincCode"]):
                 items["before"].append(entry)
             if r.get("mappingRevision"):
@@ -141,25 +151,39 @@ def clinical_index(ctl, batch, pages):
     manifests = []
     source_only = 0
     latest = None
-    if not public:
+    if ctl.stage:
+        for r in data["issues"]:
+            items["excluded" if r["status"]=="EXCLUDED" else "held"].append((r,))
+        items["orphans"] = [(r,) for r in data["orphanRecords"]]
+        items["patientLabs"] = [(r,) for r in data["patientLabs"]]
+    intake = ctl.stage and ctl.stage["stage"]=="intake" and not ctl.stage["stageVersion"]
+    if not public and (not ctl.stage or intake):
+        from app.intake_review import inspect_fields
+        selected = {s["id"] for s in data["sources"]} if intake and inspect_fields(ctl) else set()
         args = (tid,batch,batch)
         for key,name,raw in conn.execute("""SELECT batch_id,package_name,manifest_json FROM import_batches
                 WHERE tenant_id=? AND (?='' OR batch_id=?) ORDER BY rowid DESC""", args):
+            if intake and key not in selected:
+                continue
             if not latest:
                 latest = {"batchId": key, "name": name}
             for f in json.loads(raw):
                 note = f.get("detail","")
                 if note.startswith("MIMIC-IV labevents"):
+                    from app.unlinked_labs import registered
+                    if "仅保留在原件中" in note and registered(ctl,key):
+                        note = note.replace("未关联行仅保留在原件中","未关联行已补登记至接入复核")
                     manifests.append((name,f["rowCount"],note))
                     if "仅保留在原件中" in note:
                         stored, = conn.execute("SELECT count(*) FROM raw_labs WHERE tenant_id=? AND batch_id=?", (tid,key)).fetchone()
                         source_only += max(0,f["rowCount"]-stored)
         items["sources"] = manifests
+    if not public and not ctl.stage:
         if not pages:
             for key,status in conn.execute("""SELECT h.record_id,coalesce(d.status,'OPEN') FROM intake_holds h
                     LEFT JOIN intake_decisions d ON h.tenant_id=d.tenant_id AND h.decision=d.id
                     WHERE h.tenant_id=? AND (?='' OR h.batch_id=?) ORDER BY h.rowid""", args):
-                if status != "LINKED":
+                if status not in ("LINKED","PATIENT_ONLY"):
                     items["excluded" if status == "EXCLUDED" else "held"].append((key,))
         items["orphans"] = [(r,) for r in data["orphanRecords"] if not batch or r["batchId"]==batch]
     counts = {k:len(v) for k,v in items.items() if v}
@@ -168,12 +192,17 @@ def clinical_index(ctl, batch, pages):
         for status,n in conn.execute("""SELECT d.status,count(*) FROM intake_holds h
                 LEFT JOIN intake_decisions d ON h.tenant_id=d.tenant_id AND h.decision=d.id
                 WHERE h.tenant_id=? GROUP BY d.status""", (tid,)):
-            if status != "LINKED":
+            if status not in ("LINKED","PATIENT_ONLY"):
                 name = "excluded" if status == "EXCLUDED" else "held"
                 counts[name] = counts.get(name,0) + n
-    if labs and not public:
+    if ctl.space and not public and not ctl.stage:
+        from app.patient_labs import counts as patient_counts
+        independent_labs = sum(patient_counts(ctl,batch).values())
+        if independent_labs:
+            counts["patientLabs"] = independent_labs
+    if labs and not public and ("mapped" in counts or "unmapped" in counts):
         counts["before"] = len(items["before"])
-    ready = {e["episodeId"] for e in episodes if e["episodeId"] not in independent and not e.get("identityPending")}
+    ready = {e["episodeId"] for e in episodes if e["episodeId"] not in independent and e["personId"] and not e.get("identityPending")}
     from app.reports import domains, scope_for
     reports = domains(scope_for(ctl), dict(counts, notes=any(radiology(n) for _,n in items["notes"])))
     summary = dict(counts=counts,groups=groups,reportDomains=reports,sourceRows=sum(m[1] for m in manifests),
@@ -182,12 +211,14 @@ def clinical_index(ctl, batch, pages):
 
 
 def clinical(ctl, body, batch):
+    from app.reports import in_window, scope_for
     tid, conn = ctl.tid, ctl.conn
+    project_scope = scope_for(ctl) if ctl.space else None
     public = ctl.actor.role == "VIEWER"
     cache = ctl.view
     view = body.get("view", "")
     simple = view in ("","browse","patients","visits","events","labs","repeat","tested","combined","pass","blocked",*BANDS)
-    pages = lab_pages.overview(ctl) if not (public or batch) and (simple or view.startswith("lab-")) else None
+    pages = lab_pages.overview(ctl) if not (public or batch or ctl.stage) and (simple or view.startswith("lab-")) else None
     key = batch, bool(pages)
     if cache.get("selection") != key:
         cache["dashboard"] = clinical_index(ctl, batch, pages)
@@ -209,7 +240,7 @@ def clinical(ctl, body, batch):
         selected = [pair for pair in labs if lab_key(pair[1]) == keys[view]]
         summary = {**summary, "counts": {**counts, view: len(selected)}}
     elif view in BANDS + choices + ("patients","repeat","combined","assets","pass","blocked","tested","copies",
-                                    "sources","mapped","unmapped","changed","before","pending","verified"):
+                                    "sources","mapped","unmapped","changed","before","pending","verified","patientLabs"):
         selected = items.get(view, ())
     else:
         raise RequestError(400,"当前范围没有此类明细，请返回总览重新选择")
@@ -219,7 +250,8 @@ def clinical(ctl, body, batch):
 
     def event(e):
         return row(person(e),e["anchorEventDate"], e["primaryIcd10Name"] or e["episodeCategory"],
-                   modalities(e["modalitiesBitmap"]), "通过" if e["crossModalQcStatus"]=="PASS" else "阻断",
+                   modalities(e["modalitiesBitmap"]), "接入记录" if ctl.stage and ctl.stage["stage"]=="intake" else
+                   "通过" if e["crossModalQcStatus"]=="PASS" else "阻断",
                    labels={2:visit_labels(e).get("diagnosisLabel","")}, episode=e["episodeId"])
 
     def lab(e,r,original=None):
@@ -231,36 +263,48 @@ def clinical(ctl, body, batch):
             if original is None:
                 original = source.get(r["measurementId"])
             codes.insert(0, code(original) if r.get("mappingRevision") else codes[0])
+        if project_scope is not None and ("loincCode" not in project_scope.get("fields", {}).get("labs", ())
+                or project_scope["department"] and project_scope["department"] != e.get("deptName")
+                or not in_window(r["measureTimeShifted"],project_scope)):
+            codes = ["未授权"] * len(codes)
         shown = lab_display(r)
         labels = {i:shown[k] for i,k in ((2,"displayName"), (4,"displayValue")) if k in shown}
         return row(person(e),r["measureTimeShifted"],r["localItemName"],r["localCode"],value,r["unitStd"],*codes,
                    labels=labels,
                    episode=e["episodeId"],item=r["measurementId"],tab="lis")
 
+    from app.intake_review import inspect, inspect_fields
+    fields = inspect_fields(ctl) if view in ("held","excluded") else set()
     def issue(key):
-        from app.intake_review import inspect
-        h = conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
+        h = key if ctl.stage else conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
             ON h.tenant_id=d.tenant_id AND h.decision=d.id WHERE h.tenant_id=? AND h.record_id=?""", (tid,key)).fetchone()
-        l = inspect((h,None,None))
-        return row(l["ref"],l["line"],l["code"],l["value"],l["unit"],
+        l = h if ctl.stage else inspect((h,None,None),fields)
+        return row(l["ref"],l["line"],l.get("code"),l.get("value"),l.get("unit"),
                    {"PENDING":"待审核","EXCLUDED":"已排除"}.get(h["status"],"待复核"))
 
     if view in ("labs","mapped","unmapped","changed","before") or view.startswith("lab-"):
         spec = ("患者 检验日期 检验项目 本地编码 结果 单位 " + ("LOINC" if public else "来源编码 当前LOINC"), lab)
     elif view in ("series","copies"):
+        from app.reports import image_access
+        scope = scope_for(ctl)
         spec = ("患者 检查日期 设备 部位 帧数 原片 脱敏副本", lambda e,r: row(person(e),r["studyDateShifted"],r["modalityCode"],
             r["bodyPartStdName"],r["instanceSliceCount"],"仅索引" if not r.get("hasPixels") else "示例" if ctl.sample else "已登记",
             "已核准" if r.get("pixelCopyId") else "无",
             labels={2:image_name(r["modalityCode"]),3:image_name(r["bodyPartStdName"])},
-            episode=e["episodeId"],item=r["imageOccurrenceId"],tab="sources" if r.get("hasPixels") else "pacs"))
+            episode=e["episodeId"],item=r["imageOccurrenceId"],tab="sources" if r.get("hasPixels") else "pacs",
+            **image_access(e, r, scope)))
     elif view in ("notes", "pending", "verified"):
         states = {"OPEN":"待核验","DRAFT":"待确认","VERIFIED":"已核验","DISMISSED":"已排除","OUTDATED":"需重核"}
+        show = note_checks.shows_status(ctl)
         def note(e, r):
-            state = [] if public else [states[note_checks.status(e, r, checks)]]
-            return row(person(e), r["noteDomain"], r["deidCleanText"][:140], *state,
-                       labels={1:DOCUMENTS.get(r["noteDomain"],"临床文书")},
-                       episode=e["episodeId"], item=r["noteChunkId"], tab="emr", check=not public, radiology=not public and bool(radiology(r)))
-        spec = ("患者 文书类型 脱敏摘要" + ("" if public else " 证据核验"), note)
+            text = note_checks.readable(project_scope, e, r)
+            state = [states[note_checks.status(e, r, checks)] if text else "—"] if show else []
+            return row(person(e), r["noteDomain"], r["deidCleanText"][:140] if text else "未授权", *state,
+                       labels={1:DOCUMENTS.get(r["noteDomain"],"临床文书")}, episode=e["episodeId"],
+                       item=r["noteChunkId"], tab="emr" if text else "events",
+                       check=text and show and not (ctl.stage and ctl.stage["stageVersion"]),
+                       radiology=text and not public and bool(radiology(r)))
+        spec = ("患者 文书类型 脱敏摘要" + (" 证据核验" if show else ""), note)
     elif view=="slides":
         spec = ("图像编号 宽度(px) 高度(px) 页码", lambda e,r: row(r["slideId"],r["widthPx"],r["heightPx"],
             f'{r["pageNumber"]} / {r["pageCount"]}',episode=e["episodeId"],item=r["slideId"],tab="sources"))
@@ -276,6 +320,34 @@ def clinical(ctl, body, batch):
         spec = ("患者代号 性别 年龄段 关联事件 最近日期 资料类型", patient)
     elif view in ("held","excluded"):
         spec = ("复核编号 原表行 项目编码 数值 单位 处理状态",issue)
+    elif view=="assets" and ctl.stage:
+        from app.associations import FIELDS, source as asset_source
+        data = ctl.clinical_state()
+        owners = {a["asset"]:p for p,assets in data.get("patientAssets",{}).items() for a in assets}
+        batches = {s["id"]:s["name"] for s in data["sources"]}
+
+        def asset(e):
+            ref = e["episodeId"]
+            if e["pacsSeriesList"]:
+                r = e["pacsSeriesList"][0]
+                kind, label, key, date = "PACS", "影像检查", "imageOccurrenceId", r["studyDateShifted"]
+            elif e["emrNotes"]:
+                r = e["emrNotes"][0]
+                kind, label, key, date = "EMR", "文书", "noteChunkId", r.get("docDateShifted")
+            elif e["sourceImages"]:
+                r = e["sourceImages"][0]
+                kind, label, key, date = "SLIDE", "病理或图像", "slideId", e["anchorEventDate"]
+            else:
+                return row(ref,modalities(e["modalitiesBitmap"]),"","","",episode=ref)
+            bid = r["batchId"]
+            link = asset_source(dict(asset=ref,domain=kind,batchId=bid,item=r[key],date=date),
+                                project_scope["fields"][FIELDS[kind]])
+            return row(ref,label,link["date"],batches.get(bid,""),owners.get(ref,""),episode=ref,asset=link)
+
+        spec = ("资料代号 资料类型 记录日期 接入批次 已确认患者", asset)
+    elif view=="patientLabs":
+        spec = ("患者 检验项目 检验日期 结果 单位 归属",lambda r:row(r["personId"],r.get("name") or r.get("code"),
+            r.get("date"),r.get("value") if r.get("value") is not None else r.get("concept"),r.get("unit"),"仅关联患者"))
     elif view=="sources":
         spec = ("来源批次 原表行数 接入时记录",row)
     elif view=="orphans":
@@ -385,6 +457,10 @@ def longitudinal(ctl, body):
 
 
 def handle(ctl, body, principal=None):
+    from app.stage_views import select
+    body = dict(body)
+    workspace = ctl
+    ctl, data_scope = select(ctl,body,dashboard=True)
     source = {"modality","episodeId","seriesKey"}
     strings = {"view","cohort","batchId","since","query","layout","activeItem"} | source
     if set(body)-strings-{"size","page"} or any(
@@ -417,25 +493,40 @@ def handle(ctl, body, principal=None):
         raise RequestError(404,"本库未找到该接入批次")
     # Recheck membership and release on every poll. Reads must not invalidate their own revision.
     change, = ctl.conn.execute("""SELECT max(audit_id) FROM audit_chain WHERE tenant_id=? AND action_code NOT IN
-        ('SEARCH','RECORD_OPEN','ONCOLOGY_SEARCH','ONCOLOGY_READ','ONCOLOGY_FRAME','DATASET_OPEN','DASHBOARD_READ','REQUEST_DENIED')""",
+        ('SEARCH','RECORD_OPEN','ONCOLOGY_SEARCH','ONCOLOGY_READ','ONCOLOGY_FRAME','DATASET_OPEN','DASHBOARD_READ','INTAKE_PATIENT_READ','REQUEST_DENIED')""",
         (ctl.tid,)).fetchone()
-    revision = fingerprint([ctl.tid,ctl.actor.id,role,ctl.release["version"],ctl.release["status"],change,
+    revision = fingerprint([ctl.tid,ctl.actor.id,role,ctl.release["version"],ctl.release["status"],change,data_scope,
                             ctl.conn.execute("PRAGMA data_version").fetchone()[0],
                             {k:v for k,v in body.items() if k!="since"}])
     if body.get("since")==revision:
         return {"unchanged":True}
-    if imaging:
+    if data_scope and not data_scope["available"]:
+        result = dict(view="events",counts={},groups=[],table=dict(columns=[],rows=[],page=1,size=20,total=0))
+    elif imaging:
         from app.imaging import browse
         result = browse(ctl, body)
     else:
         result = {} if limited else longitudinal(ctl,body) if ctl.oncology else clinical(ctl,body,batch)
     versions = []
+    if data_scope:
+        result.update(dataScope=data_scope,sourceBatches=data_scope["sources"])
+        if data_scope["stage"]!="intake":
+            result["governanceId"] = data_scope["stageBatch"]
+    elif not (limited or role=="VIEWER" or ctl.oncology or imaging):
+        result["sourceBatches"] = [{"id":k,"name":n} for k,n in ctl.conn.execute(
+            "SELECT batch_id,package_name FROM import_batches WHERE tenant_id=? AND (?='' OR batch_id=?) ORDER BY rowid DESC",
+            (ctl.tid,batch,batch))]
+        if ctl.space and not batch:
+            result["governanceId"] = ctl.conn.execute(
+                "SELECT governance_id FROM research_projects WHERE tenant_id=? AND project_id=?",
+                (ctl.tid,ctl.space["project_id"])).fetchone()[0]
     if ctl.space and not batch and not imaging:
         if principal and not limited:
             from app.project_access import directory
             result["workflow"] = directory(ctl.conn, principal)[ctl.tid]
         versions = [{k:d[k] for k in ("datasetId","name","versionTag","records","status","events","patients","unlinked")}
-                    for d in datasets(ctl)]
-    ctl.audit("DASHBOARD_READ",batch or ctl.tid,{"version":ctl.release["version"],"view":result.get("view","versions")})
+                    for d in datasets(workspace)]
+    ctl.audit("DASHBOARD_READ",batch or ctl.tid,{"version":ctl.release["version"],"view":result.get("view","versions"),
+              **({k:data_scope[k] for k in ("stage","stageBatch","stageVersion")} if data_scope else {})})
     return dict(revision=revision,version=ctl.release["version"],status=ctl.release["status"],limited=limited,
                 versions=versions,**result)

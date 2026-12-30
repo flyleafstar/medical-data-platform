@@ -1,0 +1,5 @@
+.feed-panel p.rb-line {margin:0; padding-block:4px 12px}
+.feed-panel .rb-line > span {overflow-wrap:anywhere}
+@media(max-width:850px) {
+  .feed-panel .rb-table tbody tr td {width:auto; white-space:normal}
+}

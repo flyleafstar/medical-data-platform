@@ -15,9 +15,50 @@ from app import research_table
 from app.governance import RequestError, positive_int, required_text
 
 
-def state(ctl, key):
+def release_row(ctl, key):
     return ctl.conn.execute("SELECT * FROM dataset_releases WHERE tenant_id=? AND dataset_id=?",
                             (ctl.tid,key)).fetchone()
+
+
+def link_impact(ctl, failures):
+    """An affected batch reopens its governance task. Recheck actual rows for each frozen version."""
+    from app.project_scope import ProjectIndex
+    idx = ProjectIndex(ctl)
+    sources = {r["batch_id"] for r,_,_ in failures.values()}
+    episodes = {r["episode_id"] for r,_,_ in failures.values()}
+    tasks = [dict(id=t["task_id"],title=t["title"]) for t in idx.tasks[ctl.space["project_id"]]
+             if t["state"]!="CANCELLED" and sources.intersection(idx.items.get(t["batch_id"],{}).get("sources",()))]
+    versions = []
+    for ds in list_research_datasets(ctl.db,ctl.tid):
+        criteria = ds["filterCriteria"]
+        if (not episodes.intersection(ds["episodeIds"]) or not sources.intersection(criteria.get("sources",()))
+                or criteria["criteria"]["domain"]!="labs" and criteria["selection"]["domain"] not in ("analysis","labs")):
+            continue
+        r = release_row(ctl,ds["datasetId"])
+        if not r:
+            continue
+        try:
+            verify(ctl,r,ds,idx,False)
+        except RequestError:
+            versions.append(dict(datasetId=ds["datasetId"],name=ds["name"],versionTag=ds["versionTag"],cohortId=criteria["cohortId"]))
+    return dict(count=len(failures),tasks=tasks,versions=versions)
+
+
+def blocked(ctl):
+    """Old databases can still store PUBLISHED even though their linkage proof no longer holds."""
+    from app.intake_review import link_failures
+    view = ctl.view
+    if "blocked_links" not in view:
+        failures = link_failures(ctl.conn,ctl.tid,excluded=True)
+        view["blocked_links"] = {r["datasetId"] for r in link_impact(ctl,failures)["versions"]} if failures else set()
+    return view["blocked_links"]
+
+
+def state(ctl, key):
+    row = release_row(ctl,key)
+    if row and row["status"]=="PUBLISHED" and key in blocked(ctl):
+        return dict(row,status="SUSPENDED")
+    return row
 
 
 def visible(ctl, row):
@@ -34,19 +75,26 @@ def datasets(ctl):
     releases = {r["dataset_id"]:r for r in ctl.conn.execute(
         "SELECT * FROM dataset_releases WHERE tenant_id=?", (ctl.tid,))}
     result = []
+    invalid = blocked(ctl)
     for ds in list_research_datasets(ctl.db, ctl.tid):
         r = releases.get(ds["datasetId"])
+        if r and r["status"]=="PUBLISHED" and ds["datasetId"] in invalid:
+            r = dict(r,status="SUSPENDED")
         if not r or not visible(ctl,r):
             continue
         stats, criteria = ds["stats"], ds["filterCriteria"]
         info = {k:ds[k] for k in ("datasetId","name","versionTag","createdAt","archived")}
         info.update(status=r["status"], revision=r["revision"], records=stats["snapshot"]["records"],
                     selection=criteria["selection"], **population(ctl, ds["episodeIds"], stats["patientCount"]))
+        if "delivery" in criteria:
+            info["delivery"] = criteria["delivery"]
+        elif criteria["selection"]["domain"]=="labs":
+            info["delivery"] = {"purpose":"历史版本未留存数值交付检查，请先核对单位及检测条件。"}
         if ctl.space["duty"] != "READ":
             info.update(cohortId=criteria["cohortId"], batchId=criteria["fromBatch"], criteria=criteria["criteria"],
                         reviewer=r["reviewer"], comment=r["comment"], sha256=r["manifest_hash"],
                         mappings=stats["snapshot"]["mappings"],
-                        canPublish=independent and r["frozen_by"] != ctl.actor.id
+                        canPublish=independent and ds["datasetId"] not in invalid and r["frozen_by"] != ctl.actor.id
                         and r["status"] != "PUBLISHED" and not ds["archived"])
         result.append(info)
     return result
@@ -54,8 +102,7 @@ def datasets(ctl):
 
 def load(ctl, key, *, published=True, index=None, preview=False):
     """Recheck only contributing records. An unrelated addition cannot rewrite an old snapshot."""
-    from app.project_scope import ProjectIndex
-    r = state(ctl,key)
+    r = release_row(ctl,key) if index else state(ctl,key)
     if not r or not visible(ctl,r):
         raise RequestError(404, "当前项目未找到可用版本")
     if published and r["status"] != "PUBLISHED":
@@ -63,6 +110,11 @@ def load(ctl, key, *, published=True, index=None, preview=False):
     ds = next((d for d in list_research_datasets(ctl.db,ctl.tid) if d["datasetId"] == key), None)
     if not ds or ds.get("projectId") != ctl.space["project_id"] or ds["archived"]:
         conflict("版本未关联项目或已归档")
+    return verify(ctl,r,ds,index,preview)
+
+
+def verify(ctl, r, ds, index, preview):
+    from app.project_scope import ProjectIndex
     criteria = ds["filterCriteria"]
     meta = ds["stats"]["snapshot"]
     if meta["kind"] != "projection" or r["manifest_hash"] != meta["sha256"]:
@@ -86,8 +138,16 @@ def load(ctl, key, *, published=True, index=None, preview=False):
             conflict("来源或治理批次已停用")
     scope = json.loads(ctl.space["scope"])
     if selection["domain"]=="analysis":
+        # A lab may have admitted the stay to the cohort without appearing in the projected variables.
+        if criteria["criteria"]["domain"]=="labs":
+            screen = dict(domain="labs",rows="hit",fields=[],start="",end="")
+            members = project_rows(idx,keep,scope,screen,criteria["criteria"],criteria["sources"])
+            if sum(1 for _ in members)!=len(keep):
+                conflict("研究表的检验入组依据已变化，请重新核验")
         data = dict(domain="analysis",plan=selection["plan"])
-        current, rows = research_table.project(idx,keep,scope,data,criteria["sources"],criteria["reviewed"])
+        # 仅已核验的冻结清单可指定历史算法，外部请求不接受此参数。
+        current, rows = research_table.project(idx,keep,scope,data,criteria["sources"],criteria["reviewed"],
+                                               schema_version=selection.get("schemaVersion"))
         if current != selection:
             conflict("研究表定义或检验映射已变化，请重新核对")
         ds["_entries"] = frozen
@@ -103,17 +163,23 @@ def load(ctl, key, *, published=True, index=None, preview=False):
 
 
 def withdraw(ctl, key, status, comment):
+    prior = release_row(ctl,key)
+    by, note = (prior["reviewer"], prior["comment"]) if status=="SUSPENDED" else (ctl.actor.name,comment)
     ctl.conn.execute("""UPDATE dataset_releases SET status=?,revision=revision+1,reviewer=?,comment=?,updated_at=?
                       WHERE tenant_id=? AND dataset_id=?""",
-                     (status,ctl.actor.name,comment,now_str(),ctl.tid,key))
+                     (status,by,note,now_str(),ctl.tid,key))
     ctl.conn.execute("""UPDATE controlled_exports SET status='REVOKED',artifact=NULL
                      WHERE tenant_id=? AND dataset_id=? AND status IN ('APPROVED','PENDING_FIRST','PENDING_SECOND')""",
                      (ctl.tid,key))
-    ctl.audit("DATASET_"+status,key,{"comment":comment,"revision":state(ctl,key)["revision"]})
+    ctl.audit("DATASET_"+status,key,{"comment":comment,"revision":prior["revision"]+1})
 
 
 def recheck(ctl):
     from app.project_scope import Plan, ProjectIndex
+    from app.intake_review import reopen
+    from app.associations import recheck as check_assets
+    reopen(ctl)
+    check_assets(ctl)
     published = ctl.conn.execute("SELECT dataset_id FROM dataset_releases WHERE tenant_id=? AND status='PUBLISHED'",
                                  (ctl.tid,)).fetchall()
     reviewed = ctl.conn.execute("""SELECT 1 FROM project_tasks WHERE tenant_id=?
@@ -203,7 +269,7 @@ def artifact(ds, rows, fmt, ctl=None):
     with zipfile.ZipFile(output,"w",zipfile.ZIP_DEFLATED) as z:
         z.writestr("records.jsonl",lines)
         z.writestr("records.csv",table)
-        extra = {}
+        extra = {k:ds["filterCriteria"][k] for k in ("delivery",) if k in ds["filterCriteria"]}
         if ds["filterCriteria"]["selection"]["domain"]=="analysis":
             dictionary, lineage = research_table.supplement(ds)
             for name, raw in (("dictionary.json",snapshots.encoded(dictionary)),

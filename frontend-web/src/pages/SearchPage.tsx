@@ -1,10 +1,61 @@
-import { Link } from "react-router-dom";
+import { useLayoutEffect, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { RecordBrowser } from "../components/RecordBrowser";
+import { canInspect } from "../components/RecordEvidence";
+import { hasStage, scopeLabel, type SearchStage } from "../components/searchStage";
 import { usePlatform } from "../context/PlatformContext";
+import { governanceClient as api } from "../api/governanceClient";
+import { errorMessage } from "../pilot/api";
+import { overview } from "../spaces/model";
+import { StageScope } from "../spaces/StageScope";
+import { invalidStage, matchesStage, stageParams, withStage, type DataScope } from "../spaces/StagePicker";
+
+function ScopedSearch({tenant,route}:{tenant:string;route:string}){
+  const {closeEpisodeDrawer}=usePlatform();
+  const [params]=useSearchParams();
+  const [stage,setStage]=useState<SearchStage>();
+  const [error,warn]=useState("");
+  const [retry,refresh]=useState(0);
+  useLayoutEffect(()=>{
+    const request=new AbortController();
+    const selection=stageParams(params);
+    closeEpisodeDrawer();
+    warn("");
+    if(api.getTenantId()!==tenant){warn("项目已切换，请重新选择。");return;}
+    api.data<{dataScope?:DataScope;version:number}>("dashboard",selection,request.signal).then(({dataScope:scope,version})=>{
+      if(request.signal.aborted||api.getTenantId()!==tenant)return;
+      if(!scope||!matchesStage(scope,selection))throw new Error("无法核对所选阶段、批次或版本，请重新选择。");
+      if(!scope.available)throw new Error(scope.message||"所选阶段暂无可见结果。");
+      if(!Number.isSafeInteger(version)||version<0)throw new Error("未能核对数据版本。");
+      setStage({scope,version,tenant,route});
+    }).catch(e=>{if(!request.signal.aborted)warn(errorMessage(e));});
+    return ()=>{request.abort();closeEpisodeDrawer();};
+  },[tenant,route,params,retry]);
+  if(!stage)return error?<p className="sp-box" role="alert">{error} <button className="btn btn-sm" onClick={()=>refresh(n=>n+1)}>重试</button>
+    {" "}<Link to={withStage(overview(tenant,"browse"),stageParams(params))}>返回数据浏览</Link></p>:
+    <p role="status">正在核对检索阶段和版本…</p>;
+  return <StageScope.Provider value={stage.scope}>
+    <div className="sp-between">
+      <strong>{scopeLabel(stage.scope)} · 只读</strong>
+      <Link to={withStage(overview(tenant,"browse"),stage.scope)}>返回数据浏览 →</Link>
+    </div>
+    <RecordBrowser searchStage={stage}/>
+  </StageScope.Provider>;
+}
 
 export function SearchPage() {
-  const { activeTenant, session } = usePlatform();
-  const query = "?tenantId=" + encodeURIComponent(activeTenant.tenantId);
+  const { activeTenant:w, session, refreshTrigger, release } = usePlatform();
+  const [params]=useSearchParams();
+  const location=useLocation();
+  if(hasStage(params)){
+    const allowed=!!(w.projectId&&w.available&&!w.sourceUnavailable&&!w.isSample&&!w.projectStudy&&!w.oncologyStudy&&
+      w.projectDuty&&canInspect(session.user.role,w.projectDuty));
+    if(invalidStage(params,allowed)||params.getAll("tenantId").length!==1||params.get("tenantId")!==w.tenantId||
+      ["scopeDigest","datasetId","split","term","termKey"].some(k=>params.has(k)))
+      return <p role="alert">阶段检索范围无效。 <Link to={overview(w.tenantId,"browse")}>返回数据浏览</Link></p>;
+    return <ScopedSearch key={JSON.stringify([w.tenantId,location.key,release.version,refreshTrigger])} tenant={w.tenantId} route={location.key}/>;
+  }
+  const query = "?tenantId=" + encodeURIComponent(w.tenantId);
   return <>
     <div className="page-header">
       <div>

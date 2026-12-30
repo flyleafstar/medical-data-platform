@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -185,6 +186,53 @@ class ResearchApiTests(unittest.TestCase):
                     self.assertFalse(any(s.endswith(".dcm") for s in z.namelist()))
             else:
                 self.assertEqual(json.loads(raw.splitlines()[0])["dataset_id"], ds["datasetId"])
+
+    def test_recomputing_or_saving_unchanged_inputs_keeps_release_and_download(self):
+        with self.svc.db.session() as c:
+            c.execute("UPDATE fusion_policies SET updated_at='2020-01-01 00:00:00' WHERE tenant_id=?", (DEFAULT_TENANT_ID,))
+        ds = self.prepare()
+        job = self.request(ds)
+        self.approve(job["id"])
+        published = self.api(A, "/release")
+        self.api(VIEW, "/fusion/execute", {}, status=403)
+        policies = self.api(OP, "/bootstrap")["fusionPolicies"]
+        for path, data, method in (("/fusion/execute", {}, "POST"),
+                                   ("/fusion/policies", policies[0], "POST"),
+                                   ("/workspaces/"+DEFAULT_TENANT_ID, {}, "PUT")):
+            with self.subTest(path=path):
+                self.api(OP, path, data, method=method)
+                self.assertEqual(self.api(A, "/release"), published)
+                self.assertEqual(self.api(VIEW, "/exports")[0]["status"], "APPROVED")
+        self.assertTrue(self.api(VIEW, f"/exports/{job['id']}/download", {}))
+        with self.svc.db.session() as c:
+            self.assertEqual(c.execute("SELECT updated_at FROM fusion_policies WHERE policy_id=?",
+                                       (policies[0]["policyId"],)).fetchone()[0], "2020-01-01 00:00:00")
+        self.assertTrue(self.svc.verify_audit_chain(DEFAULT_TENANT_ID)["valid"])
+
+    def test_same_second_policies_keep_distinct_departments_and_windows(self):
+        with patch("app.server.now_str", return_value="2026-01-01 12:00:00"):
+            for dept, days in (("呼吸专科", 0), ("免疫专科", 180)):
+                policies = self.api(OP, "/fusion/policies", dict(episodeType="同一病种", deptMatchHint=dept,
+                                                                   lisWindowPreDays=days))
+        by_dept = {p["deptMatchHint"]:p for p in policies if p["episodeType"]=="同一病种"}
+        self.assertEqual(len(by_dept), 2)
+        changed = dict(by_dept["呼吸专科"], lisWindowPreDays=4)
+        updated = self.api(OP, "/fusion/policies", changed)
+        self.assertIn(changed, updated)
+        self.assertIn(by_dept["免疫专科"], updated)
+        self.assertEqual(len(updated), len(policies))
+
+    def test_changing_a_window_or_workspace_still_reopens_review(self):
+        job = self.request(self.prepare())
+        self.approve(job["id"])
+        before = self.api(A, "/release")
+        policy = self.api(OP, "/bootstrap")["fusionPolicies"][0]
+        self.api(OP, "/fusion/policies", dict(policy, lisWindowPreDays=policy["lisWindowPreDays"]+1))
+        after = self.api(A, "/release")
+        self.assertEqual((after["version"], after["status"]), (before["version"]+1, "DRAFT"))
+        self.api(VIEW, f"/exports/{job['id']}/download", {}, status=409)
+        self.api(OP, "/workspaces/"+DEFAULT_TENANT_ID, {"description":"已更改的范围说明"}, method="PUT")
+        self.assertEqual(self.api(A, "/release")["version"], after["version"]+1)
 
     def test_mutation_or_withdrawal_invalidates_approval_and_visibility(self):
         ds = self.prepare()

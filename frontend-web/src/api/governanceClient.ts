@@ -222,7 +222,7 @@ export class GovernanceApiClient {
     "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/reports" | "records/check" | "standards/catalog" | "standards/preview" |
     "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" | "standards/assist" | "standards/trial" |
     "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
-    "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
+    "fusion/associations" | "intake/manifest" | "intake/backlog" | "feeds" | "feeds/preview" | "feeds/run" | "feeds/reconcile" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
     "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview" | "qc/scan" | "qc/draft" | "qc/trial" | "qc/effects" | "qc/baseline" |
     "qc/builtin" | "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object, signal?: AbortSignal) {
     return (await this.requestOnlineOnly<T>("/" + path, {

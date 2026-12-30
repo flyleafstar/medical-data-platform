@@ -46,6 +46,7 @@ function next(w:Entry):[Step,string] {
   if(!w.available)return ["manage","已到期或来源失效"];
   if(w.projectDuty==="READ")return ["versions","查看已发布版本"];
   if(w.intakeReviews)return ["govern",w.intakeReviews+" 张异常单待审"];
+  if(w.associationReviews)return ["fusion",w.associationReviews+" 份独立资料归属待审"];
   if(w.pixelReviews)return ["govern",w.pixelReviews+" 个影像副本待审"];
   if(w.mappingReviews)return ["govern",w.mappingReviews+" 条映射待审"];
   if(w.qualityReviews)return ["govern",w.qualityReviews+" 条质控规则待审"];
@@ -56,6 +57,7 @@ function next(w:Entry):[Step,string] {
   if(!w.job&&w.projectDuty==="REVIEW")return ["govern","查看治理进度"];
   if(!w.job)return ["intake",w.batchCount?"选择治理范围":"待接入"];
   if(w.jobState!=="APPROVED")return w.jobPhase==="FUSION"?["fusion","待融合"]:["govern",w.jobState==="RETURNED"?"退回处理":"待治理"];
+  if(!w.projectStudy&&!w.oncologyStudy)return ["fusion","查看融合成果"];
   if(w.publishedCount||w.draftCount)return ["versions","查看版本"];
   return w.projectDuty==="OWNER"?["extract","待取数"]:["fusion","已复核"];
 }
@@ -169,7 +171,10 @@ export default function ProjectHome({onNavigation,pending,viewerAlias,...props}:
       {shown.map(w=>{
         const [step,label]=next(w);
         const legacy=role==="VIEWER"?(w.oncologyStudy?"oncology":"search"):"projects";
-        const url=history?"/"+legacy+"?tenantId="+encodeURIComponent(w.tenantId):w.mappingReviews?"/governance?"+new URLSearchParams({tenantId:w.tenantId,pending:"1"}):path(w.tenantId,step);
+        const panel=step==="govern"&&w.intakeReviews?"review":step==="fusion"&&w.associationReviews?"independent":"";
+        const url=history?"/"+legacy+"?tenantId="+encodeURIComponent(w.tenantId):panel?path(w.tenantId,step,{panel}):
+          step==="fusion"&&w.jobState==="APPROVED"&&!w.oncologyStudy&&!w.projectStudy?overview(w.tenantId,"browse")+"&stage=fusion":
+          step==="govern"&&w.mappingReviews&&!w.pixelReviews?"/governance?"+new URLSearchParams({tenantId:w.tenantId,pending:"1"}):path(w.tenantId,step);
         return <div className="sp-list-row" key={w.tenantId}>
           <div><Link className="sp-name" to={history?url:path(w.tenantId,w.projectDuty==="READ"?"versions":"manage")}>{w.hospitalName}</Link>
             {usable(w)&&<Link className="dash-open" to={overview(w.tenantId)}>看数据 →</Link>}

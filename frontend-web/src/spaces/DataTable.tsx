@@ -4,10 +4,24 @@ import { governanceClient as api } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import { Pager } from "../projects/shared";
 import { count } from "../types/batches";
-import { fields, type Table } from "./model";
+import { fields, type DeliveryCheck, type Table } from "./model";
 import type { Project } from "../projects/model";
 
 type CopyFrame={frame:number;frames:number;png:string};
+
+export function LabCheck({review:r}:{review?:DeliveryCheck}){
+  if(!r)return null;
+  return <div className="sp-lab-check">
+    <div className="sp-strip"><strong>{r.purpose}</strong>{!!r.numeric&&<span>{count(r.numeric)} 条含数值 · 同码多单位 {count(r.mixed||0)} 项 ·
+      同码同单位多条件 {count(r.variants||0)} 组 · 缺单位 {count(r.missing||0)} 条</span>}</div>
+    {r.blocked?.map(text=><p role="alert" className="sp-warn" key={text}>暂不能冻结。{text}</p>)}
+    {r.notes?.map(text=><p key={text}>{text}</p>)}
+    {!!r.groups?.length&&<details><summary>核对差异与缺口 · {count(r.groups.length)} 组</summary>
+      <div>{r.groups.map((g,i)=><p key={i}>{[g.localItemName,g.localCode,g.unitStd||"单位缺失或未授权",g.specimen,
+        g.method,g.loincCode==="LOINC-UNMAPPED"?"未映射":g.loincCode,count(g.count)+" 条"].filter(Boolean).join(" · ")}</p>)}</div>
+    </details>}
+  </div>;
+}
 
 function ApprovedImage({datasetId,data,index,close}:{datasetId:string;data:Table;index:number;close:()=>void}){
   const row=data.rows[index], copyId=String(row.pixelCopyId);

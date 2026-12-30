@@ -316,8 +316,10 @@ def all_results(audit, directory, data, tid):
             assert progress == 25000
     assert progress == 79582 and q("POST", "/feeds/preview", FEED)["total"] == 0
     assert totals == {"NO_UNIT": 4512, "EMPTY": 5424, "WITHHELD": 45}
-    checks = {r["ruleCode"]: r["hits"] for r in q("GET", "/qc/preview")["checks"]}
-    assert (checks["LAB-UNIT"], checks["LAB-VALUE"]) == (4512, 5469)
+    checks = {r["ruleCode"]: r for r in q("GET", "/qc/preview")["checks"]}
+    # The hospital feed carries no MIMIC provenance. Do not infer units from matching numbers.
+    unit = checks["LAB-UNIT"]
+    assert (unit["hits"], unit["reasons"]["uncertain"]["count"], checks["LAB-VALUE"]["hits"]) == (0, 4512, 5469)
     ds = q("POST", "/datasets", {"name": "全量检验"})
     audit.release()
     result = [json.loads(line) for line in audit.download(ds["datasetId"], "jsonl").splitlines()]

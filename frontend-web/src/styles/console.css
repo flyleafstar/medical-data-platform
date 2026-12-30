@@ -16,6 +16,9 @@
 .sp-console .nav-item[aria-disabled]{background:none;color:#9db4d4;cursor:not-allowed}
 .sp-console .nav-item.active{background:#2562d6;color:#fff;font-weight:600}
 .sp-console .nav-item.active:before{display:none}
+.sp-console .nav-more{background:none;cursor:pointer;font:inherit;font-size:13px;border:0}
+.sp-console .nav-more>svg{margin-left:auto}
+.sp-console .nav-more[aria-expanded=true]>svg{transform:rotate(180deg)}
 .sp-console .sidebar-footer a{display:flex;align-items:center;gap:12px;color:#cbd8ee}
 .sp-console .sidebar-footer a span{margin-left:auto}
 .sp-console .app-topbar{height:56px;border-bottom:1px solid var(--border-default)}
@@ -38,7 +41,9 @@
 @media(min-width:821px){
  .sp-console .app-sidebar{width:206px}
  .sp-console .sidebar-nav{padding:4px 12px 10px;overflow:auto}
- .sp-console .nav-item{flex-shrink:1;min-height:32px}
+ .sp-console .nav-item{flex-shrink:0;height:clamp(32px,3.8vh,38px)}
+ .sp-console .sidebar-group-label{padding-top:13px}
+ .sp-console .nav-more{margin-top:9px;box-shadow:0 -1px #ffffff15;color:#bfd0e7}
  .sp-frame .app-content{padding:0 clamp(18px,2vw,34px) 36px}
 }
 @media(min-width:821px) and (max-height:860px){

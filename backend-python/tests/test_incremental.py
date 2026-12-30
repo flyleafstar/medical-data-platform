@@ -191,7 +191,9 @@ class IncrementTests(unittest.TestCase):
         self.assertEqual(output["review"], {"NO_UNIT": 1, "EMPTY": 1, "WITHHELD": 1})
         check = self.api(OP, "/qc/preview", tid=EMPTY)
         hits = {t["ruleCode"]: t["hits"] for t in check["checks"]}
-        self.assertEqual((hits["LAB-UNIT"], hits["LAB-VALUE"]), (1, 2))
+        self.assertEqual((hits["LAB-UNIT"], hits["LAB-VALUE"]), (0, 2))
+        unit = next(t for t in check["checks"] if t["ruleCode"] == "LAB-UNIT")
+        self.assertEqual(unit["reasons"]["uncertain"]["count"], 1)
         ds = self.api(OP, "/datasets", {"name": "不同结果"}, tid=EMPTY)
         frozen = [r["detail"] for r in self.labs(datasetId=ds["datasetId"])["rows"]]
         self.assertEqual(len(frozen), 6)

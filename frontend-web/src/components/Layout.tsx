@@ -2,8 +2,10 @@ import React from "react";
 import { Link, Navigate, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { usePlatform } from "../context/PlatformContext";
 import { Episode360Drawer } from "./Episode360Drawer";
+import { hasStage } from "./searchStage";
 import { centers } from "../projects/model";
 import { ProjectFrame } from "../spaces/Flow";
+import { invalidStage, stageParams, withStage } from "../spaces/StagePicker";
 import { overview, path } from "../spaces/model";
 import { invalidBatch, projectSection, toolName, useResearchPage } from "../spaces/navigation";
 import { catalogLink } from "../types/batches";
@@ -28,11 +30,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   React.useEffect(() => {
     const params = new URLSearchParams(location.search);
+    if(page==="search"&&hasStage(params))return;
     if (params.get("tenantId") !== activeTenant.tenantId) {
       params.set("tenantId", activeTenant.tenantId);
       navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
     }
-  }, [location.pathname, location.search, activeTenant.tenantId, navigate]);
+  }, [location.pathname, location.search, activeTenant.tenantId, navigate,page]);
 
   const section=page==="oncology"&&params.has("datasetId")?"datasets":page;
   const title=toolName(section,activeTenant.oncologyStudy);
@@ -45,9 +48,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     const tid=activeTenant.tenantId;
     const step=projectSection(page,params,activeTenant);
     if(step==="delivery"||step==="extract"||(step==="versions"&&page!=="batches"))return <Navigate to={path(tid,step)} replace/>;
+    const back=page==="search"&&!invalidStage(params,true)?withStage(overview(tid),stageParams(params)):overview(tid);
     return <ProjectFrame step={step}>
       <div className="sp-between"><strong>{title}</strong>
-        <Link to={step==="browse"?overview(tid):path(tid,step)}>返回项目工作台 →</Link></div>
+        <Link to={step==="browse"?back:path(tid,step)}>返回项目工作台 →</Link></div>
       {content}
     </ProjectFrame>;
   }

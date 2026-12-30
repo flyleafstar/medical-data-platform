@@ -150,7 +150,7 @@ flowchart LR
 | 类型 | 已实现 | 不能据此推断 |
 |---|---|---|
 | 检验 | [常用选编](../backend-python/app/common_labs.csv)包含 49 个 LOINC 码、139 个英文或中文名称。另有[固定公开样本的 50 项核对](mimic-loinc.md) | 两组有重合，不能相加为独立编码数。中文别名是本平台检索用语 |
-| 单位 | [UCUM](https://ucum.org/ucum) 的 53 个常用单位写法与本地别名，核对时区分大小写，可对照 [FHIR 常用值集](https://hl7.org/fhir/R4/valueset-ucum-common.html) | 不改写原始数值，不做跨量纲转换 |
+| 单位 | [UCUM](https://ucum.org/ucum) 的[常用单位写法、来源限定规则与本地别名](ucum-quality.md)，核对时区分大小写，可对照 [FHIR 常用值集](https://hl7.org/fhir/R4/valueset-ucum-common.html) | 不改写原始数值，不做跨量纲转换 |
 | 影像 | 选取 [DICOM CID 29](https://dicom.nema.org/medical/dicom/current/output/chtml/part16/sect_CID_29.html) 中 20 种设备类型 | 不由 CT、MR 等码推断本院协议、部位、期相或像素脱敏状态 |
 | 诊断和手术 | 按[词库指南](hospital-continuity.md)安装后共 7 个版本、254,981 条版本记录。临床版 ICD-10 2.0、ICD-9-CM-3 3.0、ICD-10-CM FY2027 与 ICD-9-CM-3 v32 可指定版本核对有效单码和名称 | 其余版本供查阅。版本记录含重复和停用项，公开文件不代表院方当前标准 |
 | OMOP 历史对照 | [MIT-LCP 固定提交](https://github.com/MIT-LCP/mimic-code/blob/ce13daa43868abe47202168072c609c1c93960e7/mimic-iv/mapping/d_labitems_to_loinc.csv) 中 1,398 组可用历史对照，仅在原码、原名和单位一致时提示 | 不能自动替代 Demo 2.2 核对结论，也不代表完成 OMOP CDM 转换 |

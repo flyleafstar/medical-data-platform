@@ -129,6 +129,19 @@ CREATE TABLE IF NOT EXISTS feed_events (
 );
 CREATE INDEX IF NOT EXISTS feed_source_key ON feed_events(tenant_id,feed,record_key,seq);
 CREATE INDEX IF NOT EXISTS feed_withdrawal ON feed_events(tenant_id,withdrawn);
+CREATE TABLE IF NOT EXISTS raw_care_events (
+    id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    syxh TEXT NOT NULL,
+    pat_id_card TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    code TEXT NOT NULL,
+    event_time TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (tenant_id,id)
+);
+CREATE INDEX IF NOT EXISTS idx_care_visit ON raw_care_events(tenant_id,syxh);
 CREATE TABLE IF NOT EXISTS feed_runs (
     tenant_id TEXT NOT NULL,
     run_id TEXT NOT NULL,
@@ -168,9 +181,32 @@ CREATE TABLE IF NOT EXISTS visit_times (
     tenant_id TEXT NOT NULL, syxh TEXT NOT NULL, admitted TEXT NOT NULL, discharged TEXT NOT NULL,
     PRIMARY KEY(tenant_id, syxh)
 );
+CREATE TABLE IF NOT EXISTS collection_checks (
+    id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, previous INTEGER, kind TEXT NOT NULL,
+    through TEXT NOT NULL, sources TEXT NOT NULL, expected BLOB, details BLOB NOT NULL,
+    summary TEXT NOT NULL, digest TEXT NOT NULL, actor TEXT NOT NULL, created TEXT NOT NULL,
+    UNIQUE(tenant_id,previous)
+);
+CREATE INDEX IF NOT EXISTS collection_history ON collection_checks(tenant_id,id);
 CREATE TABLE IF NOT EXISTS intake_receipts (
     tenant_id TEXT NOT NULL, digest TEXT NOT NULL, batch_id TEXT NOT NULL, summary TEXT NOT NULL,
     PRIMARY KEY(tenant_id, digest)
+);
+CREATE TABLE IF NOT EXISTS intake_lab_rows (
+    tenant_id TEXT NOT NULL, lab_id TEXT NOT NULL, batch_id TEXT NOT NULL, source_row INTEGER NOT NULL,
+    source_key TEXT, digest TEXT NOT NULL, context TEXT NOT NULL DEFAULT '{}', source_table INTEGER NOT NULL,
+    PRIMARY KEY(tenant_id,lab_id), UNIQUE(tenant_id,source_key)
+);
+CREATE INDEX IF NOT EXISTS idx_intake_lab_content ON intake_lab_rows(tenant_id,digest,source_key);
+CREATE TABLE IF NOT EXISTS intake_lab_corrections (
+    tenant_id TEXT NOT NULL, change_id TEXT NOT NULL, decision_id INTEGER NOT NULL, detail TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,change_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lab_correction_decision ON intake_lab_corrections(tenant_id,decision_id);
+CREATE TABLE IF NOT EXISTS intake_lab_revisions (
+    tenant_id TEXT NOT NULL, lab_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    decision_id INTEGER NOT NULL, change_id TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,lab_id,revision), UNIQUE(tenant_id,change_id)
 );
 CREATE TABLE IF NOT EXISTS intake_holds (
     tenant_id TEXT NOT NULL, batch_id TEXT NOT NULL, record_id TEXT NOT NULL, origin TEXT NOT NULL,
@@ -184,6 +220,20 @@ CREATE TABLE IF NOT EXISTS intake_decisions (
     author TEXT NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING',
     reviewer TEXT, reviewed TEXT, comment TEXT
 );
+
+CREATE TABLE IF NOT EXISTS intake_link_proofs (
+    tenant_id TEXT NOT NULL, record_id TEXT NOT NULL, decision INTEGER NOT NULL,
+    episode_id TEXT NOT NULL, proof TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,record_id,decision)
+);
+CREATE INDEX IF NOT EXISTS idx_link_decision ON intake_link_proofs(tenant_id,decision);
+
+CREATE TABLE IF NOT EXISTS intake_patient_proofs (
+    tenant_id TEXT NOT NULL, record_id TEXT NOT NULL, decision INTEGER NOT NULL,
+    person_id TEXT NOT NULL, proof TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,record_id,decision)
+);
+CREATE INDEX IF NOT EXISTS idx_patient_decision ON intake_patient_proofs(tenant_id,decision);
 
 CREATE TABLE IF NOT EXISTS raw_labs (
     lab_id TEXT PRIMARY KEY,
@@ -303,6 +353,15 @@ CREATE TABLE IF NOT EXISTS fusion_policies (
     dept_match_hint TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS asset_decisions (
+    id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, batch_id TEXT NOT NULL,
+    asset TEXT NOT NULL, target TEXT NOT NULL, digest TEXT NOT NULL, basis TEXT NOT NULL,
+    author TEXT NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING',
+    reviewer TEXT, reviewed TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_asset_decision ON asset_decisions(tenant_id,asset)
+    WHERE status='PENDING';
 
 CREATE TABLE IF NOT EXISTS fusion_links (
     link_id TEXT PRIMARY KEY,
@@ -610,6 +669,24 @@ CREATE TABLE IF NOT EXISTS project_spaces (
     approved_by TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (tenant_id,project_id) REFERENCES research_projects(tenant_id,project_id)
 );
+CREATE TABLE IF NOT EXISTS stage_versions (
+    seq INTEGER PRIMARY KEY,
+    version_id TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    stage TEXT NOT NULL CHECK(stage IN ('intake','govern','fusion')),
+    batch_id TEXT NOT NULL CHECK(length(trim(batch_id))>0),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    batch_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    scope_hash TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    UNIQUE(tenant_id,project_id,stage,batch_id,revision),
+    FOREIGN KEY (tenant_id,project_id) REFERENCES research_projects(tenant_id,project_id)
+);
+CREATE INDEX IF NOT EXISTS idx_stage_versions_scope
+    ON stage_versions(tenant_id,project_id,stage,scope_hash,batch_id,revision DESC);
 CREATE TABLE IF NOT EXISTS project_members (
     tenant_id TEXT NOT NULL REFERENCES project_spaces(tenant_id),
     user_id TEXT NOT NULL,

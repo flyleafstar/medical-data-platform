@@ -8,6 +8,7 @@ from app.batch_service import option, page_of
 from app.clinical_labels import SPECIMENS, TITLES, image_name, lab_display
 from app.dataset_service import published_episode
 from app.extraction import SCHEMA, limits
+from app.fusion_service import timeline_report
 from app.governance import RequestError
 from app.imaging import clinical_groups
 from app.journey import independent, radiology
@@ -22,7 +23,9 @@ def scope_for(ctl):
         from app.project_access import live
         if ctl.space["duty"] not in ("OWNER", "GOVERN", "REVIEW") or not live(ctl.space):
             return {}
-        return limits(json.loads(ctl.space["scope"]))
+        scope = limits(json.loads(ctl.space["scope"]))
+        # 阶段数据在隐藏科室、日期列前已逐行裁剪。隐藏的列不能再拿来判定归属。
+        return dict(scope, department="", start="", end="") if ctl.stage else scope
     return dict(fields=SCHEMA, department="", start="", end="")
 
 
@@ -33,7 +36,7 @@ def domains(scope, counts):
         if counts.get("labs"):
             result.append("labs")
         if counts.get("sources") and not any(scope[k] for k in ("department","start","end")) and (
-                set(fields["labs"]) & {"localCode","localItemName","unitStd","valueAsNumber"}):
+                set(fields["labs"]) & {"localCode","localItemName","unitStd","valueAsNumber","valueAsConcept"}):
             result.append("unlinked")
     if ("images" in fields and counts.get("series") or
             "deidCleanText" in fields.get("notes", ()) and counts.get("notes")):
@@ -98,6 +101,24 @@ def lab_sheets(ctl, ep, scope, proof):
         yield sheet
 
 
+def study_note(ep, scope):
+    if ep.get("alignmentMethod") != "STUDY_TIMELINE" or "deidCleanText" not in scope["fields"].get("notes", ()):
+        return None
+    visible = [s for s in ep["pacsSeriesList"] if in_window(s["studyDateShifted"], scope)]
+    note = timeline_report(ep["batchId"], ep["alignmentMethod"], visible, ep["emrNotes"])
+    if note and note.get("deidCleanText") and in_window(note["docDateShifted"], scope):
+        return note
+
+
+def image_access(ep, item, scope):
+    if (not scope or not scope["fields"].get("images") or not in_window(item["studyDateShifted"], scope)
+            or scope["department"] and scope["department"] != ep.get("deptName")):
+        return {}
+    text = "deidCleanText" in scope["fields"].get("notes", ())
+    paired = text and bool(item.get("findings") or item.get("impression") or study_note(ep, scope))
+    return dict(imageSheetAvailable=True, reportAvailable=paired)
+
+
 def image_sheets(ctl, ep, scope):
     fields = scope["fields"]
     images, notes = fields.get("images", ()), fields.get("notes", ())
@@ -109,7 +130,6 @@ def image_sheets(ctl, ep, scope):
                    s["studyDateShifted"], bool(s.get("hasPixels"))].append(s)
     attached = set()
     for (batch, uid, day, stored), series in groups.items():
-        first = series[0]
         date = day if "studyDateShifted" in images else ""
         entry = header(ctl, ep, images, batch, [uid,day,stored], date)
         names = [tuple(s[k] for k in ("modalityCode","bodyPartStdName") if k in images and s[k]) for s in series]
@@ -121,15 +141,9 @@ def image_sheets(ctl, ep, scope):
                 parts[s["findings"],s["impression"]].append(i)
         sections = [dict(findings=f, impression=p, sequences=seq if len(seq)<len(series) else [])
                     for (f,p),seq in parts.items()]
-        # TCIA AR intake verifies the complete study timeline and writes one event per matched study.
-        if (text and len(groups)==1 and all(s["alignmentSource"]=="STUDY_TIMELINE" for s in series)
-                and ep["alignmentMethod"]=="STUDY_TIMELINE" and ep["batchId"]==batch):
-            matches = [n for n in ep["emrNotes"] if n["batchId"]==batch and n["sectionStdCode"]=="FINDINGS"
-                       and n["docDateShifted"]==first["studyDateShifted"] and in_window(n["docDateShifted"],scope)]
-            if len(matches)==1:
-                note = matches[0]
-                sections.append(dict(findings=note["deidCleanText"], doc=note["noteChunkId"]))
-                attached.add(note["noteChunkId"])
+        if len(groups) == 1 and (note := study_note(ep, scope)):
+            sections.append(dict(findings=note["deidCleanText"], doc=note["noteChunkId"]))
+            attached.add(note["noteChunkId"])
         exam, = clinical_groups(ctl, ((ep,s) for s in series))
         exam.update(person=entry["person"],episode=entry["episode"],date=date)
         for s,raw in zip(exam["series"], series, strict=True):
@@ -238,6 +252,9 @@ def read(ctl, body, domain, scope):
 
 
 def handle(ctl, body):
+    from app.stage_views import select
+    body = dict(body)
+    ctl, stage = select(ctl,body)
     scope = scope_for(ctl)
     if not scope:
         raise RequestError(403,"当前岗位不能浏览项目报告")
@@ -254,6 +271,8 @@ def handle(ctl, body):
             "SELECT 1 FROM import_batches WHERE tenant_id=? AND batch_id=?", (ctl.tid,body["batchId"])).fetchone():
         raise RequestError(404,"当前项目没有这个接入批次")
     if domain=="unlinked":
+        if stage and (stage["stage"]!="intake" or stage["stageVersion"]):
+            raise RequestError(409,"请在当前接入批次核对未关联原表记录")
         from app.unlinked_labs import listing
         data = listing(ctl, body)
     else:

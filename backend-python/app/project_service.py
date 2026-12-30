@@ -240,6 +240,9 @@ class Projects:
             reason = required_text(self.b, "comment", 2, 300)
             if self.b.get("replace") is not True:
                 conflict("更换范围将关闭当前任务并保留历史，请确认")
+            if self.ctl.space and self.conn.execute("""SELECT 1 FROM asset_decisions
+                    WHERE tenant_id=? AND status='PENDING' LIMIT 1""",(self.tid,)).fetchone():
+                conflict("有独立资料归属待复核，请先完成复核或退回，再更换治理范围")
             self.conn.execute("""UPDATE project_tasks SET state='CANCELLED',updated_at=?,revision=revision+1
                 WHERE tenant_id=? AND project_id=? AND state<>'CANCELLED'""", (self.now, self.tid, self.pid))
         self.conn.execute("""UPDATE research_projects SET governance_id=?,reference_id=?,mode=?,kinds_json=?
@@ -269,6 +272,10 @@ class Projects:
             ref = required_text(self.b, "member")
             if self.ctl.oncology or ref not in x.cases or not any(r["ref"] == ref for r in rows):
                 raise RequestError(404, "当前任务未找到该事件")
+            if self.ctl.space:
+                from app.lab_conditions import project_episode
+                from app.reports import scope_for
+                return project_episode(x.cases[ref],scope_for(self.ctl))
             return x.cases[ref]
 
         def matches(row):
@@ -344,6 +351,9 @@ class Projects:
         assignments = ",".join(f"{field}=?" for field in values)
         self.conn.execute(f"""UPDATE project_tasks SET {assignments},revision=revision+1
             WHERE tenant_id=? AND project_id=? AND task_id=?""", (*values.values(), self.tid, self.pid, key))
+        if action in ("govern","approve"):
+            from app.stage_views import capture
+            capture(self.ctl,"fusion" if action=="approve" else "govern",task["batchId"],self.plan)
         return self.record(action.upper(), f"{verb} · {task['title']}", taskId=key, batchId=task["batchId"],
                            previous=state, comment=comment, due=values.get("due", task["due"]),
                            assigneeId=values.get("assignee_id", task["assigneeId"]),

@@ -1,4 +1,6 @@
 import { useGovernanceScope } from "../components/GovernanceScope";
+import { Link } from "react-router-dom";
+import { path } from "../spaces/model";
 import React, { useEffect, useState } from "react";
 import { governanceClient } from "../api/governanceClient";
 import { StatusDot } from "../components/StatusDot";
@@ -12,7 +14,7 @@ import type {
 
 export const FusionPage: React.FC = () => {
   const scope = useGovernanceScope();
-  const { openEpisodeDrawer, notify, refreshTrigger, bumpRefresh } = usePlatform();
+  const { activeTenant, openEpisodeDrawer, notify, refreshTrigger, bumpRefresh } = usePlatform();
 
   const [policies, setPolicies] = useState<FusionWindowPolicy[]>(() =>
     governanceClient.getFusionPoliciesSnapshot()
@@ -113,13 +115,11 @@ export const FusionPage: React.FC = () => {
     }
   };
 
+  const candidates = (record:OrphanModalityRecord) => episodes.filter(e=>e.visitTypeStd!=="独立资料"
+    &&e.personId===record.personId&&record.candidateEpisodeIds.includes(e.episodeId));
   const handleManualLink = async (orphan: OrphanModalityRecord) => {
-    const targetEpisodeId =
-      orphanTargets[orphan.recordId] ||
-      orphan.candidateEpisodeIds.find(id=>episodes.some(ep=>ep.episodeId===id)) ||
-      episodes[0]?.episodeId ||
-      "";
-    if (!targetEpisodeId||!episodes.some(e=>e.episodeId===targetEpisodeId)) {
+    const targetEpisodeId = orphanTargets[orphan.recordId];
+    if (!targetEpisodeId||!candidates(orphan).some(e=>e.episodeId===targetEpisodeId)) {
       notify("请选择要挂接的目标融合事件包", "warning");
       return;
     }
@@ -147,7 +147,7 @@ export const FusionPage: React.FC = () => {
 
   const exactCnt = episodes.filter((e) => e.alignmentMethod === "EXACT_APPLY_NO").length;
   const windowCnt = episodes.filter((e) => !["EXACT_APPLY_NO", "VISIT_ONLY", "STANDALONE"].includes(e.alignmentMethod)).length;
-  const independentCnt = episodes.length - exactCnt - windowCnt;
+  const independentCnt = episodes.filter(e=>e.alignmentMethod==="STANDALONE").length;
   const conflictCnt = episodes.filter((e) => e.crossModalQcStatus === "CONFLICT_BLOCKED").length;
 
   return (
@@ -157,27 +157,28 @@ export const FusionPage: React.FC = () => {
         <div>
           <h1 className="page-title">数据融合</h1>
           <p className="page-desc">
-            支持分病种 LIS/PACS 差异化时间窗融合、无申请单外键智能对齐，以及对时间窗外孤儿检验/影像记录的手动挂接与解绑。
+            {activeTenant.projectDuty?"按来源就诊号核对。缺少就诊号时，影像与文书按时间窗列出候选，检验按原始采样时刻核对，均需独立复核。":
+              "按来源就诊号核对。缺少就诊号时，仅在患者明确且窗口内只有一次就诊时按时间关联。"}
           </p>
         </div>
-        <div className="page-actions">
-          <button type="button" className="btn" disabled={fusing||Boolean(scope.id)} onClick={handleSaveCurrentPolicy}>
+        {!scope.id&&<div className="page-actions">
+          <button type="button" className="btn" disabled={fusing} onClick={handleSaveCurrentPolicy}>
             保存当前病种策略
           </button>
-          <button type="button" className="btn btn-primary" disabled={fusing||Boolean(scope.id)} onClick={handleExecuteFusion}>
+          <button type="button" className="btn btn-primary" disabled={fusing} onClick={handleExecuteFusion}>
             {fusing ? "融合计算中..." : "全局重算多模态融合"}
           </button>
-        </div>
+        </div>}
       </div>
 
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">事件包总数</div>
           <div className="kpi-value">{episodes.length}</div>
-          <div className="kpi-sub">精确主键 {exactCnt} · 时间窗、配对或复核 {windowCnt} · 独立记录 {independentCnt}</div>
+          <div className="kpi-sub">精确关联 {exactCnt} · 时间窗、配对或复核 {windowCnt} · 仅就诊 {episodes.length-exactCnt-windowCnt-independentCnt} · 独立资料 {independentCnt}</div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">待人工挂接孤儿记录</div>
+          <div className="kpi-label">待核对来源记录</div>
           <div className="kpi-value">{orphans.length}</div>
           <div className="kpi-sub">超时间窗或缺失申请单的 LIS/EMR/PACS</div>
         </div>
@@ -200,7 +201,7 @@ export const FusionPage: React.FC = () => {
         <div className="panel-header">
           <div>
             <h2 className="panel-title">分病种 / 分模态临床时间窗策略配置</h2>
-            <span className="panel-subtitle">检验和影像可分别设置时间窗。修改后请先保存当前病种策略，全局重算只使用已保存的设置。</span>
+            <span className="panel-subtitle">按入院前、出院后分别设置 0 至 180 天，含边界当天。文书沿用检验前窗，出院后至少 14 天。全局重算使用已保存的设置，保留发布状态。{!activeTenant.projectDuty&&"修改并保存策略会使本库退回草稿，已有导出授权失效。"}</span>
           </div>
         </div>
         <div className="panel-body">
@@ -238,11 +239,12 @@ export const FusionPage: React.FC = () => {
       </div>
 
       </>}
+      {activeTenant.projectDuty ? <Link className="btn" to={path(activeTenant.tenantId,"fusion",{panel:"independent"})}>复核独立资料 →</Link> :
       <div className="panel">
         <div className="panel-header">
           <div>
-            <h2 className="panel-title">未关联孤儿记录池 — 手动多模态融合 ({orphans.length})</h2>
-            <span className="panel-subtitle">针对超出自动时间窗（如术后远期复查 CT、外院带入检验）的记录，可由医生人工确认挂接到对应事件包</span>
+            <h2 className="panel-title">未关联记录 ({orphans.length})</h2>
+            <span className="panel-subtitle">请凭来源证据选择同一患者的就诊。日期已平移，无法核实的资料请保持独立。</span>
           </div>
         </div>
         <div className="panel-body-flush">
@@ -264,8 +266,8 @@ export const FusionPage: React.FC = () => {
                 </thead>
                 <tbody>
                   {orphans.map((o) => {
-                    const defaultEp = o.candidateEpisodeIds.find(id=>episodes.some(ep=>ep.episodeId===id)) || episodes[0]?.episodeId || "";
-                    const chosenEp = orphanTargets[o.recordId] ?? defaultEp;
+                    const options = candidates(o);
+                    const chosenEp = options.find(e=>e.episodeId===orphanTargets[o.recordId])?.episodeId??"";
                     return (
                       <tr key={`${o.modality}_${o.recordId}`}>
                         <td>
@@ -285,10 +287,10 @@ export const FusionPage: React.FC = () => {
                               setOrphanTargets((prev) => ({ ...prev, [o.recordId]: e.target.value }))
                             }
                           >
-                            {episodes.map((ep) => (
+                            <option value="">{options.length?"请选择同患者就诊":"暂无同患者就诊"}</option>
+                            {options.map((ep) => (
                               <option key={ep.episodeId} value={ep.episodeId}>
-                                {ep.episodeId} ({ep.primaryIcd10Name})
-                                {o.candidateEpisodeIds.includes(ep.episodeId) ? " [同患者]" : ""}
+                                {ep.episodeId} ({ep.diagnosisLabel||ep.primaryIcd10Name})
                               </option>
                             ))}
                           </select>
@@ -311,7 +313,7 @@ export const FusionPage: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* 融合事件包列表 */}
       <div className="panel">
@@ -339,7 +341,7 @@ export const FusionPage: React.FC = () => {
                 <tr>
                   <th>事件包 ID / EMPI</th>
                   <th>科室 / 锚点日期</th>
-                  <th>主诊断 (ICD-10)</th>
+                  <th>主诊断 · 原码与目标码</th>
                   <th>对齐方式</th>
                   <th>模态覆盖</th>
                   <th>检验 / 文书 / 影像 / 切片</th>
@@ -355,12 +357,13 @@ export const FusionPage: React.FC = () => {
                       <div className="mono text-muted" style={{ fontSize: 11 }}>{ep.personId}</div>
                     </td>
                     <td>
-                      <div>{ep.deptName ?? "--"}</div>
+                      <div>{ep.deptLabel || ep.deptName || "--"}</div>
                       <div className="mono text-muted" style={{ fontSize: 11 }}>{ep.anchorEventDate}</div>
                     </td>
                     <td>
-                      <div>{ep.primaryIcd10Name}</div>
-                      <div className="mono text-muted" style={{ fontSize: 11 }}>{ep.primaryIcd10Code}</div>
+                      <div>{ep.diagnosisLabel || ep.primaryIcd10Name}</div>
+                      {ep.sourceIcd&&<small>原码 ICD-{ep.sourceIcd[0]} · {ep.sourceIcd[1]}</small>}
+                      <div className="mono text-muted" style={{ fontSize: 11 }}>ICD-10 · {ep.primaryIcd10Code||"待映射"}</div>
                     </td>
                     <td>
                       <Alignment episode={ep} />

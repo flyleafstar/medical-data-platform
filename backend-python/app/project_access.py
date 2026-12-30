@@ -51,18 +51,68 @@ def live(s):
         not s["due"] or s["due"] >= dt.date.today().isoformat())
 
 
+def link_summary(conn, tid, batch):
+    """For pre-upgrade changes, consult only link receipts and overlapping frozen projections."""
+    import zlib
+    from app.batch_service import governance_id
+    from app.intake_review import link_failures
+    from app.snapshots import digest
+
+    changed = [r for r,_,_ in link_failures(conn,tid).values()]
+    if not changed:
+        return False,set()
+    sources = {r["batch_id"] for r in changed}
+    spec = conn.execute("SELECT definition FROM work_batches WHERE tenant_id=? AND item_id=?",(tid,batch)).fetchone()
+    task = any(governance_id(src,"")==batch for src in sources) or bool(
+        spec and sources.intersection(json.loads(spec[0]).get("parents",())))
+    stale = [r for r in changed if r["status"]=="LINKED"]
+    invalid = set()
+    if stale:
+        for key,filters,members in conn.execute("""SELECT dataset_id,filter_criteria_json,episode_ids_json
+                FROM research_datasets JOIN dataset_releases USING(tenant_id,dataset_id)
+                WHERE tenant_id=? AND status='PUBLISHED'""",(tid,)):
+            criteria, ids = json.loads(filters),set(json.loads(members))
+            rows = [r for r in stale if r["episode_id"] in ids and r["batch_id"] in criteria["sources"]]
+            if not rows:
+                continue
+            selection, rule = criteria["selection"],criteria["criteria"]
+            if selection["domain"]=="labs":
+                saved = conn.execute("SELECT content,meta FROM dataset_snapshots WHERE tenant_id=? AND dataset_id=?",
+                                     (tid,key)).fetchone()
+                if not saved or digest(saved[0])!=json.loads(saved[1])["payloadHash"]:
+                    invalid.add(key)
+                    continue
+                labs = {r["lab_id"] for r in rows}
+                if any(labs.intersection(ep["_selected"]) for ep in json.loads(zlib.decompress(saved[0]))):
+                    invalid.add(key)
+                if selection["rows"]=="hit" and "encounter" not in rule:
+                    continue
+            # The admission predicate and derived variables may depend on a non-projected result.
+            rules = ([rule] if rule["domain"]=="labs" else []) + selection.get("plan",{}).get("labs",[])
+            for row in rows:
+                lab = json.loads(row["payload"])
+                if any(q.get("code",lab["local_code"])==lab["local_code"] and q.get("unit",lab["unit"])==lab["unit"] for q in rules):
+                    invalid.add(key)
+                    break
+    return task,invalid
+
+
 def directory(conn, actor):
     """Only aggregate projects with a current membership. Never fetch another project's patient list."""
-    pending = dict(conn.execute("""SELECT e.tenant_id, count(*) FROM controlled_exports e
+    pending = {}
+    for tid,key,n in conn.execute("""SELECT e.tenant_id,e.dataset_id,count(*) FROM controlled_exports e
         JOIN project_members m USING(tenant_id) WHERE m.user_id=? AND m.duty='REVIEW'
         AND e.status IN ('PENDING_FIRST','PENDING_SECOND') AND e.expires_at>?
-        AND e.requested_by<>m.user_id AND COALESCE(e.first_reviewer,'')<>m.user_id GROUP BY e.tenant_id""",
-        (actor.id, utc_now().isoformat())))
+        AND e.requested_by<>m.user_id AND COALESCE(e.first_reviewer,'')<>m.user_id GROUP BY e.tenant_id,e.dataset_id""",
+        (actor.id, utc_now().isoformat())):
+        pending.setdefault(tid,{})[key] = n
     rows = conn.execute("""SELECT s.tenant_id,s.project_id,s.scope,p.title,p.owner_name,p.due,p.state,
-        p.revision,m.duty,s.status,t.task_id,t.state AS task_state,t.assignee_id,t.evidence,
+        p.revision,m.duty,s.status,t.task_id,t.state AS task_state,t.assignee_id,t.evidence,t.batch_id,
+        EXISTS(SELECT 1 FROM intake_decisions d WHERE d.tenant_id=s.tenant_id AND d.status='LINKED') has_links,
         (SELECT count(*) FROM import_batches i WHERE i.tenant_id=s.tenant_id) incoming,
         (SELECT count(*) FROM standard_changes c WHERE c.tenant_id=s.tenant_id AND c.status='PENDING') mappings,
         (SELECT count(*) FROM intake_decisions d WHERE d.tenant_id=s.tenant_id AND d.status='PENDING') issues,
+        (SELECT count(*) FROM asset_decisions a WHERE a.tenant_id=s.tenant_id AND a.status='PENDING') associations,
         (SELECT count(*) FROM pixel_jobs j WHERE j.tenant_id=s.tenant_id AND j.status='PENDING') pixels,
         (SELECT count(*) FROM quality_changes q WHERE q.tenant_id=s.tenant_id AND q.status='PENDING') checks,
         (SELECT count(*) FROM dataset_releases r WHERE r.tenant_id=s.tenant_id AND r.status='PUBLISHED') published,
@@ -79,10 +129,16 @@ def directory(conn, actor):
             continue
         own = r["assignee_id"] == actor.id
         review = r["duty"] == "REVIEW"
-        exports = pending.get(r["tenant_id"], 0)
+        invalid = set()
+        if live(r) and r["has_links"]:
+            affected,invalid = link_summary(conn,r["tenant_id"],r["batch_id"])
+            if affected and r["task_state"] in ("APPROVED","SUBMITTED"):
+                r = dict(r,task_state="RETURNED")
+        exports = sum(n for key,n in pending.get(r["tenant_id"],{}).items() if key not in invalid)
         result[r["tenant_id"]] = {
             "projectId": r["project_id"], "projectDuty": r["duty"], "projectStatus": r["state"],
-            "authorization": r["status"], "available": live(r), "due": r["due"], "publishedCount": r["published"],
+            "projectStudy": "study" in json.loads(r["scope"])["fields"],
+            "authorization": r["status"], "available": live(r), "due": r["due"], "publishedCount": r["published"]-len(invalid),
             "stayScreen": live(r) and r["duty"] in ("OWNER", "RESEARCH") and r["task_state"]=="APPROVED"
                           and STAY_FIELDS.issubset(json.loads(r["scope"])["fields"].get("labs", ())),
             "draftCount": 0 if limited else r["drafts"], "batchCount": 0 if limited else r["incoming"],
@@ -92,11 +148,12 @@ def directory(conn, actor):
                                 or r["task_state"] == "OPEN" and r["duty"] in ("OWNER", "GOVERN"))),
             "exportReviews": exports if live(r) else 0,
             "intakeReviews": r["issues"] if live(r) and review else 0,
+            "associationReviews": r["associations"] if live(r) and review else 0,
             "pixelReviews": r["pixels"] if live(r) and review else 0,
             "qualityReviews": r["checks"] if live(r) and review else 0,
             "mappingReviews": r["mappings"] if live(r) and review else 0,
             "reviewCount": (int(r["status"] == "PENDING") + (int(r["task_state"] == "SUBMITTED")
-                            + r["issues"] + r["pixels"] + r["drafts"] + int(bool(r["mappings"])) + int(bool(r["checks"])) + exports if live(r) else 0)) if review else 0,
+                            + r["issues"] + r["associations"] + r["pixels"] + r["drafts"] + int(bool(r["mappings"])) + int(bool(r["checks"])) + exports if live(r) else 0)) if review else 0,
         }
     return result
 

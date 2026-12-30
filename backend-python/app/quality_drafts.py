@@ -91,6 +91,12 @@ def evidence(ctl, body, code, key, action):
     return log
 
 
+def has_local_inputs(item):
+    # 有关联原码但全缺上下限时，仍应允许预览「证据不足」。
+    counts = item["coverage"]
+    return counts["inputs"] > sum(counts["reasons"].get(k, {}).get("count", 0) for k in ("otherCode", "noCode"))
+
+
 def trial(ctl, body, scan):
     if not ctl.actor.editor:
         raise RequestError(403, "请由治理人员试跑新规则")
@@ -122,9 +128,10 @@ def trial(ctl, body, scan):
         raise RequestError(409, "已有重叠的全项目或原码规则，请先处理已启用或待复核的规则")
     if item["pending"] or item["enabled"] or item["severity"] == "BLOCKER":
         raise RequestError(409, "该规则已存在，请在检查列表中查看当前状态")
-    if "@" in code and not item["stats"]["records"]:
+    if "@" in code and not has_local_inputs(item):
         raise RequestError(409, "该原码暂无已关联资料，请先完成来源核对")
-    trace = dict(version=ctl.release["version"], proof=item["proof"], draftId=body.get("draftId"),
+    trace = dict(version=ctl.release["version"], edition=report["edition"], coverage=item["coverage"],
+                 proof=item["proof"], draftId=body.get("draftId"),
                  source=draft.get("source", "人工选择"), model=draft.get("model", ""))
     if "origin" in draft:
         trace["origin"] = draft["origin"]

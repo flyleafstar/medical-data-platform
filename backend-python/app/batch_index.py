@@ -113,6 +113,13 @@ class Index:
                     continue
                 self.add(src, ref, "image", "dicom", [key])
                 self.metrics[src]["pixelReview"] += int(not series["pixelDeidVerified"] and not series.get("pixelCopyId"))
+        # A later transfer, treatment or follow-up can be the only row in its import batch.
+        visits = {e["rawSyxh"]: ref for ref, e in self.cases.items()}
+        for source, visit, count in self.rows("""SELECT batch_id,syxh,count(*) FROM raw_care_events
+                WHERE tenant_id=? GROUP BY batch_id,syxh"""):
+            if visit in visits:
+                self.link(source, visits[visit])
+                self.metrics[source]["careEvents"] += count
         # Count a multipage file once in the material inventory.
         self.slide_sources = {}
         books = defaultdict(list)

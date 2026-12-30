@@ -14,8 +14,10 @@ from app import file_inputs, mimic_import, mimic_loinc
 from app.clinical_labels import SPECIMENS, TITLES, lab_name
 from app.batch_index import fingerprint
 from app.crypto_utils import normalize_date_str
+from app.lab_replay import source_key
 
 LIS_FIELDS = {
+    "method": ["method", "test_method", "assay_method", "检测方法", "检验方法"],
     "range_low": ["range_low", "ref_range_lower", "reference_low", "参考下限", "参考值下限"],
     "range_high": ["range_high", "ref_range_upper", "reference_high", "参考上限", "参考值上限"],
     "abnormal_flag": ["abnormal_flag", "flag", "异常标记", "异常标志", "高低标记"],
@@ -233,7 +235,7 @@ def _index(ctl, batch, source, meta, rows, labels, headers=None, public=False):
             code, observed = r.get("local_code", ""), r["exam_date"]
             name = r.get("local_name") or r.get("loinc_std_name") or "未命名检验项"
             value = r.get("val", "")
-            if (original or text != value or unit != r.get("unit", "") or reference != r.get("ref_range", "-")
+            if (original != source_key(ctl.tid, r) or text != value or unit != r.get("unit", "") or reference != r.get("ref_range", "-")
                     or number != (float(value) if _NUMBER.fullmatch(value) else None)):
                 continue
             report, sample = _identifier(r.get("report_id", "")), _identifier(r.get("specimen_id", ""))
@@ -263,6 +265,8 @@ def _index(ctl, batch, source, meta, rows, labels, headers=None, public=False):
 
 def provenance(ctl) -> dict[str, dict]:
     """沿用请求事务与各授权视图的缓存边界。每次检查原件状态，变化后重新验签。"""
+    if getattr(ctl, "stage", None):
+        return ctl.clinical_state()["reports"]
     view = ctl.view
     files = list(_sources(ctl))
     stamps = fingerprint([(batch, sig, item) for batch, _, _, sig, item, _ in files])

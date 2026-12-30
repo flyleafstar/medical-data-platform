@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import sys
@@ -9,12 +10,15 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from uuid import uuid4
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.dicom_pathology_utils import build_dicom_part10_bytes, parse_dicom_part10_pixels  # noqa: E402
+from app.dicom_pathology_utils import (  # noqa: E402
+    build_dicom_part10_bytes, parse_dicom_part10_pixels, read_dicom_header_summary,
+)
 from app.dataset_service import (  # noqa: E402
     create_research_dataset,
     export_dataset_artifact,
@@ -69,16 +73,57 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         self.assertEqual(batch["ingestedCounts"]["labs"], 2)
         self.assertEqual(batch["ingestedCounts"]["emrDocs"], 1)
         self.assertEqual(batch["ingestedCounts"]["pacsSeries"], 1)
+        self.assertEqual(batch["ingestedCounts"]["frames"], 5)
+        self.assertEqual(batch["ingestedCounts"]["slides"], 1)
         self.assertEqual(batch["fileCount"], 11)
         self.assertGreaterEqual(len(batch["unmappedColumns"]), 2)
 
         # 重建 Service 验证 SQLite 持久化不会丢失数据
         svc2 = ResearchPlatformService(db_path=self.db_path, uploads_root=self.uploads_dir)
         state2 = svc2.get_bootstrap_state(self.tid)
-        self.assertEqual(len(state2["episodes"]), 7)
-        uploaded_ep = next(e for e in state2["episodes"] if e["rawSyxh"] == "DR_ZY20261201")
-        self.assertEqual(set(uploaded_ep["modalitiesBitmap"]), {"HIS", "LIS", "EMR", "PACS", "PATHOLOGY"})
+        self.assertEqual(len(state2["episodes"]), 8)
+        self.assertEqual(sum("HIS" in e["modalitiesBitmap"] for e in state2["episodes"]), 7)
+        uploaded = [e for e in state2["episodes"] if e["batchId"] == batch["batchId"]]
+        self.assertEqual(len(uploaded), 2)
+        uploaded_ep, = [e for e in uploaded if e["rawSyxh"] == "DR_ZY20261201"]
+        self.assertEqual(set(uploaded_ep["modalitiesBitmap"]), {"HIS", "LIS", "PACS"})
         self.assertEqual(uploaded_ep["alignmentMethod"], "TEMPORAL_WINDOW")
+        self.assertEqual(uploaded_ep["lisMetricCount"], 2)
+        series, = uploaded_ep["pacsSeriesList"]
+        self.assertTrue(series["hasPixels"])
+        self.assertEqual(series["instanceSliceCount"], 5)
+
+        # 文件名含就诊号不构成同源证据。切片独立，散装文书留作未关联记录。
+        slide, = [e for e in uploaded if e["alignmentMethod"] == "STANDALONE"]
+        self.assertEqual(slide["modalitiesBitmap"], ["PATHOLOGY"])
+        self.assertEqual(slide["pathologySlideCount"], 1)
+        self.assertNotEqual(slide["personId"], uploaded_ep["personId"])
+        doc, = [r for r in state2["orphanRecords"] if r["batchId"] == batch["batchId"]]
+        self.assertEqual((doc["modality"], doc["candidateEpisodeIds"]), ("EMR", []))
+
+    def test_dicom_patient_id_cannot_be_replaced_by_another_key(self):
+        patient, visit, inpatient = ("P" + uuid4().hex, "V" + uuid4().hex, "Z" + uuid4().hex)
+        his = ("syxh,zyhm,id_card,dept_name,admit_date,discharge_date\n"
+               f"{visit},{inpatient},{patient},心内科,2034-04-05,2034-04-08\n")
+
+        def upload(key):
+            dcm = build_dicom_part10_bytes(person_id=key, rows=32, cols=32)
+            self.assertEqual(read_dicom_header_summary(dcm)["patientId"], key)
+            files = [{"name": "his.csv", "bytes": his.encode()}, {"name": "one.dcm", "bytes": dcm}]
+            return ingest_uploaded_files(self.svc.db, self.tid, files, package_name="原片归属核对")
+
+        for name, wrong in (("就诊号", visit), ("住院号", inpatient), ("大小写", patient.lower()), ("空号", "")):
+            with self.subTest(key=name), self.assertRaisesRegex(ValueError, "DICOM 患者编号"):
+                upload(wrong)
+        with self.svc.db.session() as conn:
+            for table in ("raw_visits", "raw_pacs_series"):
+                self.assertIsNone(conn.execute(f"SELECT 1 FROM {table} WHERE tenant_id=? AND syxh=?",
+                                               (self.tid, visit)).fetchone())
+        batch = upload(patient)
+        with self.svc.db.session() as conn:
+            row, = conn.execute("SELECT syxh, pat_id_card FROM raw_pacs_series WHERE tenant_id=? AND batch_id=?",
+                                (self.tid, batch["batchId"]))
+            self.assertEqual(tuple(row), (visit, patient))
 
     def test_manual_orphan_fusion_and_qc_fix(self) -> None:
         st0 = self.svc.get_bootstrap_state(self.tid)
@@ -227,11 +272,24 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
                 with zipfile.ZipFile(io.BytesIO(sample_raw), "r") as zf:
                     self.assertIn("his/his_visits.csv", zf.namelist())
                     self.assertIn("pathology/DR_ZY20261201_HE_40x.svg", zf.namelist())
+                    his, = csv.DictReader(zf.read("his/his_visits.csv").decode("utf-8-sig").splitlines())
+                    self.assertTrue(his["id_card"])
+                    self.assertNotEqual(his["id_card"], his["syxh"])
+                    patients = [read_dicom_header_summary(zf.read(n))["patientId"]
+                                for n in zf.namelist() if n.endswith(".dcm")]
+                    self.assertEqual(patients, [his["id_card"]] * 5)
                     dcm_raw = zf.read("pacs/HRCT_CHEST_1.0mm/slice_003.dcm")
                     parsed_dcm = parse_dicom_part10_pixels(dcm_raw)
                     self.assertIsNotNone(parsed_dcm)
                     assert parsed_dcm is not None
                     self.assertEqual(parsed_dcm["rows"], 128)
+
+            with open_api(f"http://127.0.0.1:{port}/api/v1/bootstrap") as resp:
+                episodes = json.load(resp)["data"]["episodes"]
+                stored, = [s for e in episodes if e["batchId"] == up["data"]["batchId"] for s in e["pacsSeriesList"]]
+            with open_api(f"http://127.0.0.1:{port}/api/v1/pacs/series/{stored['imageOccurrenceId']}/dicom?slice=3") as resp:
+                with zipfile.ZipFile(io.BytesIO(zip_bytes)) as uploaded:
+                    self.assertEqual(resp.read(), uploaded.read("pacs/HRCT_CHEST_1.0mm/slice_003.dcm"))
 
             with open_api(f"http://127.0.0.1:{port}/api/v1/pacs/series/PACS_001/dicom?slice=112") as resp:
                 self.assertEqual(resp.headers.get("Content-Type"), "application/dicom")

@@ -131,14 +131,13 @@ class Origin(ProjectCase):
     def test_incremental_and_changed_target(self):
         self.start(scope=ALL)
         self.grant()
-        batch = self.apply(VISIT, LAB)["batchId"]
+        batch = self.apply_glucose(VISIT, LAB)["batchId"]
         lab = self.detail(batch, "LIS")
         self.assertEqual(lab["locator"], "变更序号 2")
         self.assertEqual(self.detail(batch, "HIS")["locator"], "变更序号 1")
         term, = self.call("/batches/evidence", dict(id=batch, view="terms", domain="MEASUREMENT_LIS"))["rows"]
-        entry = dict(key=term["key"], stdCode="2345-7", stdName="合成检验", version="测试版", basis="合成检验核对")
-        item = next(r for r in self.call("/standards/catalog")["items"] if r["key"] == entry["key"])
-        self.call("/standards/submit", {"entries": [dict(entry, revision=item["revision"])]})
+        item = next(r for r in self.call("/standards/catalog")["items"] if r["key"] == term["key"])
+        self.submit_glucose(item)
         term, = self.call("/batches/evidence", dict(id=batch, view="terms", group="pending"))["rows"]
         self.call("/standards/review", dict(entries=[dict(key=term["key"], revision=term["history"][-1]["id"])],
                                            decision="APPROVED", reason="复核合成资料"), A)

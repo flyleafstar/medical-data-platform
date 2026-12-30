@@ -20,7 +20,7 @@ class ReviewedLinks(ProjectCase):
 
     def setUp(self):
         super().setUp()
-        self.start()
+        self.start(scope={"fields":intake.LINK_FIELDS})
         self.grant()
 
     def link(self, visits=STAY, labs=HIT):

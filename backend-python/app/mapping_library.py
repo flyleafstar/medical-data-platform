@@ -55,8 +55,9 @@ def match_lab(t, options):
     specimen = SPECIMEN.get(source.casefold())
     if not specimen:
         return None, "缺少明确标本，不能仅凭名称推断"
-    for prefix, accepted in (("血清", ("血清", "serum", "ser")), ("血浆", ("血浆", "plasma", "plas"))):
-        if t["rawName"].strip().startswith(prefix) and source.casefold() not in accepted:
+    for marker, accepted in ((r"血清|\bser(?:um)?\b", ("血清", "serum", "ser")),
+                             (r"血浆|\bplas(?:ma)?\b", ("血浆", "plasma", "plas"))):
+        if re.search(marker, t["rawName"], re.I) and source.casefold() not in accepted:
             return None, "名称中的标本与来源标本不一致"
     group = [r for r in options if r["specimen"] == specimen]
     if not group:
@@ -116,10 +117,14 @@ def alternatives(t, aliases):
             or re.search(r"\d{3}|空腹|餐后|负荷|随机|床旁|末梢|动脉|静脉|高敏|小时|fasting|postprandial|POCT", name, re.I)):
         return {}
     spec = SPECIMEN.get(t.get("sourceSpecimen", "").casefold())
-    pool = similar(aliases, spec, t["ucum"], t.get("sourceMethod", ""))
-    pool = {code: r for code, r in pool.items() if r.get("definition")}
-    allowed = anchors(name, spec, aliases).intersection(pool)
-    return pool if len(allowed) == 1 else {}
+    # 别名与正式名称共用同一资格校验。仅在通过后按标准方法组织本机比对选项。
+    codes = anchors(name, spec, aliases)
+    options = {r["code"]: r for rows in aliases.values() for r in rows if r["code"] in codes}
+    candidate, _ = match_lab(t, options.values())
+    if not candidate:
+        return {}
+    pool = similar(aliases, spec, t["ucum"], candidate["method"])
+    return {code: r for code, r in pool.items() if r.get("definition")}
 
 
 def annotate(terms):
@@ -142,7 +147,7 @@ def annotate(terms):
             if ref:
                 t["omop"] = ref
             continue
-        if t.get("mixed"):
+        if t.get("mixed") or t.get("scopePartial"):
             t["caution"] = t["warning"]
             continue
         if not aliases:
@@ -183,6 +188,7 @@ def lookup(t, entry, ctl=None):
             advice = json.loads(row[0]) if row else {}
             if (advice.get("status") != "SUGGEST" or advice.get("actorId") != ctl.actor.id
                     or advice.get("revision") != t["revision"] or advice.get("code") != entry.get("stdCode")
+                    or advice.get("conditionProof") != t.get("conditionProof") or advice.get("reviewRows") != t["count"]
                     or advice.get("mappingRunId") != entry.get("mappingRunId")):
                 raise RequestError(409, "仅可选择当前账号在本词条核对过的候选")
             if len(entry.get("basis", "").strip()) < 8:
@@ -213,7 +219,7 @@ def exact_icd(terms, edition_id):
         if not meta["available"] or meta["domain"] not in ("CONDITION", "PROCEDURE"):
             raise RequestError(400, "请选择可用的诊断或手术版本")
         for t in terms:
-            if t["domain"] != meta["domain"] or any(x in t["localCode"] for x in "*†"):
+            if t.get("scopePartial") or t["domain"] != meta["domain"] or any(x in t["localCode"] for x in "*†"):
                 continue
             code = terminology.normalized(t["localCode"])
             r = db.execute("SELECT * FROM terms WHERE edition=? AND normalized=? AND status='ACTIVE'",

@@ -109,14 +109,19 @@ def reopen(ctl, failed):
         ctl.audit("INTAKE_PATIENT_RECHECK",str(key),dict(kind=kind,count=len(refs),proof=fingerprint(sorted(refs))))
 
 
+def safe_code(code, *identifiers):
+    if (isinstance(code,str) and code not in identifiers and re.fullmatch(r"[A-Za-z0-9._+/-]{1,32}",code)
+            and not re.search(r"\d{7}",code)):
+        return code
+
+
 def detail(row, allowed):
     lab = json.loads(row["payload"])
     result = dict(personId=row["person"])
     if "measureTimeShifted" in allowed:
         result["date"] = shift_date_str(lab["exam_date"], row["offset"])
     code = lab["local_code"]
-    if ("localCode" in allowed and re.fullmatch(r"[A-Za-z0-9._+/-]{1,32}",code)
-            and not re.search(r"\d{7}",code) and code!=row["patient"]):
+    if "localCode" in allowed and safe_code(code,row["patient"],lab.get("syxh")):
         result["code"] = code
     if "localItemName" in allowed:
         pair = MIMIC.get(code) if row["record_id"].startswith("MIMIC_IV:") else CBC.get(lab["loinc_code"])

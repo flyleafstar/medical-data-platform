@@ -295,7 +295,11 @@ def run(java,jar,output):
             viewer.study('GET', image_path, workspace=independent, expected=403)
             viewer.study('GET', slide_path, workspace=independent, expected=403)
             check('加密原件按帧解密读取，影像和病理与源文件逐字节一致，查询者不能获取原件')
-            assert len(op.study('GET', '/bootstrap', workspace=independent)['episodes']) == 1
+            episodes = op.study('GET', '/bootstrap', workspace=independent)['episodes']
+            visit, = (e for e in episodes if e['visitTypeStd'] != '独立资料')
+            asset, = (e for e in episodes if e['visitTypeStd'] == '独立资料')
+            assert set(visit['modalitiesBitmap']) == {'HIS', 'LIS', 'PACS'}
+            assert asset['modalitiesBitmap'] == ['PATHOLOGY'] and asset['personId'] != visit['personId']
             assert not viewer.study('GET', '/bootstrap', workspace=independent)['episodes']
             check('通过统一入口新建空库并上传合成多模态 ZIP，不混入其他科研库')
 
@@ -340,7 +344,7 @@ def run(java,jar,output):
             assert any(x['id']==batch_id for x in recovered.call('GET','/batches'))
             recovered.study('GET', '/bootstrap', expected=409)
             restored_workspace = recovered.study('GET', '/bootstrap', workspace=independent)
-            assert len(restored_workspace['episodes']) == 1 and len(restored_workspace['importBatches']) == 1
+            assert restored_workspace['episodes'] == episodes and len(restored_workspace['importBatches']) == 1
             originals = [p for p in (restored/'research'/'uploads'/independent).rglob('*') if p.is_file()]
             assert originals and all(p.read_bytes().startswith(b'LSP-UPLOAD\x01') for p in originals)
             assert recovered.study('GET', image_path, workspace=independent) == frame

@@ -1,5 +1,5 @@
 """源词条按库、批次、类型、原码、原名和单位隔离。复核通过后才覆盖读视图。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 import hashlib
 import io
@@ -19,6 +19,7 @@ SYSTEMS = {
     "PACS_PROTOCOL": ("本院影像协议", r"[A-Za-z0-9][A-Za-z0-9._/-]{0,62}"),
 }
 FIELDS = "domain batchId localCode rawName unit".split()
+SOURCE_TYPES = {"CONDITION": "visits", "PROCEDURE": "visits", "MEASUREMENT_LIS": "labs", "PACS_PROTOCOL": "images"}
 
 # The last three columns describe source declarations, not reviewed mappings.
 INVENTORY = """
@@ -83,7 +84,7 @@ def contexts(conn, tid, terms):
         groups[batch,code].add((name, unit, attrs.get("specimen", ""), attrs.get("method", ""),
                                 source, native if native and native!="LOINC-UNMAPPED" else ""))
     for t in terms.values():
-        if t["domain"]!="MEASUREMENT_LIS" or t.get("mimic"):
+        if t["domain"]!="MEASUREMENT_LIS" or t.get("mimic") or t.get("scopePartial"):
             continue
         variants = groups.get((t["batchId"], t["localCode"]))
         if not variants:
@@ -121,29 +122,84 @@ def suggest(terms):
                     t["prior"] = {k: value[k] for k in ("stdCode", "stdName", "version", "editionId", "id")}
 
 
+def source_scope(ctl):
+    """按获批类型开放治理词条。仅科室或日期受限时才需逐行核对归属。"""
+    if not ctl.space:
+        return SYSTEMS.keys(), None
+    scope = json.loads(ctl.space["scope"])
+    domains = {domain for domain, kind in SOURCE_TYPES.items() if scope["fields"].get(kind)}
+    return domains, scope if any(scope.get(k) for k in ("department", "start", "end")) else None
+
+
+def visible_counts(ctl, scope):
+    """先核对就诊科室和平移入院日，再核对每条检验、影像的平移日期。"""
+    from app.stage_fields import _day
+    from app.stay_cohort import in_window
+
+    fields, counts = scope["fields"], Counter()
+    for ep in ctl.clinical_state()["episodes"]:
+        if scope["department"] and scope["department"] != ep.get("deptName"):
+            continue
+        if not in_window(_day(ep.get("anchorEventDate")), scope):
+            continue
+        if (fields.get("visits") and "HIS" in ep["modalitiesBitmap"] and ep["visitTypeStd"] != "独立资料"
+                and ep["episodeId"] not in ctl.unlinked_events):
+            counts["CONDITION", ep["batchId"], ep["localDiagCode"], ep["localDiagName"], ""] += 1
+            counts["PROCEDURE", ep["batchId"], ep["localProcCode"], ep["localProcName"], ""] += 1
+        if fields.get("labs"):
+            for lab in ep["lisDetails"]:
+                if in_window(_day(lab["measureTimeShifted"]), scope):
+                    counts["MEASUREMENT_LIS", lab["batchId"], lab["localCode"], lab["localItemName"], lab["unitStd"]] += 1
+        if fields.get("images"):
+            for image in ep["pacsSeriesList"]:
+                if in_window(_day(image["studyDateShifted"]), scope):
+                    counts["PACS_PROTOCOL", image["batchId"], image["modalityCode"], image["rawSeriesDesc"], ""] += 1
+    return counts
+
+
 def inventory(ctl, features=None):
     refs, source = references()
     terms, batches = {}, defaultdict(dict)
-    for *identity, count, code, name, mimic in ctl.conn.execute(INVENTORY, (ctl.tid,) * 4):
+    rows = ctl.conn.execute(INVENTORY, (ctl.tid,) * 4)
+    domains, scope = source_scope(ctl)
+    partial = set()
+    if scope:
+        counts = visible_counts(ctl, scope)
+        rows = list(rows)
+        # 检验按同批同码核对。只看见部分条件时不能引用全组证据或提交覆盖全组的映射。
+        partial = {r[1:3] for r in rows if r[0] == "MEASUREMENT_LIS" and counts[r[:5]] != r[5]}
+        rows.sort(key=lambda r: (-counts[r[:5]], r[:5]))
+    for *identity, total, code, name, mimic in rows:
         domain, batch, local, raw, unit = identity
+        if domain not in domains:
+            continue
+        count = counts[tuple(identity)] if scope else total
+        if not count or count > total:
+            continue
         key = term_key(ctl.tid, *identity)
         if not key:
             continue
         item = dict(zip(FIELDS, identity))
         item.update(key=key, system=SYSTEMS[domain][0], count=count, revision=0, history=[])
-        if domain=="MEASUREMENT_LIS":
+        terms[key] = item
+        if domain == "MEASUREMENT_LIS":
             item["displayName"] = lab_name(local, raw, mimic=bool(mimic))
+        if count != total or (domain == "MEASUREMENT_LIS" and (batch, local) in partial):
+            item.update(scopePartial=True, warning="当前授权不足以核实整个词条，请拆分来源后再核对")
+            continue
         if code:
             item["native"] = {"stdCode": code, "stdName": name or raw}
         if mimic:
             item["mimic"] = True
             item.update(refs.get((local, raw, unit), {}))
             batches[batch][local, raw, unit] = item
-        terms[key] = item
     source += mimic_loinc.annotate(ctl, batches)
-    contexts(ctl.conn, ctl.tid, terms)
+    if "MEASUREMENT_LIS" in domains:
+        contexts(ctl.conn, ctl.tid, terms)
     groups = defaultdict(list)
     for item in terms.values():
+        if scope:
+            item.get("assessment", {}).pop("isolated", None)
         if item["localCode"] and item["domain"] != "PACS_PROTOCOL" and not item.get("mixed"):
             groups[(item["batchId"], item["domain"], item["localCode"])].append(item)
     for group in groups.values():
@@ -155,17 +211,30 @@ def inventory(ctl, features=None):
         if reasons:
             for item in group:
                 item["warning"] = " · ".join(filter(None, [item.get("warning"), *reasons]))
-    retired = {}
+    retired, visible_changes = {}, set()
     for row in ctl.conn.execute("SELECT * FROM standard_changes WHERE tenant_id=? ORDER BY id", (ctl.tid,)):
         key = row["term_key"]
         item = terms.get(key)
+        if scope and (not item or item.get("scopePartial")):
+            continue
         if not item and (features is None or not ctl.space):
             continue
         proposal = json.loads(row["proposal"])
+        if proposal["domain"] not in domains:
+            continue
         change = {**{k: v for k, v in proposal.items() if k not in FIELDS},
                   "id": row["id"], "status": row["status"], "submitted": row["submitted"],
                   "author": row["author_name"], "reviewer": row["reviewer_name"],
                   "reviewed": row["reviewed"], "reason": row["reason"]}
+        if scope:
+            # 换码说明会引用原码。保留复核所需的关联号，隐藏范围外的来源和历史行数。
+            if change.get("priorId") and change["priorId"] not in visible_changes:
+                change.pop("priorCode", None)
+                change.pop("priorBatch", None)
+                change["basis"] = "原映射来源不在当前可核实范围内"
+            if change.get("reviewRows") != item["count"]:
+                change.pop("reviewRows", None)
+            visible_changes.add(change["id"])
         if not item:
             hidden = retired.setdefault(key, {**{k: proposal[k] for k in FIELDS}, "system": proposal["system"],
                 "key": key, "retired": True, "count": 0, "history": [], "knowledge": {
@@ -207,6 +276,8 @@ def inventory(ctl, features=None):
 def proposal(term, entry, ctl=None):
     if not term or type(entry.get("revision")) is not int or entry["revision"] != term["revision"]:
         raise RequestError(409, "源词条或版本已变化，请刷新页面并重新下载模板")
+    if term.get("scopePartial"):
+        raise RequestError(409, term["warning"])
     if term.get("pending"):
         raise RequestError(409, "此条已有待复核变更")
     action = entry.get("action", "MAP")
@@ -396,7 +467,7 @@ def report(ctl, terms, keys):
         else:
             reason = "未提供已核对的标准编码"
         writer.writerow([cell(value) for value in [term["batchId"], term["domain"], term["localCode"],
-            term["rawName"], term["unit"], str(term["count"]), "待核实" if reason else "已核实",
+            term["rawName"], term["unit"], str(term["count"]), "待核实" if reason or term.get("suspended") else "已核实",
             " · ".join(filter(None, [reason or active["editionId"], tip])), active.get("stdCode", ""), active.get("version", ""), *details]])
     ctl.audit("MAPPING_REPORT", ctl.tid, {"terms": len(keys)})
     return {"text": text.getvalue()}
@@ -407,13 +478,24 @@ def retire_missing(ctl):
                                   AND status='PENDING'""", (ctl.tid,)))
     if not rows:
         return
-    terms = inventory(ctl)[0]
+    # 只有源项物理消失才退回待审变更。超出当前授权范围不等于被更正删除。
+    terms = {term_key(ctl.tid, *r[:5]) for r in ctl.conn.execute(INVENTORY, (ctl.tid,) * 4)}
     missing = [rid for rid, key in rows if key not in terms]
     if missing:
         ctl.conn.executemany("""UPDATE standard_changes SET status='REJECTED',reviewer_name='系统',
             reviewed=?,reason='增量更正后原批次已无此词条' WHERE tenant_id=? AND id=? AND status='PENDING'""",
             [(utc_now().isoformat(), ctl.tid, rid) for rid in missing])
         ctl.audit("MAPPING_SOURCE_RETIRED", ctl.tid, {"revisions": missing})
+
+
+def run_visible(terms, items):
+    """比对保存了当时的原词和计数。只有整批仍在授权范围内才可回看。"""
+    from app.mapping_runs import source
+    for row in items:
+        term = terms.get(row["key"])
+        if not term or term["count"] != row.get("count") or (term.get("scopePartial") and source(term) != row.get("proof")):
+            return False
+    return True
 
 
 def handle(ctl, route, body):
@@ -427,7 +509,13 @@ def handle(ctl, route, body):
     if route == "POST /standards/batch":
         return mapping_runs.create(ctl, body)
     if route == "POST /standards/batch/view":
-        return mapping_runs.read(ctl, body)
+        domains, scope = source_scope(ctl)
+        if "MEASUREMENT_LIS" not in domains:
+            raise RequestError(404, "当前项目中找不到这次批量比对")
+        run = mapping_runs.read(ctl, body)
+        if scope and not run_visible(inventory(ctl)[0], run["items"]):
+            raise RequestError(404, "当前项目中找不到这次批量比对")
+        return run
     if route == "POST /standards/presets":
         from app.mapping_rules import manage
         return manage(ctl, body)
@@ -438,9 +526,15 @@ def handle(ctl, route, body):
     if route == "GET /standards/catalog":
         from app import mapping_rules
         features = mapping_rules.menu(ctl) if ctl.actor.editor else {}
-        if ctl.space:
-            features["runs"] = mapping_runs.summaries(ctl)
         terms, reference = inventory(ctl, features)
+        if ctl.space:
+            domains, scope = source_scope(ctl)
+            features["runs"] = mapping_runs.summaries(ctl) if "MEASUREMENT_LIS" in domains else []
+            if features["runs"] and scope:
+                visible = {rid for rid, items in ctl.conn.execute(
+                    "SELECT id,items FROM mapping_runs WHERE tenant_id=?", (ctl.tid,))
+                    if run_visible(terms, json.loads(items))}
+                features["runs"] = [r for r in features["runs"] if r["id"] in visible]
         return {"items": list(terms.values()), "reference": reference, "features": features}
     if route not in ("POST /standards/trial", "POST /standards/template", "POST /standards/preview", "POST /standards/submit", "POST /standards/review"):
         raise RequestError(404, "未知的标准映射操作")

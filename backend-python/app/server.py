@@ -33,6 +33,7 @@ from app.dataset_service import (  # noqa: E402
     get_research_dataset_detail,
     list_research_datasets,
 )
+from app.project_access import require_media  # noqa: E402
 from app.db import ResearchDatabase, verify_pilot_binding  # noqa: E402
 from app.slide_service import render_slide  # noqa: E402
 from app.dicom_pathology_utils import build_pathology_slide_svg, resolve_uploaded_series_file  # noqa: E402
@@ -705,30 +706,31 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                 self._send_envelope(service.mapping_templates(self.conn, tid))
                 return
             if path == "/api/v1/ingestion/batches":
-                self._send_envelope(service.get_bootstrap_state(tid)["importBatches"])
+                self._send_envelope(self._read_state()["importBatches"])
                 return
             m = re.fullmatch(r"/api/v1/ingestion/batches/([^/]+)", path)
             if m:
                 bid = unquote(m.group(1))
-                found = next((b for b in service.get_bootstrap_state(tid)["importBatches"] if b["batchId"] == bid), None)
+                found = next((b for b in self._read_state()["importBatches"] if b["batchId"] == bid), None)
                 if not found:
                     self._send_envelope(None, HTTPStatus.NOT_FOUND, f"批次不存在: {bid}")
                     return
                 self._send_envelope(found)
                 return
             if path == "/api/v1/vault/approvals":
-                self._send_envelope(service.get_bootstrap_state(tid)["vaultApprovals"])
+                self._send_envelope(self._read_state()["vaultApprovals"])
                 return
             if path == "/api/v1/qc/rules":
-                self._send_envelope(service.get_bootstrap_state(tid)["qcRules"])
+                self._send_envelope(self._read_state()["qcRules"])
                 return
             if path == "/api/v1/fusion/state":
-                st = service.get_bootstrap_state(tid)
+                st = self._read_state()
                 self._send_envelope({"episodes": st["episodes"], "orphanRecords": st["orphanRecords"], "fusionPolicies": st["fusionPolicies"]})
                 return
             m = re.fullmatch(r"/api/v1/qc/documents/([^/]+)/pages/(\d+)", path)
             if m:
                 from app.pdf_documents import render_page
+                require_media(self.control, "notes", unquote(m.group(1)))
                 with service.db.session() as conn:
                     doc = conn.execute("""
                         SELECT batch_id, storage_rel_path, pdf_pages FROM raw_emr_docs
@@ -745,6 +747,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
             m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/metadata", path)
             if m:
                 pacs_id = unquote(m.group(1))
+                require_media(self.control, "images", pacs_id)
                 q_tid = tid
                 metadata = get_pacs_series_viewer_metadata(service.db, q_tid, pacs_id)
                 if qs.get("preview") == ["1"]:
@@ -756,6 +759,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
             m = re.fullmatch(r"/api/v1/pacs/series/([^/]+)/(?:dicom|preview)", path)
             if m:
                 pacs_id = unquote(m.group(1))
+                require_media(self.control, "images", pacs_id)
                 q_tid = tid
                 slice_idx = int(qs.get("slice", ["1"])[0])
                 with service.db.session() as conn:
@@ -779,6 +783,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
             m = re.fullmatch(r"/api/v1/pathology/slides/([^/]+)/(?:image|tiles/(\d+)/(\d+)/(\d+))", path)
             if m:
                 slide_id = unquote(m.group(1))
+                require_media(self.control, "slides", slide_id)
                 q_tid = tid
                 with service.db.session() as conn:
                     s_row = conn.execute(
@@ -813,7 +818,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                 self._send_envelope(service.verify_audit_chain(tid))
                 return
             if path == "/api/v1/audit/logs":
-                self._send_envelope(service.get_bootstrap_state(tid)["auditLogs"])
+                self._send_envelope(self._read_state()["auditLogs"])
                 return
 
             raise RequestError(404, "未找到科研资源")
@@ -847,7 +852,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                         profile=meta.get("profile", "") if self.control.space else "",
                         gate_mode=meta.get("gateMode", "isolate"),
                     )
-                    self._send_envelope(res)
+                    self._send_receipt(res)
                     return
                 if "application/json" in ctype.lower():
                     body_json = self._read_json()
@@ -866,7 +871,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                         profile=body_json.get("profile", "") if self.control.space else "",
                         gate_mode=body_json.get("gateMode", "isolate"),
                     )
-                    self._send_envelope(res)
+                    self._send_receipt(res)
                     return
                 # 原始 ZIP 二进制流直传
                 fname = unquote(self.headers.get("X-Filename") or "uploaded.zip")
@@ -879,7 +884,7 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                     source_type="UPLOAD_ZIP",
                     gate_mode=self.headers.get("X-Gate-Mode", "isolate"),
                 )
-                self._send_envelope(res)
+                self._send_receipt(res)
                 return
 
             body_json = self._read_json()
@@ -919,12 +924,13 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                         service._ensure_tenant_exists(tid),
                         unquote(m.group(1)),
                         body_json.get("status", "AUTO_CLEANED"),
-                        self.actor.name,
+                        self.actor.name, control=self.control,
                     )
                 )
                 return
             if path == "/api/v1/fusion/execute":
-                res = service.execute_fusion(tid)
+                from app.project_access import clinical_view
+                res = clinical_view(self.control, service.execute_fusion(tid))
                 self._send_envelope(res["episodes"])
                 return False
             if path == "/api/v1/fusion/policies":

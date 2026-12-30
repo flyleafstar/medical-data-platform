@@ -1,11 +1,15 @@
 """Independent source manifests, missing data and retained reconciliation history."""
 import hashlib
 import json
+import secrets
+from datetime import date, timedelta
+from unittest.mock import patch
 
 import test_intake_review as intake
+from app.crypto_utils import compute_patient_empi, shift_date_str
 from test_associations import CT
 from test_lab_replay import HEADER, FIRST, SECOND, VISIT
-from test_project_spaces import ProjectCase, A, B, VIEW
+from test_project_spaces import ProjectCase, A, B, VIEW, ref
 
 PATH = "/intake/manifest"
 
@@ -104,3 +108,118 @@ class Collection(ProjectCase):
         now = self.call(PATH,data)
         self.assertEqual(now["status"],"UNVERIFIED")
         self.assertEqual([now["counts"][k] for k in ("missing","lost","received")],[1,1,0])
+
+
+class ScopedCollection(ProjectCase):
+    add = intake.Intake.add
+    check = Collection.check
+
+    def setUp(self):
+        with patch("app.server.ensure_default_workspaces_and_seed"):
+            super().setUp()
+        self.fields = dict(visits=["personId"], labs=["valueAsNumber"], images=["modalityCode"])
+        self.start("合成对账" + secrets.token_hex(5), scope=dict(fields=self.fields))
+        self.grant()
+        self.visit, self.person = secrets.token_hex(8), secrets.token_hex(8)
+        self.day = date(2025,1,1) + timedelta(days=secrets.randbelow(330))
+        self.his = f"syxh,id_card,dept_name,admit_date\n{self.visit},{self.person},CARD,{self.day}\n"
+
+    def scope(self, **changes):
+        with self.svc.db.session() as c:
+            c.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",
+                      (json.dumps(dict(fields=self.fields, **changes)),self.tid))
+
+    def test_current_grant_applies_before_filter_paging_and_historical_backfill(self):
+        good, held, other, missing, visit, person = (secrets.token_hex(7) for _ in range(6))
+        his = self.his + f"{visit},{person},OTHER,{self.day}\n"
+        lis = (f"source_record_id,syxh,pat_id_card,exam_date,local_code,val,unit\n"
+               f"{held},{self.visit},{self.person},{self.day},K,,mmol/L\n\n"
+               f"{other},{visit},{person},{self.day},K,3.2,mmol/L\n"
+               f"{good},{self.visit},{self.person},{self.day},K,4.2,mmol/L\n")
+        batch = self.add({"his.csv":his,"lis.csv":lis})["batchId"]
+        body = dict(self.check([batch],f"{missing}\n{held}\n\n{good}\n{other}"),filter="all")
+        before = self.call(PATH,body)
+        self.assertCountEqual([r[:4] for r in before["rows"]],[["held",3,0,2],["matched",6,0,4],
+                             ["matched",5,0,5],["missing",2,None,None]])
+        by_line = {r[1]:r for r in before["rows"]}
+        key = self.call(PATH,dict(body,action="save",proof=before["proof"]))["id"]
+        retry = dict(action="preview",id=key,sources=[batch])
+        proof = self.call(PATH,retry)["proof"]
+        self.scope(department="CARD")
+        history = self.call(PATH,{})
+        self.assertTrue(history["restricted"])
+        self.assertFalse(history["canBackfill"])
+        self.assertEqual(history["rows"][0]["counts"],before["counts"])
+        detail = dict(action="detail",id=key,filter="all")
+        for page in (self.call(PATH,body), self.call(PATH,dict(detail,size=1,page=2),A)):
+            self.assertTrue(page["restricted"])
+            self.assertEqual((page["status"],page["counts"]),(before["status"],before["counts"]))
+            self.assertEqual((page["total"],page["rows"]),(1,[by_line[5]]))
+            for i in (2,3,6):
+                self.assertNotIn(by_line[i][4],json.dumps(page))
+        for choice in ("held","missing","issues"):
+            self.assertEqual(self.call(PATH,dict(detail,filter=choice))["rows"],[])
+        self.call(PATH,retry,status=403)
+        self.call(PATH,dict(retry,action="save",proof=proof),status=403)
+        self.call(PATH,dict(detail,action="download"),status=400)
+        self.scope(department="OTHER")
+        self.assertEqual(self.call(PATH,detail,A)["rows"],[by_line[6]])
+        self.scope()
+        self.assertEqual(self.call(PATH,detail)["rows"],before["rows"])
+
+    def test_shifted_visit_and_event_dates_and_file_level_totals(self):
+        v,p,d = self.visit,self.person,self.day
+        a,b = secrets.token_hex(8),secrets.token_hex(8)
+        uid = "1.2." + str(1+secrets.randbelow(10**9))
+        later = d + timedelta(days=1)
+        lis = (f"source_record_id,syxh,pat_id_card,exam_date,local_code,val,unit\n"
+               f"{a},{v},{p},{d},K,0,mmol/L\n{b},{v},{p},{later},K,3.7,mmol/L\n")
+        pacs = (f"syxh,pat_id_card,study_date,study_uid,series_uid,modality,slice_count\n"
+                f"{v},{p},{d},{uid},{uid}.1,CT,10\n{v},{p},{later},{uid}.9,{uid}.2,CT,20\n")
+        batch = self.add({"his.csv":self.his,"lis.csv":lis,"pacs.csv":pacs})["batchId"]
+        shifted = shift_date_str(str(d),compute_patient_empi(p,self.tid)[2])
+        self.assertNotEqual(shifted,str(d))
+        self.scope(start=shifted,end=shifted)
+        for kind,keys in (("HIS",v),("LIS",a+"\n"+b),("PACS",uid+".1\n"+uid+".2")):
+            with self.subTest(kind=kind):
+                result = self.call(PATH,dict(self.check([batch],keys,kind),filter="all"))
+                self.assertEqual(result["status"],"MATCHED")
+                self.assertEqual(result["counts"]["found"],len(keys.splitlines()))
+                self.assertEqual([r[:4] for r in result["rows"]],[["matched",2,0,2 if kind=="LIS" else None]])
+        file = self.call(PATH,dict(self.check([batch],hashlib.sha256(lis.encode()).hexdigest(),"FILE"),filter="all"))
+        self.assertEqual((file["counts"]["received"],file["counts"]["found"],file["rows"]),(3,1,[]))
+        self.scope(start=str(d))
+        self.assertEqual(self.call(PATH,dict(self.check([batch],a),filter="all"))["rows"],[])
+
+    def test_mimic_does_not_expose_unassigned_original_lines(self):
+        p,v,a,b = secrets.SystemRandom().sample(range(100000,999999),4)
+        admit = intake.ADMIT + f"{p},{v},{self.day} 04:00:00,{self.day} 20:00:00\n"
+        labs = (intake.LABS + f"{a},{p},,400,5,5,{self.day} 07:00:00,mmol/L\n\n"
+                f"{b},{p},{v},400,6,6,{self.day} 09:00:00,mmol/L\n")
+        batch = self.add({"admissions.csv":admit,"labevents.csv":labs})["batchId"]
+        self.scope(end="2200-01-01")
+        data = dict(self.check([batch],f"{a}\n{b}","MIMIC_LIS"),filter="all")
+        report = self.call(PATH,data)
+        self.assertEqual((report["counts"]["held"],report["counts"]["found"]),(1,2))
+        self.assertEqual([r[:4] for r in report["rows"]],[["matched",3,0,4]])
+        self.assertEqual(self.call(PATH,dict(self.check([batch],str(v),"MIMIC_HIS"),filter="all"))["total"],1)
+
+    def test_same_line_across_batches_needs_current_original_evidence(self):
+        v,p,a,b = (secrets.token_hex(8) for _ in range(4))
+        self.add({"his.csv":self.his + f"{v},{p},OTHER,{self.day}\n"})
+        head = "source_record_id,syxh,pat_id_card,exam_date,local_code,val,unit\n"
+        one = self.add({"lis.csv":head + f"{a},{v},{p},{self.day},K,1.1,mmol/L\n"})["batchId"]
+        two = self.add({"lis.csv":head + f"{b},{self.visit},{self.person},{self.day},K,2.2,mmol/L\n"})["batchId"]
+        self.scope(department="CARD")
+        body = dict(self.check([one,two],a),filter="all")
+        report = self.call(PATH,body)
+        self.assertEqual(report["counts"]["received"],2)
+        self.assertEqual([r[:4] for r in report["rows"]],[["extra",None,report["sources"].index(two),2]])
+        key = self.call(PATH,dict(body,action="save",proof=report["proof"]))["id"]
+        detail = dict(action="detail",id=key,filter="all")
+        self.assertEqual(self.call(PATH,detail)["rows"],report["rows"])
+        asset = next(x for x in self.board()["assets"] if x["id"]==two)
+        self.call("/batches/change",dict(ref(asset),action="archive"))
+        current = self.call(PATH,detail)
+        self.assertEqual(current["counts"],report["counts"])
+        self.assertEqual(current["rows"],[])

@@ -10,6 +10,7 @@ from app.identity import assignments, conflicted, episode_id, person
 from app.ingestion_service import insert_lab
 from app.intake import token
 from app.intake_gate import INVALID, exact_moment as instant
+from app.qc_origin import scope_for
 from app import lab_corrections, patient_labs, unlinked_labs
 
 REASONS = {
@@ -198,6 +199,9 @@ def pending(ctl, failures, batch=None, decision=None, *, patients=False):
 
 
 def overview(ctl):
+    if unlinked_labs.row_limited(ctl):
+        return dict(restricted=True, groups=[], history=[],
+                    corrections=lab_corrections.history(ctl) if scope_for(ctl) else [])
     names = dict(ctl.conn.execute("SELECT batch_id,package_name FROM import_batches WHERE tenant_id=?",(ctl.tid,)))
     failures = link_failures(ctl.conn,ctl.tid)
     patient_failures = patient_labs.failures(ctl.conn,ctl.tid)
@@ -232,7 +236,7 @@ def overview(ctl):
         ) p ON p.tenant_id=d.tenant_id AND p.decision=d.id
         LEFT JOIN intake_holds h ON h.tenant_id=p.tenant_id AND h.record_id=p.record_id
         WHERE d.tenant_id=? AND d.kind!='LAB_CORRECTION' GROUP BY d.id ORDER BY d.id DESC""",(ctl.tid,)*3)]
-    result = {"groups":groups,"history":history,"corrections":lab_corrections.history(ctl)}
+    result = dict(restricted=False, groups=groups, history=history, corrections=lab_corrections.history(ctl))
     if patient_labs.fields(ctl):
         if ctl.actor.editor:
             from app.backlog import available
@@ -283,7 +287,7 @@ def inspect(item, fields=None):
     if "personId" in fields and row.get("patient_proof"):
         out.update(patient_labs.detail(row,fields),canPatientOnly=True)
     else:
-        if "localCode" in fields:
+        if "localCode" in fields and patient_labs.safe_code(lab["local_code"],row.get("patient"),lab.get("syxh")):
             out["code"] = lab["local_code"]
         if "valueAsNumber" in fields and lab.get("val") is not None:
             out["value"] = lab["val"]
@@ -314,25 +318,30 @@ def inspect(item, fields=None):
 def handle(ctl, route, body):
     if route=="GET /intake/issues":
         return overview(ctl)
-    if route=="POST /intake/inspect" and body.get("view")=="patientLabs":
+    limited = unlinked_labs.row_limited(ctl)
+    patient_view = route=="POST /intake/inspect" and body.get("view")=="patientLabs"
+    if patient_view and not limited:
         from app.stage_views import select
         body = dict(body)
         ctl, _ = select(ctl,body)
         return patient_labs.listing(ctl,body)
     c,tid,actor = ctl.conn,ctl.tid,ctl.actor
     now = now_str()
-    decision = None
-    if "decisionId" in body:
+    decision = key = None
+    if "decisionId" in body and not patient_view:
         key = positive_int(body,"decisionId",2**63-1)
-        decision = c.execute("SELECT * FROM intake_decisions WHERE tenant_id=? AND id=?",(tid,key)).fetchone()
+        decision = c.execute("""SELECT * FROM intake_decisions WHERE tenant_id=? AND id=?
+            AND (NOT ? OR kind='LAB_CORRECTION')""",(tid,key,limited)).fetchone()
+        if decision and decision["kind"]=="LAB_CORRECTION" and (not limited or scope_for(ctl)):
+            return lab_corrections.review(ctl, route, body, decision)
+    if limited:
+        raise RequestError(403,"无法核实隔离记录所属科室或研究日期，当前项目范围不允许查看或复核")
+    if key is not None:
         if not decision:
             raise RequestError(404,"未找到本项目的复核单")
-        if decision["kind"]=="LAB_CORRECTION":
-            return lab_corrections.review(ctl, route, body, decision)
         batch,kind = decision["batch_id"],decision["kind"]
     else:
         batch,kind = required_text(body,"batchId"),required_text(body,"kind")
-        key = None
     if route=="POST /intake/review":
         if not decision or not actor.reviewer or actor.id==decision["author"]:
             raise RequestError(403,"请由另一名项目审核人复核")

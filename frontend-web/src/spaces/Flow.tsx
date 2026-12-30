@@ -83,7 +83,7 @@ export default function ProjectFlow(){
         <span>治理批次　<strong>{board.assets.find(a=>a.id===p.governanceId)?.name}</strong></span>
         <span>{task?.assignee||"待领取"} · {p.passed} / {p.total} 通过质控</span>
       </div>}
-      <fieldset disabled={busy} className="sp-stack" key={step}>
+      <fieldset disabled={busy} className="sp-stack" key={JSON.stringify([tid,step,s.duty,s.available,s.scope])}>
         {step==="manage"&&<Manage/>}
         {step==="intake"&&<Intake panel={panel}/>}
         {(step==="govern"||step==="fusion")&&<Work fusion={step==="fusion"} view={panel}/>}

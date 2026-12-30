@@ -32,8 +32,10 @@ def build(conn, tid):
         return None
     if conn.execute("""SELECT 1 FROM fusion_links WHERE tenant_id=? AND modality='LIS'
         UNION ALL SELECT 1 FROM qc_rules WHERE tenant_id=? AND enabled AND engine_expr_type='LOCAL'
-        UNION ALL SELECT 1 FROM intake_decisions WHERE tenant_id=? AND status='LINKED' LIMIT 1""",
-        (tid,tid,tid)).fetchone():
+        UNION ALL SELECT 1 FROM intake_decisions WHERE tenant_id=? AND status='LINKED'
+        UNION ALL SELECT 1 FROM raw_labs l JOIN raw_visits v USING(tenant_id,syxh)
+            WHERE l.tenant_id=? AND (l.pat_id_card IS NOT v.id_card OR v.channel='ASSET') LIMIT 1""",
+        (tid,tid,tid,tid)).fetchone():
         return None
     counts, top, local = Counter(), Counter(), set()
     mappings = approved(conn, tid)

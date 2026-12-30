@@ -27,6 +27,7 @@ def source_conditions(tid, specimen, method):
 def visible_conditions(row, fields):
     """完整条件用于内部区分同名检验，患者明细和趋势只返回获准字段。"""
     result = dict(row)
+    result.pop("_sourceLoinc", None)
     for name in ("specimen", "method", "loincStdName"):
         if name not in fields:
             result.pop(name, None)
@@ -36,16 +37,32 @@ def visible_conditions(row, fields):
     return result
 
 
-def project_episode(ep, scope):
+def scoped_labs(ep, scope):
     from app.stay_cohort import in_window
-    fields = scope.get("fields", {}).get("labs", ())
-    in_dept = not scope.get("department") or scope["department"] == ep.get("deptName")
+    if not scope.get("fields", {}).get("labs") or scope.get("department") and scope["department"] != ep.get("deptName"):
+        return []
+    return [r for r in ep["lisDetails"] if in_window(r["measureTimeShifted"], scope)]
+
+
+def project_episode(ep, scope):
+    from app.stage_fields import project_labs
+    fields = set(scope.get("fields", {}).get("labs", ()))
     result = dict(ep)
     result.pop("rawSyxh", None)
+    if "lineageTrace" in ep:
+        detail = {"STAGED":"接入批次 " + ep.get("batchId",""), "DEIDENTIFIED":"患者已去标识，日期已平移",
+                  "FUSED":"已关联 " + "、".join(ep.get("modalitiesBitmap",()))}
+        result["lineageTrace"] = [dict(stage=r["stage"],timestamp=r["timestamp"],operator="平台",
+                                      detail=detail[r["stage"]],sm3Digest="")
+                                  for r in ep["lineageTrace"] if r["stage"] in detail]
+    if "valueAsNumber" not in fields or any(scope.get(k) for k in ("department", "start", "end")):
+        result.pop("hba1cValue", None)
     if ep.get("lisDetails"):
-        result["lisDetails"] = [
-            visible_conditions(r, fields if fields and in_dept and in_window(r["measureTimeShifted"],scope) else ())
-            for r in ep["lisDetails"]]
+        rows = ep["lisDetails"]
+        if "_hasVisit" not in ep:
+            rows = project_labs(scoped_labs(ep, scope), fields, {}, "detail", "service" in scope.get("variables", ()))
+        result["lisDetails"] = [visible_conditions(r, fields) for r in rows]
+        result["lisMetricCount"] = len(result["lisDetails"])
     return result
 
 

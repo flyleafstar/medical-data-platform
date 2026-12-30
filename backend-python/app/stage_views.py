@@ -2,7 +2,7 @@
 from copy import copy
 import json
 
-from app import note_checks, stage_versions
+from app import lab_pages, note_checks, stage_versions
 from app.batch_index import fingerprint
 from app.governance import RequestError
 from app.project_scope import Plan, ProjectIndex
@@ -18,6 +18,7 @@ def enabled(ctl):
 
 
 def issues(ctl, sources, scope):
+    from app.intake_gate import hold_guidance
     from app.intake_review import inspect, inspect_fields
     if "labs" not in scope["fields"]:
         return []
@@ -31,11 +32,12 @@ def issues(ctl, sources, scope):
             continue
         detail = inspect((row,None,None), fields)
         result.append(dict(ref=detail["ref"], line=detail["line"], code=detail.get("code"),
-                           value=detail.get("value"), unit=detail.get("unit"), status=row["status"]))
+                           value=detail.get("value"), unit=detail.get("unit"), status=row["status"],
+                           **hold_guidance(row["origin"])))
     return result
 
 
-def materialize(ctl, stage, names, refs):
+def materialize(ctl, stage, names, refs, *, pages=None):
     from app.stage_events import events
     from app.stage_fields import project
     from app.stage_intake import original
@@ -44,14 +46,21 @@ def materialize(ctl, stage, names, refs):
     scope = scope_for(ctl)
     if not scope:
         raise RequestError(403, "当前项目没有可查看范围")
+    if pages and (pages.tid != ctl.tid or stage != "intake" or refs is not None):
+        raise RequestError(409, "检验索引与当前接入范围不符")
     sources = set(names)
-    rows = events(ctl, sources, refs, scope, fused=stage=="fusion")
+    state = pages.state if pages else ctl.clinical_state()
+    # 独立检验批次也需保留就诊锚点。按批定位后只在 original 中展开一次检验原值。
+    deferred = {key for key, in ctl.conn.execute("""SELECT DISTINCT syxh FROM raw_labs
+        WHERE tenant_id=? AND batch_id IN (SELECT value FROM json_each(?))""",
+        (ctl.tid,json.dumps(sorted(sources))))} if pages else set()
+    rows = events(ctl, sources, refs, scope, fused=stage=="fusion", state=state, deferred=deferred)
     images = {(s["batchId"],s["imageOccurrenceId"]):s for e in rows for s in e["pacsSeriesList"]}
     timelines = {e["episodeId"] for e in rows if e.get("alignmentMethod")=="STUDY_TIMELINE"}
     if stage == "intake":
         # 独立检验批次可用已核对就诊的科室做授权判断，不能把该次就诊并入本批。
         departments = {e["episodeId"]:e["deptName"] for e in rows}
-        rows = original(ctl, rows, sources)
+        rows = original(ctl, rows, sources, pages=pages)
         for ep in rows:
             ep.setdefault("deptName", departments.get(ep["episodeId"],""))
     notes = note_checks.current(ctl) if stage != "intake" else {}
@@ -87,7 +96,7 @@ def materialize(ctl, stage, names, refs):
     if stage != "fusion":
         domains = {"LIS":"labs","EMR":"notes","PACS":"images"}
         orphans = [dict(recordId=fingerprint([ctl.tid,r["recordId"]]), modality=r["modality"],
-                        reason=r["reason"], batchId=r["batchId"]) for r in ctl.clinical_state()["orphanRecords"]
+                        reason=r["reason"], batchId=r["batchId"]) for r in state["orphanRecords"]
                    if r["batchId"] in sources and domains.get(r["modality"]) in scope["fields"]]
     from app import patient_labs
     independent = []
@@ -116,7 +125,13 @@ def capture(ctl, stage, batch, plan=None):
 
 
 def catalog(ctl):
-    idx = ProjectIndex(ctl)
+    # 未绑定治理批次时只需接入目录。治理及复核签名始终核对完整值。
+    bound, = ctl.conn.execute("SELECT governance_id FROM research_projects WHERE tenant_id=? AND project_id=?",
+                              (ctl.tid,ctl.space["project_id"])).fetchone()
+    scope = json.loads(ctl.space["scope"])
+    restricted = any(scope.get(k) for k in ("variables", "start", "end"))
+    pages = None if bound or restricted else lab_pages.overview(ctl)
+    idx = ProjectIndex(ctl, state=pages.state if pages else None)
     plan = Plan(idx,idx.projects[ctl.space["project_id"]])
     inputs = {k:v["name"] for k,v in idx.items.items() if v["step"]=="ingest" and not v["inactive"]}
     gov = plan.gov
@@ -124,7 +139,7 @@ def catalog(ctl):
                     all(j["phase"] in ("FUSION","REVIEW") and j["state"]!="OUTDATED" for j in plan.active))
     default = "fusion" if plan.ready else "govern" if governed else "intake"
     return dict(inputs=inputs, gov=gov, default=default, governed=governed, ready=plan.ready,
-                govern=plan.total, fusion=plan.target)
+                govern=plan.total, fusion=plan.target, pages=pages)
 
 
 def select(ctl, body, *, dashboard=False):
@@ -179,7 +194,7 @@ def select(ctl, body, *, dashboard=False):
                 for series in ep["pacsSeriesList"]:
                     series["hasPixels"] = False
         elif intake:
-            data = materialize(ctl,stage,{bid:names[bid]} if bid else names,None)
+            data = materialize(ctl,stage,{bid:names[bid]} if bid else names,None,pages=c["pages"])
         else:
             data = materialize(ctl,stage,{k:names[k] for k in gov["sources"]},c[stage])
         digest = fingerprint([ctl.tid, key, available, data])

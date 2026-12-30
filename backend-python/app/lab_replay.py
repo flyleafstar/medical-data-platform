@@ -41,6 +41,10 @@ class LabReplay:
     def __init__(self, conn, tid, batch, conflicts=None):
         self.conn, self.tid, self.batch = conn, tid, batch
         self.conflicts = conflicts
+        project = conn.execute("SELECT scope FROM project_spaces WHERE tenant_id=?", (tid,)).fetchone()
+        scope = json.loads(project[0]) if project else {}
+        self.restricted = bool(project and (not scope.get("fields",{}).get("labs")
+                                or any(scope.get(k) for k in ("department","start","end"))))
         self.versions = history(conn, tid)
         self.seen = {}
         self.legacy = {hint: b for b, r in _legacy(conn, tid) for hint in _hints(r)}
@@ -74,6 +78,8 @@ class LabReplay:
                         return False
                 current = versions[-1]["digest"] if versions else old["digest"]
                 if current != digest:
+                    if self.restricted and (old["batch_id"] == self.batch or self.conflicts is None):
+                        raise RequestError(409, "检验来源记录编号相同、内容不同，整批未接入，原记录未修改。请在项目接入页核对差异。")
                     if old["batch_id"] == self.batch:
                         raise RequestError(409, f"第 {table} 张表第 {line} 行与本批其他行同号异值，整批未接入，请来源核对编号。")
                     if self.conflicts is not None:

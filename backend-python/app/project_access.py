@@ -98,7 +98,90 @@ def link_summary(conn, tid, batch):
 
 
 def directory(conn, actor):
-    """Only aggregate projects with a current membership. Never fetch another project's patient list."""
+    """只汇总当前成员的项目。核对范围只取就诊锚点与待办依据，不做逐项目融合。"""
+    from app.batch_index import fingerprint
+    from app.crypto_utils import patient_offset, shift_date_str
+    from app.identity import assignments, episode_id, person
+    from app.stay_cohort import in_window
+
+    def clinical(row, scope, review):
+        tid, fields = row["tenant_id"], scope["fields"]
+        dept = scope.get("department")
+        dated = scope.get("start") or scope.get("end")
+        corrections = review and row["issues"] and "labs" in fields
+        pixels = review and row["pixels"] and {"episodeId","modalityCode","instanceSliceCount"} <= set(fields.get("images", ()))
+        # 单科就诊目录不需要展开每条检验或构造患者主索引。
+        if dept and not dated and "visits" in fields and not (corrections or pixels):
+            n, = conn.execute("""SELECT count(*) FROM raw_visits v LEFT JOIN work_batches b
+                ON b.tenant_id=v.tenant_id AND b.item_id=v.batch_id WHERE v.tenant_id=? AND v.dept_name=?
+                AND v.channel!='ASSET' AND NOT coalesce(b.archived,0)""", (tid,dept)).fetchone()
+            return n,0,0
+        identity = "v.id,v.id_card,v.admit_date," if dated or corrections else ""
+        visits = conn.execute(f"""SELECT {identity}v.syxh,v.channel,v.dept_name,b.archived
+            FROM raw_visits v LEFT JOIN work_batches b ON b.tenant_id=v.tenant_id AND b.item_id=v.batch_id
+            WHERE v.tenant_id=?""", (tid,))
+        groups, unresolved = assignments(conn,tid,visits.fetchall()) if identity else ({None:visits},set())
+        anchors, cases = {}, set()
+        for digest, group in groups.items():
+            offset = patient_offset(digest) if dated else 0
+            for v in group:
+                if (dept and v["dept_name"]!=dept) or (dated and not in_window(shift_date_str(v["admit_date"],offset),scope)):
+                    continue
+                key = v["syxh"]
+                anchors[key] = offset, digest
+                if "visits" in fields and v["channel"]!="ASSET" and not v["archived"]:
+                    cases.add(key)
+
+        def visible(key, day):
+            return key in anchors and (not dated or in_window(shift_date_str(day,anchors[key][0]),scope))
+
+        if len(cases)<len(anchors):
+            for domain,table,column,mod,ident in (("labs","raw_labs","exam_date","LIS","lab_id"),
+                    ("notes","raw_emr_docs","doc_date","EMR","doc_id"),("images","raw_pacs_series","study_date","PACS","pacs_id")):
+                if domain not in fields:
+                    continue
+                date = "r."+column if dated else "NULL"
+                for key, day in conn.execute(f"""SELECT DISTINCT r.syxh,{date} FROM {table} r
+                        JOIN raw_visits v ON v.tenant_id=r.tenant_id AND v.syxh=r.syxh AND v.id_card=r.pat_id_card
+                        LEFT JOIN work_batches b ON b.tenant_id=r.tenant_id AND b.item_id=r.batch_id
+                        WHERE r.tenant_id=? AND NOT coalesce(b.archived,0) AND NOT EXISTS(
+                        SELECT 1 FROM fusion_links f WHERE f.tenant_id=r.tenant_id AND f.modality=?
+                        AND f.record_id=r.{ident} AND f.action='UNLINK')""",(tid,mod)):
+                    if visible(key,day):
+                        cases.add(key)
+            if "slides" in fields:
+                slides = {r[0] for r in conn.execute("""SELECT DISTINCT s.episode_id FROM pathology_slides s
+                    LEFT JOIN work_batches b ON b.tenant_id=s.tenant_id AND b.item_id=s.batch_id
+                    WHERE s.tenant_id=? AND NOT coalesce(b.archived,0)""",(tid,))}
+                cases.update(k for k in anchors if episode_id(tid,k) in slides)
+        issues = pixels_count = 0
+        if corrections:
+            hits = {}
+            for ident,n,key,day,field,owner in conn.execute("""SELECT d.id,d.count,l.syxh,l.exam_date,
+                    json_extract(c.detail,'$.change.field'),json_extract(c.detail,'$.change.owner')
+                    FROM intake_decisions d JOIN intake_lab_corrections c ON c.tenant_id=d.tenant_id AND c.decision_id=d.id
+                    JOIN raw_labs l ON l.tenant_id=d.tenant_id AND l.batch_id=d.batch_id AND l.lab_id=json_extract(c.detail,'$.change.lab')
+                    JOIN raw_visits v ON v.tenant_id=l.tenant_id AND v.syxh=l.syxh AND v.id_card=l.pat_id_card
+                    LEFT JOIN work_batches b ON b.tenant_id=d.tenant_id AND b.item_id=d.batch_id
+                    WHERE d.tenant_id=? AND d.status='PENDING' AND d.kind='LAB_CORRECTION'
+                    AND json_valid(c.detail) AND NOT coalesce(b.archived,0) AND NOT EXISTS(
+                    SELECT 1 FROM fusion_links f WHERE f.tenant_id=l.tenant_id AND f.modality='LIS'
+                    AND f.record_id=l.lab_id AND f.action='UNLINK')""",(tid,)):
+                if field in fields["labs"] and visible(key,day):
+                    ref = episode_id(tid,key)
+                    if ref not in unresolved and owner==fingerprint([tid,ref,person(anchors[key][1])]):
+                        hits[ident,n] = hits.get((ident,n),0)+1
+            issues = sum(count==n for (_,n),count in hits.items())
+        if pixels:
+            pixels_count = sum(visible(key,day) for key,day in conn.execute("""SELECT p.syxh,p.study_date
+                FROM pixel_jobs j JOIN raw_pacs_series p USING(tenant_id,pacs_id)
+                JOIN raw_visits v ON v.tenant_id=p.tenant_id AND v.syxh=p.syxh AND v.id_card=p.pat_id_card
+                LEFT JOIN work_batches b ON b.tenant_id=p.tenant_id AND b.item_id=p.batch_id
+                WHERE j.tenant_id=? AND j.status='PENDING' AND p.storage_rel_path!='' AND NOT coalesce(b.archived,0)
+                AND NOT EXISTS(SELECT 1 FROM fusion_links f WHERE f.tenant_id=p.tenant_id AND f.modality='PACS'
+                    AND f.record_id=p.pacs_id AND f.action='UNLINK')""",(tid,)))
+        return len(cases),issues,pixels_count
+
     pending = {}
     for tid,key,n in conn.execute("""SELECT e.tenant_id,e.dataset_id,count(*) FROM controlled_exports e
         JOIN project_members m USING(tenant_id) WHERE m.user_id=? AND m.duty='REVIEW'
@@ -129,6 +212,12 @@ def directory(conn, actor):
             continue
         own = r["assignee_id"] == actor.id
         review = r["duty"] == "REVIEW"
+        scope = json.loads(r["scope"])
+        extra = {}
+        if live(r) and not limited and any(scope.get(k) for k in ("department","start","end")):
+            count,issues,pixels = clinical(r,scope,review)
+            r = dict(r,issues=issues,associations=0,pixels=pixels)
+            extra["caseCount"] = count
         invalid = set()
         if live(r) and r["has_links"]:
             affected,invalid = link_summary(conn,r["tenant_id"],r["batch_id"])
@@ -137,10 +226,10 @@ def directory(conn, actor):
         exports = sum(n for key,n in pending.get(r["tenant_id"],{}).items() if key not in invalid)
         result[r["tenant_id"]] = {
             "projectId": r["project_id"], "projectDuty": r["duty"], "projectStatus": r["state"],
-            "projectStudy": "study" in json.loads(r["scope"])["fields"],
+            **extra, "projectStudy": "study" in scope["fields"],
             "authorization": r["status"], "available": live(r), "due": r["due"], "publishedCount": r["published"]-len(invalid),
             "stayScreen": live(r) and r["duty"] in ("OWNER", "RESEARCH") and r["task_state"]=="APPROVED"
-                          and STAY_FIELDS.issubset(json.loads(r["scope"])["fields"].get("labs", ())),
+                          and STAY_FIELDS.issubset(scope["fields"].get("labs", ())),
             "draftCount": 0 if limited else r["drafts"], "batchCount": 0 if limited else r["incoming"],
             "job": r["task_id"] if not limited else None, "jobState": r["task_state"] if not limited else None,
             "jobPhase": "FUSION" if r["task_state"] == "WORKING" and r["evidence"] else "GOVERN",
@@ -242,6 +331,10 @@ def guard(ctl, route, body):
                  "POST /oncology/datasets", "POST /workspaces") or route.startswith(
                      ("PUT /workspaces/", "DELETE /datasets/", "GET /datasets/")):
         raise RequestError(403, "请在本项目内使用入组名单、取数清单和数据集版本")
+    if route.startswith("POST /empi/"):
+        raise RequestError(403, "项目患者归属请在主索引纠错中提交并独立复核")
+    if route.startswith("POST /archive/"):
+        raise RequestError(403, "项目归档请按科研数据集版本办理")
     if route == "POST /qc/rules":
         raise RequestError(403, "项目规则请到治理工作台试跑后交由其他审核人复核")
     if route == "POST /batches/create" and body.get("step") != "govern":
@@ -258,17 +351,144 @@ def guard(ctl, route, body):
             raise RequestError(403, "只能分派给本项目内的治理人员")
 
 
+def require_media(ctl, domain, key):
+    """文件链接也要按当前项目授权核对实际就诊及检查日期。"""
+    if not ctl.space:
+        return
+    from app.extraction import DETAIL
+    from app.lab_pages import overview
+    from app.reports import scope_for
+    from app.stage_fields import project, visit_in_scope
+    scope = scope_for(ctl)
+    allowed = scope["fields"].get(domain, ())
+    required = {"images":{"episodeId","modalityCode","instanceSliceCount"},
+                "slides":{"episodeId","widthPx","heightPx"}, "notes":{"deidCleanText"}}
+    if not required[domain].issubset(allowed):
+        raise RequestError(403, "项目未获准查看此类文件")
+    field, ident = DETAIL[domain]
+    cache = ctl.view
+    token = ("media",domain,ctl.space["scope"])
+    if token not in cache:
+        pages = overview(ctl)
+        state = pages.state if pages else ctl.clinical_state()
+        visible = (ep for ep in state["episodes"] if visit_in_scope(ep, scope))
+        rows = project(ctl, visible, dict(scope, fields={domain:allowed}), "govern")
+        cache[token] = {r[ident] for ep in rows for r in ep[field]}
+    if key not in cache[token]:
+        raise RequestError(404, "当前范围未找到此文件")
+
+
+def clinical_view(ctl, state, *, deferred=False):
+    """只裁剪项目的响应。治理、归属和发布仍使用完整校验结果。"""
+    if not ctl.space:
+        return state
+    from app.extraction import DETAIL
+    from app.lab_conditions import project_episode
+    from app.reports import scope_for
+    from app.stage_fields import project, visit_in_scope
+    scope = scope_for(ctl)
+    fields = scope["fields"]
+    original = {e["episodeId"]:e for e in state["episodes"] if visit_in_scope(e,scope)}
+    episodes = project(ctl, original.values(), scope, "govern", deferred=deferred)
+    records = {}
+    for ep in episodes:
+        key = ep["episodeId"]
+        for name in ("alignmentMethod","alignmentConfidence"):
+            ep[name] = original[key][name]
+        records[key] = {r[col] for attr,col in DETAIL.values() for r in ep[attr]}
+        records[key].add(key)
+    issues, aliases = [], {}
+    values = {"valueAsNumber","unitStd"} <= set(fields.get("labs", ()))
+    for issue in state["qcIssues"]:
+        key = issue["episodeId"]
+        if key not in records:
+            continue
+        row = dict(issue)
+        if issue["recordKey"] == original[key]["rawSyxh"]:
+            row.update(issueId=issue["issueId"].replace("QC_"+issue["recordKey"]+"_", "QC_"+key+"_", 1),
+                       recordKey=key, issueDetail="请核对就诊来源和质控依据", rawConflictSnapshot="")
+        elif issue["recordKey"] not in records[key]:
+            continue
+        if not values and row["ruleCode"] in ("DQD-PLAUS-029","LOINC-UNIT-008"):
+            row.update(issueDetail="当前授权不含完整检验值和单位", rawConflictSnapshot="")
+        aliases[row["issueId"]] = issue["issueId"]
+        issues.append(row)
+    people = {e["personId"] for e in episodes}
+    index = {r["personId"]:dict(personId=r["personId"],reviewStatus=r["reviewStatus"],
+                                hisPatCnt=0,lisSampleCnt=0,pacsStudyCnt=0)
+             for r in state["empiRecords"] if r["personId"] in people}
+    for ep in episodes:
+        person = index[ep["personId"]]
+        person["hisPatCnt"] += int(ep["_hasVisit"])
+        person["lisSampleCnt"] += ep["lisMetricCount"]
+        person["pacsStudyCnt"] += len(ep["pacsSeriesList"])
+    images = {"DEID_"+r["imageOccurrenceId"] for e in episodes for r in e["pacsSeriesList"]}
+    dicom = [dict(r, studyInstanceUid="") for r in state["dicomDeidRecords"] if r["recordId"] in images]
+    return dict(state, episodes=[project_episode(e,scope) for e in episodes], qcIssues=issues,
+                _issueKeys=aliases, empiRecords=list(index.values()), orphanRecords=[], dicomDeidRecords=dicom, archiveRecords=[])
+
+
 def board(ctl, *, versions_only=False):
     from app.version_release import datasets
-    from app.extraction import SCHEMA, population
+    from app.extraction import DETAIL, SCHEMA, limits, population
     s, conn, tid = ctl.space, ctl.conn, ctl.tid
     duty = s["duty"]
     scope = json.loads(s["scope"])
     if versions_only or duty == "READ":
         data = {"projects":[], "assets":[], "releaseDetails":ctl.summary(), "version":ctl.release["version"]}
     else:
-        data = ProjectIndex(ctl).board()
+        index = ProjectIndex(ctl)
+        data = index.board()
     project = next(iter(data["projects"]), None)
+    if project and live(s) and duty!="RESEARCH" and not ctl.oncology and "study" not in scope["fields"]:
+        from copy import copy
+        from app.stage_events import events
+
+        # 只替换展示统计。批次原账、任务、签名和事件原有质控结论仍由 ProjectIndex 计算。
+        spec = dict(limits(scope),variables=())
+        fields = spec["fields"]
+        active = {k for k,v in index.items.items() if v["step"]=="ingest" and not v["inactive"]}
+        hidden = {group:() for domain,(group,_) in DETAIL.items() if domain not in fields}
+        state = {"episodes":[dict(ep,**hidden) for ep in index.x.state["episodes"]]}
+        flagged = {q["recordKey"] for q in index.x.state["qcIssues"]}
+
+        def inventory(sources, refs=None):
+            view = copy(index.x)
+            view.cases = {}
+            visible = set()
+            selected = active.intersection(sources)
+            for ep in events(ctl,selected,refs,spec,state=state):
+                visit = ep["_hasVisit"] and "visits" in fields
+                if not visit and not any(ep[group] for group,_ in DETAIL.values()):
+                    continue
+                view.cases[ep["episodeId"]] = ep
+                if visit:
+                    visible.update((ep["episodeId"],ep["rawSyxh"]))
+                if flagged:
+                    for group,ident in DETAIL.values():
+                        visible.update(r[ident] for r in ep[group] if r[ident] in flagged)
+            issues = [q for q in index.x.state["qcIssues"]
+                      if q["episodeId"] in view.cases and q["recordKey"] in visible]
+            view.state = {"qcIssues":issues}
+            view.flagged = {q["episodeId"] for q in issues if q["status"] in ("OPEN","QUARANTINED")}
+            counts = view.coverage(sources=sources)
+            if spec["department"] or spec["start"] or spec["end"]:
+                counts["unlinked"] = 0
+            else:
+                domains = {"LIS":"labs","EMR":"notes","PACS":"images"}
+                counts["unlinked"] = sum(o["batchId"] in selected and domains.get(o["modality"]) in fields
+                                         for o in index.x.state["orphanRecords"])
+            return counts
+
+        data["inventory"] = inventory(index.x.imports)
+        gid = project["governanceId"]
+        if gid in index.items:
+            refs = index.catalog.refs[gid]
+            if project["referenceId"]:
+                refs = refs.intersection(index.catalog.refs.get(project["referenceId"],()))
+            sources = index.items[gid]["sources"]
+            project["inventory"] = (data["inventory"].copy() if set(sources)==index.x.imports.keys()
+                                    and refs==index.x.cases.keys() else inventory(sources,refs))
     cohorts = []
     if project and live(s) and duty in ("OWNER","RESEARCH","REVIEW"):
         for c in conn.execute("""SELECT cohort_id,name,criteria,evidence,created_at,created_by,members

@@ -18,6 +18,13 @@ def directory(conn, spaces):
         if w.get("projectId") and (not w["available"] or w["projectDuty"] not in ("OWNER", "GOVERN", "REVIEW")):
             continue
         arg = (w["tenantId"],)
+        if w.get("projectId"):
+            scope = json.loads(conn.execute("SELECT scope FROM project_spaces WHERE tenant_id=?", arg).fetchone()[0])
+            if any(scope.get(k) for k in ("department","start","end")):
+                continue
+            fields = scope["fields"]
+            if not ("images" in fields or "slides" in fields or "study" in fields):
+                continue
         if w.get("oncologyStudy") == "ispy":
             series, stored = conn.execute("""SELECT count(*),count(nullif(checksum,''))
                 FROM oncology_series WHERE tenant_id=?""", arg).fetchone()
@@ -27,6 +34,11 @@ def directory(conn, spaces):
                 FROM raw_pacs_series WHERE tenant_id=?""", arg).fetchone()
             slides, = conn.execute("""SELECT count(*) FROM pathology_slides
                 WHERE tenant_id=? AND storage_rel_path!=''""", arg).fetchone()
+        if w.get("projectId"):
+            if "images" not in fields and "study" not in fields:
+                series = stored = 0
+            if "slides" not in fields:
+                slides = 0
         if series or slides:
             w["imaging"] = dict(series=series, stored=stored, slides=slides)
 

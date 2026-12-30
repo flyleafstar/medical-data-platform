@@ -100,6 +100,31 @@ WARNINGS = {
 }
 
 
+def hold_guidance(origin):
+    reason, _, action = INVALID.get(origin) or OTHER.get(origin) or ("需核对原件", "", "请核对原批次接入清单")
+    return dict(reason=reason, advice=("检验内容已隐藏。" if origin in INVALID else "") + action)
+
+
+def replay_limited(ctl):
+    if not ctl.space:
+        return False
+    from app.qc_origin import scope_for
+    from app.unlinked_labs import row_limited
+    return row_limited(ctl) or not scope_for(ctl).get("fields",{}).get("labs")
+
+
+def limited_receipt(batch, *, rows=True):
+    """保留整批准入决定和数量，隔离原因及行号只在可核实归属的范围内显示。"""
+    out = dict(batch)
+    if out.get("labReplay"):
+        out["labReplay"] = dict(out["labReplay"], restricted=True, positions=[], batches=[], examples=[])
+    if rows and "gate" in out:
+        out["gate"] = dict(out["gate"], restricted=True, issues=[])
+    if rows and "manifest" in out:
+        out["manifest"] = [{k:v for k,v in f.items() if k not in ("gate","detail")} for f in out["manifest"]]
+    return out
+
+
 def lab_issue(lab):
     if not lab["exam_date"]:
         return "DATE"

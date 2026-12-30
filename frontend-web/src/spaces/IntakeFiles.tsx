@@ -49,7 +49,7 @@ export function IntakeFiles({onImport}:{onImport:(id:string,name:string)=>void})
   const review=plan.some(p=>p.labReplay?.suspected);
   const replay=plan[0]?.labReplay;
   const empty=plan.some(p=>!p.records&&!p.held);
-  const blocked=empty||review&&!independent||plan.some(p=>gateBlocked(p.gate,gateMode));
+  const blocked=empty||review&&!independent||plan.some(p=>p.labReplay?.suspected&&p.labReplay.restricted)||plan.some(p=>gateBlocked(p.gate,gateMode));
   const [input,reset]=useState(0);
   useEffect(()=>{api.listMappingTemplates().then(r=>list(r.data)).catch(()=>list([]));},[]);
   const options={projectId:s.id,profile,gateMode,headerRow:header,templateId:table(profile)?template||undefined:undefined};

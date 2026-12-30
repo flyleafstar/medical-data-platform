@@ -175,12 +175,15 @@ def _match_alias_map(headers: list[str], alias_map: dict[str, list[str]], custom
     return mapped, unmapped
 
 
-def _visit_columns(headers, domain, custom):
-    aliases = FIELD_MAPS[domain]["syxh"]
+_IDENTITY_FIELDS = {"syxh": "就诊号", "id_card": "患者编号", "pat_id_card": "患者编号"}
+
+
+def _identity_columns(headers, domain, custom, field):
+    aliases = {a.lower() for a in FIELD_MAPS[domain][field]}
     columns = [c for c in headers if custom.get(c, c).strip().lower() in aliases]
     chosen = [c for c in columns if c in custom]
     if len(chosen) > 1:
-        raise ValueError("多个字段被指定为就诊号，请只选择一列")
+        raise ValueError(f"多个字段被指定为{_IDENTITY_FIELDS[field]}，请只选择一列")
     return chosen or columns
 
 
@@ -324,7 +327,8 @@ def preview_csv_headers_with_ai(
         detected_domain = "HIS"
     alias_lookup = FIELD_MAPS[detected_domain]
     local_mapped, _ = _match_alias_map(headers, alias_lookup)
-    ambiguous_visit = len(_visit_columns(headers, detected_domain, {})) > 1
+    ambiguous = {key for key in _IDENTITY_FIELDS if key in local_mapped
+                 and len(_identity_columns(headers, detected_domain, {}, key)) > 1}
     col_to_local = {orig: std for std, orig in local_mapped.items()}
 
     items = []
@@ -336,7 +340,7 @@ def preview_csv_headers_with_ai(
         local_hit = col_to_local.get(col)
         field = col_entry.get("recommended_target") or (top["target_field"] if top and top["confidence"]>=0.60 else "")
         target_field = local_hit or canonical(detected_domain, field)
-        if target_field == "syxh" and (ambiguous_visit or (detected_domain != "HIS" and col.strip() == "流水号")):
+        if target_field in ambiguous or (target_field == "syxh" and detected_domain != "HIS" and col.strip() == "流水号"):
             target_field = ""
         if not local_hit and (target_field in local_mapped or any(i["targetField"] == target_field for i in items)):
             target_field = ""
@@ -532,13 +536,15 @@ def ingest_uploaded_files(
                 domain, col_map, unmapped, ai_suggest = _detect_csv_domain(
                     headers, rows, name, custom_map if use else None, template_domain if use else "")
                 applied |= use and domain != "UNMAPPED_TABLE"
-                if "syxh" in col_map:
-                    # 整表只能追溯到同一来源列，不能逐行猜测或用首列掩盖冲突。
-                    keys = _visit_columns(headers, domain, custom_map if use else {})
+                # 就诊号和患者编号均须整表一致，不能逐行猜测或用首列掩盖冲突。
+                for field, label in _IDENTITY_FIELDS.items():
+                    if field not in col_map:
+                        continue
+                    keys = _identity_columns(headers, domain, custom_map if use else {}, field)
                     if len(keys) > 1:
                         for i, row in enumerate(rows):
                             if any(row[c] != row[keys[0]] for c in keys[1:]):
-                                raise ValueError(f"{domain} 表第 {lines[i]} 行就诊号列不一致，请用模板明确选择一列")
+                                raise ValueError(f"{domain} 表第 {lines[i]} 行{label}列不一致，请用模板明确选择一列")
                 if unmapped:
                     unmapped_report.append(
                         {
@@ -944,7 +950,8 @@ def ingest_uploaded_files(
             if project and intake_gate.is_missing(doc["syxh"]):
                 doc["syxh"] = ""
             patient = visit_patients.get(doc["syxh"])
-            if doc["syxh"] and (not patient or doc["pat_id_card"] and patient!=doc["pat_id_card"]):
+            if doc["syxh"] and (intake_gate.is_missing(patient) or
+                                doc["pat_id_card"] and patient != doc["pat_id_card"]):
                 raise ValueError("文书就诊号不存在或患者不符，请核对后再导入")
             if not patient:
                 owner = asset_events.standalone(new_visits, batch_id, "独立文书", doc["doc_date"], doc["pat_id_card"])
@@ -981,6 +988,9 @@ def ingest_uploaded_files(
         summary = {}
         if profile:
             existing.update((v["syxh"],v) for v in candidates)
+            if project and any(key and key in package_name for v in existing.values()
+                               for key in (v["syxh"],v["id_card"])):
+                package_name = "接入批次 " + batch_id[-12:]
             check = intake_gate.summary(gate_mode, parsed_total, holds, new_labs, existing)
             if check["blocked"] and not preflight:
                 raise RequestError(409, f"整批拒绝，共 {len(holds)} 条记录未通过接入检查，请先预览并核对原表")
@@ -1129,22 +1139,23 @@ def ingest_uploaded_files(
 
 def build_sample_research_zip() -> bytes:
     """生成可供医生下载直接测试上传的标准多模态科研数据包 ZIP."""
+    patient_id = "310105195809123418"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         his_csv = (
             "syxh,zyhm,pat_name,id_card,sex_name,age,dept_name,admit_date,discharge_date,"
             "local_diag_code,local_diag_name,diag_laterality,local_proc_name,phone,address,research_arm\n"
-            "DR_ZY20261201,ZY881201,沈明远,310105195809123418,男,68,胸外科,2026-12-02,2026-12-10,"
+            f"DR_ZY20261201,ZY881201,沈明远,{patient_id},男,68,胸外科,2026-12-02,2026-12-10,"
             "WN_TH_009,右肺上叶恶性肿瘤,RIGHT,胸腔镜下右肺上叶切除术,13916543210,上海市长宁区仙霞路100号,微创切除组A\n"
         )
         lis_csv = (
             "lab_id,syxh,pat_id_card,exam_date,local_code,local_name,val,unit,ref_range\n"
-            "DR_LIS_01,,310105195809123418,2026-11-29,JY_CEA,癌胚抗原CEA,8.4,ng/mL,0-5.0\n"
-            "DR_LIS_02,DR_ZY20261201,310105195809123418,2026-12-03,JY_FPG,空腹血糖,5.6,mmol/L,3.9-6.1\n"
+            f"DR_LIS_01,,{patient_id},2026-11-29,JY_CEA,癌胚抗原CEA,8.4,ng/mL,0-5.0\n"
+            f"DR_LIS_02,DR_ZY20261201,{patient_id},2026-12-03,JY_FPG,空腹血糖,5.6,mmol/L,3.9-6.1\n"
         )
         emr_xml = (
             "<ClinicalDocument vendor='DoctorLocalResearch'>"
-            "<Header><PatientName>沈明远</PatientName><IDCard>310105195809123418</IDCard></Header>"
+            f"<Header><PatientName>沈明远</PatientName><IDCard>{patient_id}</IDCard></Header>"
             "<Body>"
             "<Section code='CHIEF'>患者沈明远，男，68岁，住上海市长宁区仙霞路100号，因体检CT发现右肺上叶磨玻璃结节2周于2026-12-02入院。</Section>"
             "<Section code='PRESENT'>术前1.0mm薄层CT示右肺上叶17mm×14mm混合磨玻璃结节(mGGN)，CEA 8.4ng/mL，否认脑出血及2型糖尿病病史。</Section>"
@@ -1168,7 +1179,7 @@ def build_sample_research_zip() -> bytes:
             real_dcm = build_dicom_part10_bytes(
                 study_uid="1.2.826.0.1.3680043.10.999.20261201",
                 series_uid="1.2.826.0.1.3680043.10.999.20261201.1",
-                person_id="DR_ZY20261201",
+                person_id=patient_id,
                 modality="CT",
                 series_desc="HRCT_CHEST_1.0mm",
                 body_part="胸部",

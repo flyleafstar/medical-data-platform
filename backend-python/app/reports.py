@@ -175,9 +175,10 @@ def index(ctl, domain, scope):
     key = "sheets", domain
     if key in view and view[key][0] is proof and view[key][1] == scope:
         return view[key][2]
+    from app.stage_fields import visit_in_scope
     result = []
     for ep in ctl.clinical_state()["episodes"]:
-        if scope["department"] and ep["deptName"] != scope["department"]:
+        if not visit_in_scope(ep,scope):
             continue
         sheets = lab_sheets(ctl,ep,scope,proof) if domain=="labs" else image_sheets(ctl,ep,scope)
         for sheet in sheets:

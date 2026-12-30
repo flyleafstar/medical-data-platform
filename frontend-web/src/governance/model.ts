@@ -25,7 +25,7 @@ type Totals={required?:number;allHits?:number;rows:number;events:number;passed:n
 type Measures=Record<string,number>;
 type Balance={owner:string;jobs:{assignee:string;project:string}[];labs:Record<string,Measures>;terms:Record<string,Measures>;covered:Measures};
 type Delivery={datasetId:string;name:string;versionTag:string;domain:string;columns:number;records:number;patients:number;events:number;unlinked?:number;status:string};
-export type Summary={deliveries?:Delivery[];balance?:Balance;canReadOriginal?:boolean;trialCode?:string;qualityTrialId?:number;batch:string;step:string;name:string;edition:string;study:string;proof:string;version:number;sources:Record<string,Source>;
+export type Summary={restricted?:boolean;deliveries?:Delivery[];balance?:Balance;canReadOriginal?:boolean;trialCode?:string;qualityTrialId?:number;batch:string;step:string;name:string;edition:string;study:string;proof:string;version:number;sources:Record<string,Source>;
   applied:{name:string;terms:number;rows:number}[];presets:Preset[];trials:{id:number;author:string;date:string;rule:MappingRule;matched:number;rows:number;presetId?:number}[];
   rules:Rule[];totals:Totals;runId?:number;stale:boolean;inactive:boolean;
   management:Batch["history"];

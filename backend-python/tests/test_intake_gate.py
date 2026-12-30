@@ -2,15 +2,17 @@
 import gzip
 import io
 import json
+import secrets
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zipfile
 
 from app.governance import Actor, Controls
-from app.unlinked_labs import listing
+from app.unlinked_labs import listing, row_limited
 import test_intake_review as intake
 from test_intake_review import ADMIT, LABS, PATH, STAY, request
-from test_project_spaces import ProjectCase
+from test_project_spaces import A, SCOPE, ProjectCase
 
 
 UPLOAD = "/ingestion/upload"
@@ -95,6 +97,33 @@ class Gate(ProjectCase):
             self.assertEqual(set(row),{"ref","table","line"})
             self.assertEqual(row["table"],2)
             self.assertNotIn("private",json.dumps(result))
+
+    def test_held_dashboard_explains_invalid_rows_without_disclosing_results(self):
+        batch = self.add({"his.csv":HIS,"lis.csv":MIXED})
+        expected = {i["lines"][0]:i for i in batch["gate"]["issues"] if i["level"] == "hold"}
+        key = batch["batchId"]
+        stage = dict(stage="intake",stageBatch=key)
+        version = self.call("/dashboard",stage)["dataScope"]["versions"][0]["id"]
+        for scope in (stage, dict(stage,stageVersion=version), dict(batchId=key)):
+            table = self.call("/dashboard",dict(scope,view="held"))["table"]
+            self.assertEqual(table["total"],len(expected))
+            self.assertNotIn("private",json.dumps(table))
+            for item in table["rows"]:
+                row = dict(zip(table["columns"],item["cells"],strict=True))
+                issue = expected[row["原表行"]]
+                self.assertEqual(row["隔离原因"],issue["label"])
+                self.assertIn(issue["action"],row["处理建议"])
+                self.assertIn("已隐藏",row["处理建议"])
+                self.assertEqual([row[k] for k in ("项目编码","数值","单位")],[None]*3)
+
+    def test_direct_upload_pins_the_same_safe_intake_view(self):
+        batch = self.call(UPLOAD,request({"his.csv":HIS,"lis.csv":MIXED}))
+        scope = dict(view="held",stage="intake",stageBatch=batch["batchId"])
+        current = self.call("/dashboard",scope)
+        version, = current["dataScope"]["versions"]
+        saved = self.call("/dashboard",dict(scope,stageVersion=version["id"]))
+        self.assertEqual(saved["table"],current["table"])
+        self.assertNotIn("private",json.dumps(saved))
 
     def test_reject_and_invalid_modes_have_no_side_effects(self):
         body = request({"his.csv":HIS,"lis.csv":MIXED},gateMode="reject")
@@ -247,3 +276,95 @@ comment"
             self.assertEqual([r["line"] for r in view["rows"]],[6])
         self.assertEqual(self.decision(self.propose(dict(batchId=batch["batchId"],kind="UNIQUE")))["status"],"LINKED")
         self.assertEqual(self.counts(),(1,4,7,1))
+
+
+class RestrictedGate(ProjectCase):
+    add = intake.Intake.add
+    propose = intake.Intake.propose
+
+    def setUp(self):
+        with patch("app.server.ensure_default_workspaces_and_seed"):
+            super().setUp()
+        self.start("合成接入" + secrets.token_hex(5))
+        self.grant()
+        visit, patient, self.source = (secrets.token_hex(8) for _ in range(3))
+        day = f"2025-05-{1 + secrets.randbelow(28):02d}"
+        self.his = f"syxh,id_card,dept_name,admit_date\n{visit},{patient},CARD,{day} 08:00:00\n"
+        self.header = "source_record_id,syxh,pat_id_card,exam_date,local_code,local_name,val,unit\n"
+        self.row = f"{self.source},{visit},{patient},{day} 09:00:00,CAR03,钾,4.25,mmol/L\n"
+
+    def scope(self, **options):
+        with self.svc.db.session() as c:
+            c.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",
+                      (json.dumps(dict(SCOPE, **options)), self.tid))
+
+    def test_row_limits_require_valid_project_grant_but_not_specific_lab_fields(self):
+        actor = Actor(*self.owner, "核对")
+        with self.svc.db.request_transaction(actor, browse=True) as c:
+            ctl = Controls(self.svc.db, c, self.tid, actor)
+            space = dict(ctl.space)
+            self.assertFalse(row_limited(ctl))
+            for change in (dict(state="PAUSED"), dict(status="PENDING"), dict(due="2000-01-01"),
+                           dict(scope="invalid"), dict(scope="{}"), dict(duty="READ")):
+                ctl.space = dict(space, **change)
+                self.assertTrue(row_limited(ctl))
+            ctl.space = dict(space, scope=json.dumps({"fields":{"visits":["personId"]}}))
+            self.assertFalse(row_limited(ctl))
+            ctl.space = None
+            self.assertFalse(row_limited(ctl))
+
+    def test_restricted_quarantine_denies_old_links_requests_and_review(self):
+        empty = self.call("/intake/issues")
+        self.assertEqual(empty["groups"], [])
+        self.assertIs(empty["restricted"], False)
+        missing = self.row.replace("4.25", "")
+        other = self.row.replace(self.source, secrets.token_hex(8)).replace("CAR03,钾", ",")
+        batch = self.add({"his.csv":self.his, "lis.csv":self.header + missing + other})["batchId"]
+        item = dict(batchId=batch, kind="RESULT")
+        key = self.propose(dict(batchId=batch, kind="ITEM"), "EXCLUDE")
+        preview = self.call("/intake/inspect", item)
+        self.assertEqual([r["line"] for r in preview["rows"]], [2])
+        proposal = dict(item, proof=preview["proof"], action="EXCLUDE", reason="合成空值复核")
+        page = self.call("/intake/inspect", dict(decisionId=key), A)
+        review = dict(decisionId=key, proof=page["proof"], comment="核对合成输入")
+        before = self.call("/intake/issues")
+        self.assertEqual([r["id"] for r in before["history"]], [key])
+        for change in (dict(department="CARD"), dict(department="OTHER"), dict(start="2000-01-01"),
+                       dict(end="2100-01-01"), dict(unknown=True)):
+            with self.subTest(change=change):
+                self.scope(**change)
+                for actor in (self.owner, A):
+                    self.assertEqual(self.call("/intake/issues", actor=actor),
+                                     dict(restricted=True, groups=[], history=[], corrections=[]))
+                for body in (item, dict(view="patientLabs"), dict(decisionId=key),
+                             dict(decisionId=key, kind="LAB_CORRECTION"), dict(decisionId=key+1)):
+                    self.call("/intake/inspect", body, A, 403)
+                self.call("/intake/propose", proposal, status=403)
+                for action in ("RETURN", "APPROVE"):
+                    self.call("/intake/review", dict(review, decision=action), A, 403)
+        self.scope()
+        self.assertEqual(self.call("/intake/issues"), before)
+        self.assertEqual(self.call("/intake/review", dict(review, decision="APPROVE"), A)["status"], "EXCLUDED")
+
+    def test_scoped_exact_lab_correction_still_requires_independent_review(self):
+        approved = dict(department="CARD", start="2000-01-01", end="2100-01-01")
+        self.scope(**approved)
+        self.add({"his.csv":self.his, "lis.csv":self.header + self.row})
+        data = request({"change.csv":self.header + self.row.replace("4.25", "4.38")})
+        pre = self.call(PATH, dict(data, mode="correctionPreview"))
+        key, = self.call(PATH, dict(data, mode="correctionPropose", proof=pre["proof"]))["ids"]
+        overview = self.call("/intake/issues")
+        self.assertIs(overview["restricted"], True)
+        self.assertEqual([r["id"] for r in overview["corrections"]], [key])
+        page = self.call("/intake/inspect", dict(decisionId=key), A)
+        self.assertTrue(page["ready"])
+        review = dict(decisionId=key, decision="APPLIED", confirmed=True, proof=page["proof"],
+                      comment=page["opinions"]["APPLIED"][0])
+        self.call("/intake/review", review, status=403)
+        self.call("/intake/inspect", dict(view="patientLabs", decisionId=key), A, 403)
+        self.scope(unknown=True)
+        self.assertEqual(self.call("/intake/issues")["corrections"], [])
+        self.call("/intake/inspect", dict(decisionId=key), A, 403)
+        self.call("/intake/review", review, A, 403)
+        self.scope(**approved)
+        self.assertEqual(self.call("/intake/review", review, A)["status"], "APPLIED")

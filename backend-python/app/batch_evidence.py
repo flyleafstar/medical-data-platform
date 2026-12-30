@@ -120,6 +120,10 @@ def term_details(t):
                 unitAssessment=t.get("unitAssessment"))
 
 
+def row_id(tid, domain, batch, key):
+    return sha256(f"{tid}|{domain}|{batch}|{key}".encode()).hexdigest()[:24]
+
+
 class Evidence:
     def __init__(self, catalog, item):
         self.ctl = ctl = catalog.ctl
@@ -157,7 +161,7 @@ class Evidence:
 
     def add(self, domain, batch, ref, key, term=None, **attrs):
         # Source visit identifiers, DICOM UIDs, document text and lab values stay outside the receipt.
-        rid = sha256(f"{self.ctl.tid}|{domain}|{batch}|{key}".encode()).hexdigest()[:24]
+        rid = row_id(self.ctl.tid, domain, batch, key)
         row = dict(id=rid, domain=domain, batch=batch, ref=ref, checked=[], hits=[], **attrs)
         if term:
             row["term"] = term["key"]
@@ -476,6 +480,48 @@ def select(data, body, details, comparison=None, prior=None):
     return page
 
 
+def visible_receipt(ctl, index, data, details):
+    """执行凭据、整批数量和阻断不变，历史与当前明细均须满足本次授权。"""
+    if not ctl.space or ctl.oncology:
+        return data
+    from app.qc_origin import DOMAIN, scope_for
+    from app.stage_fields import _day, visit_in_scope
+    from app.stay_cohort import in_window
+    scope = scope_for(ctl)
+    fields = scope["fields"]
+    labs = fields.get("labs", ())
+    hide = [name for name,key in (("value","valueAsNumber"),("date","measureTimeShifted"),
+                                  ("alignment","alignmentSource")) if key not in labs]
+    for detail in details.values():
+        for name in hide:
+            detail.pop(name,None)
+    limited = any(scope[k] for k in ("department","start","end"))
+    domains = dict(DOMAIN, PROC="visits", HOLD="labs", PATIENT_LAB="labs")
+    rows = [r for r in data["rows"] if r["domain"]=="UNLINKED" or domains.get(r["domain"]) in fields]
+    if not limited and len(rows)==len(data["rows"]):
+        return data
+    if limited:
+        allowed = set()
+        for ref, old in data["cases"].items():
+            ep = index.cases.get(ref)
+            if not ep or old.get("alias") != ep["personId"] or not visit_in_scope(ep,scope):
+                continue
+            if "HIS" in ep["modalitiesBitmap"]:
+                for domain in ("HIS","PROC"):
+                    allowed.add((ref,row_id(ctl.tid,domain,ep["batchId"],ref)))
+            for domain,date in (("LIS","measureTimeShifted"),("PACS","studyDateShifted"),
+                                ("EMR","docDateShifted"),("PATH",None)):
+                if domains[domain] not in fields:
+                    continue
+                for row in qc.records(domain,ep,index.state["qcContext"][ref]):
+                    if not date or in_window(_day(row.get(date)),scope):
+                        allowed.add((ref,row_id(ctl.tid,domain,row["batchId"],row[qc.IDENTIFIER[domain]])))
+        rows = [r for r in rows if (r["ref"],r["id"]) in allowed]
+    counts = Counter(r.get("term") for r in rows)
+    terms = {k:dict(t,count=counts[k]) for k,t in data["terms"].items() if counts[k]}
+    return dict(data, rows=rows, terms=terms, restricted=True)
+
+
 def handle(ctl, body, write):
     key = required_text(body, "id")
     if write:
@@ -531,6 +577,7 @@ def handle(ctl, body, write):
             evidence = Evidence(catalog, item)
             data, details = evidence.report, evidence.details
             proof = sha256(encode(data)).hexdigest()
+        data = visible_receipt(ctl, catalog.index, data, details)
         cache[slot] = ((key, rid, trial), item, data, proof, details)
     else:
         _, item, data, proof, details = cached
@@ -557,7 +604,8 @@ def handle(ctl, body, write):
                 can_read = bool(permitted(ctl))
             except RequestError:
                 pass
-        return {"canReadOriginal":can_read, **{k: data[k] for k in ("batch","name","step","sources","study","version","edition","totals")},
+        return {"canReadOriginal":can_read, "restricted":data.get("restricted",False),
+                **{k: data[k] for k in ("batch","name","step","sources","study","version","edition","totals")},
                 "balance":data.get("balance"),
                 "deliveries":reconciliation.deliveries(ctl,key) if not rid and data["step"]=="govern" and not data["study"] else [],
                 "rules": sorted(data["rules"].values(), key=lambda r: (

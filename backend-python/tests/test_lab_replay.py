@@ -1,5 +1,9 @@
 """通用检验文件的重传、复核与逐行原件核对，全部使用临时项目。"""
 import json
+import secrets
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from app.governance import Actor, Controls
 from app.lab_reports import provenance
@@ -15,6 +19,60 @@ HEADER = "source_record_id,syxh,pat_id_card,exam_date,local_code,local_name,val,
 FIRST = "SAMPLE-A,V1,P1,2025-01-01 09:00:00,L1,甲,96,mg/dL,酶法\n"
 SECOND = FIRST.replace("SAMPLE-A", "SAMPLE-B")
 THIRD = FIRST.replace("SAMPLE-A", "SAMPLE-C").replace("09:00:00", "10:02:03")
+
+
+class ScopedReplay(ProjectCase):
+    add = intake.Intake.add
+
+    def setUp(self):
+        with patch("app.server.ensure_default_workspaces_and_seed"):
+            super().setUp()
+        with self.svc.db.session() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM raw_labs").fetchone()[0],0)
+
+    def test_restricted_replay_preserves_the_count_without_exposing_positions(self):
+        self.start(scope=dict(department="心内科", fields={"labs":["localCode"]}))
+        self.grant()
+        row = FIRST.replace("SAMPLE-A","")
+        prior = self.add({"his.csv":VISIT,"lis.csv":HEADER+row})
+        body = request({"next.csv":HEADER+row+"\n"})
+        preview = self.call(PATH,body)
+        detail = preview["labReplay"]
+        self.assertEqual((detail["unkeyed"],detail["suspected"]),(1,1))
+        self.assertTrue(detail["restricted"])
+        self.assertEqual((detail["positions"],detail["batches"],detail["examples"]),([],[],[]))
+        self.assertNotIn(prior["batchId"],str(preview))
+        self.call(PATH,dict(body,mode="commit",proof=preview["proof"],confirmIndependent=True),status=409)
+
+    def test_same_key_conflict_blocks_without_disclosing_location(self):
+        for rule in ({"department":"CARD"},{"end":"2032-12-31"},{}):
+            self.start(name=secrets.token_hex(8),scope=dict(fields={"labs":["valueAsNumber"]},**rule))
+            self.grant()
+            v,p,k = (secrets.token_hex(12) for _ in range(3))
+            day = f"2044-10-{1+secrets.randbelow(25):02d}"
+            value = 30 + secrets.randbelow(100)
+            his = f"syxh,id_card,dept_name,admit_date,discharge_date,visit_type\n{v},{p},OTHER,{day},{day},住院\n"
+            row = f"{k},{v},{p},{day},X,合成检验,{value},mg/dL,酶法\n"
+            self.add({"his.csv":his,"lis.csv":HEADER+row})
+            other = row.replace(f",{value},",f",{value+1},")
+            fresh = secrets.token_hex(12)
+            for data in (other, (row+other).replace(k,fresh)):
+                req = Request(self.base+PATH, data=json.dumps(request({"next.csv":HEADER+data})).encode(),
+                              headers={"Content-Type":"application/json","X-Research-Token":self.secret,
+                                       "X-LingShu-Tenant":self.tid,"X-Research-User":self.owner[0],
+                                       "X-Research-Role":self.owner[1],"X-Research-Name":"test"})
+                with self.assertRaises(HTTPError) as failed:
+                    urlopen(req,timeout=8)
+                with failed.exception as err:
+                    self.assertEqual(err.code,409)
+                    message = json.dumps(json.load(err),ensure_ascii=False)
+                self.assertEqual("张表第" in message,not rule)
+                if rule:
+                    self.assertNotIn("原批次第",message)
+                self.assertNotIn(k,message)
+            with self.svc.db.session() as db:
+                self.assertEqual([r[0] for r in db.execute("SELECT val FROM raw_labs WHERE tenant_id=?", (self.tid,))],
+                                 [value])
 
 
 class Replay(ProjectCase):

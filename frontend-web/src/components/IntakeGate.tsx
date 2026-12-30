@@ -4,7 +4,7 @@ import "./IntakeGate.css";
 export type GateMode="isolate"|"reject";
 type Issue={code:string; label:string; category:"完整性"|"一致性"|"关键字段"|"其他";
   level:"hold"|"warn"|"block"; count:number; lines:number[]; tables?:(number|null)[]; action:string};
-export type Gate={mode:GateMode; blocked:boolean; accepted:number; held:number; issues:Issue[]};
+export type Gate={mode:GateMode; blocked:boolean; accepted:number; held:number; issues:Issue[]; restricted?:boolean};
 const levels={hold:"隔离",warn:"提示",block:"拦截"};
 
 export function GatePolicy({mode,change,disabled}:{mode:GateMode;change:(v:GateMode)=>void;disabled?:boolean}){
@@ -40,8 +40,9 @@ export function IntakeGate({gate,mode,saved}:{gate?:Gate;mode:GateMode;saved?:bo
       <strong>数据准入</strong>
       <span>{saved?"接入时通过":gate.blocked?"预计通过":"可进入治理"} <b>{count(gate.accepted)}</b> 条</span>
       <span>{saved?"接入时隔离":"需隔离"} <b>{count(gate.held)}</b> 条</span>
-      <span>建议核实 <b>{count(warnings)}</b> 次</span>
+      {!gate.restricted&&<span>建议核实 <b>{count(warnings)}</b> 次</span>}
     </div>
+    {gate.restricted&&<div className="gate-note">以上为整批准入数量。当前项目限定了科室或日期，无法确认归属的行号及原因已隐藏。</div>}
     {gate.blocked&&<div role="alert">整批拦截，无法提交。以上为预判数量，请修正后重新预览。</div>}
     {gate.issues.map(i=><div className="gate-issue" key={i.code}>
         <span>{i.category}</span><strong>{i.label}</strong>

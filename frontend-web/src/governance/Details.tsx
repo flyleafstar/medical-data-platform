@@ -14,6 +14,12 @@ import { domains, outcomes, scope, status, termDomains, useEvidence, type Covera
 
 import { Contrast, Groups, Guidance, Original, OutcomeBar, Unit, noMeasurement, type Results } from "./QualityDetails";
 
+function currentValue({current,domain,mapping,changed}:Row){
+  if(!current||domain!=="LIS")return changed?"已处理":"—";
+  if(!("value" in current))return "数值未授权";
+  return current.value==null?"无数值":[current.value,mapping?.unit].filter(v=>v!=null&&v!=="").join(" ");
+}
+
 const mappingNames:Record<string,string>={READY:"可送审",HOLD:"待核实",PENDING:"待复核",ACTIVE:"已生效"};
 const display=(t:Term)=>t.target?[t.system,t.target].join(" "):t.source?"来源声明 "+t.source:t.candidate?"候选 "+t.candidate:"未映射";
 const identity=(t:Term)=>[t.code,t.unit].filter(Boolean).join(" · ");
@@ -293,7 +299,7 @@ export function Records({s,filter:initial,compare,from,open,back}:{s:Summary;fil
       {p.rows.map(r=>"id" in r&&<button key={r.id} className="gd-record" onClick={()=>inspect(r)}>
         <span>{domains[r.domain]} · {r.case?.separate||r.name||r.case?.alias||"未关联"}<small>{r.ref||sourceTitle(s,r.batch)}</small></span>
         <Change r={r} rule={rule}/>
-        <span>{r.current?.value!=null?r.current.value+" "+(r.mapping?.unit||""):r.changed?"已处理":r.current?.date?"无数值":"—"}
+        <span>{currentValue(r)}
           <small>{r.current?.date||""}</small></span>
         <span className="gd-action">{r.priorGroup&&outcomes[r.priorGroup]+" → "}{rule?result(r,rule).label:r.hits.length?r.hits.length+" 项命中":"查看追溯"} ›
           <small>{rule?result(r,rule).reason:r.hits.slice(0,2).join(" · ")}{r.case&&!r.case.passed&&" 事件阻断"}</small></span>
@@ -347,7 +353,7 @@ function Trace({s,row:r,rule,close,open}:{s:Summary;row:Row;rule?:Rule;close:()=
         <p>{r.batch}　{src?.template}</p>
         {current?.recordId&&<small>本地记录 {current.recordId}</small>}</section>
       <section><h3>02　治理前后</h3><div className="gd-delta"><Change r={r}/></div>
-        {current?.date&&<p>{current.date} · 研究日期　{current.value!=null?current.value+" "+(r.mapping?.unit||""):"无数值"}</p>}
+        {current&&r.domain==="LIS"&&<p>{current.date&&current.date+" · 研究日期　"}{currentValue(r)}</p>}
         {r.mapping&&<Item t={r.mapping} s={s}/>}</section>
       <section><h3>03　适用与命中 · {r.hits.length} 项命中</h3>
         {related.map(q=>{

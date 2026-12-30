@@ -99,6 +99,7 @@ class IdentityBoundary(unittest.TestCase):
     def project(self, title, *, allow_text=True):
         self.tid = ""
         fields = dict(visits=["episodeId","personId","anchorEventDate","deptName"],
+                      labs=["episodeId","personId"],
                       notes=["episodeId","personId","anchorEventDate","deidCleanText"],
                       slides=["episodeId","personId","widthPx","heightPx","pageNumber","pageCount"],
                       images=["episodeId","personId","studyDateShifted","instanceSliceCount","modalityCode"])

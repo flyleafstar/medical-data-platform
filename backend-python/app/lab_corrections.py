@@ -20,6 +20,7 @@ OPINIONS = {
 }
 LABELS = {k: v[-1] for k, v in LIS_FIELD_MAP.items()}
 LABELS.update(pat_id_card="患者关联键", exam_date="检验时间", val="检验结果", local_code="检验项目编码")
+OWNERSHIP = {LABELS[k] for k in ("syxh", "pat_id_card", "exam_date")}
 
 
 def _originals(ctl, wanted):
@@ -85,6 +86,13 @@ def _sources(ctl, batches, labs):
         ) ORDER BY item_id""",(ctl.tid,json.dumps(list(batches)),ctl.tid,json.dumps(list(labs))))]
 
 
+def _restricted(ctl):
+    from app.qc_origin import scope_for
+    scope = scope_for(ctl)
+    return not scope or any(scope[k] for k in ("department", "start", "end")) or not (
+        {"valueAsNumber", "valueAsConcept"} & set(scope["fields"].get("labs", ())))
+
+
 def _available(ctl, wanted):
     """按当前岗位、项目字段、科室、平移日期和唯一归属重新限定可见结果。"""
     from app.qc_origin import scope_for
@@ -101,7 +109,8 @@ def _available(ctl, wanted):
         AND l.syxh<>'' AND l.pat_id_card<>'' AND v.channel<>'ASSET'""", (ctl.tid,json.dumps(list(wanted))))}
     result = {}
     for ep in ctl.clinical_state()["episodes"]:
-        if ep.get("identityPending") or scope["department"] and scope["department"] != ep["deptName"]:
+        if (ep.get("identityPending") or scope["department"] and scope["department"] != ep["deptName"]
+                or not in_window(ep.get("anchorEventDate"),scope)):
             continue
         for lab in ep["lisDetails"]:
             rid = lab["measurementId"]
@@ -145,6 +154,37 @@ def _candidate(tid, old, original, extra, prior, access, value):
                 before=before, after=value, field=field, flag=flag)
 
 
+def _authorized(ctl, rows):
+    # 只可退回的旧单没有 change，须从原批次、表号、行号唯一反查已接纳检验。
+    limited = _restricted(ctl)
+    positions = defaultdict(list)
+    locations = {(r["batchId"],r["oldTable"],r["oldLine"]) for r in rows if "change" not in r} if limited else set()
+    if locations:
+        for batch, table, line, rid in ctl.conn.execute("""SELECT batch_id,source_table,source_row,lab_id
+                FROM intake_lab_rows WHERE tenant_id=? AND (batch_id,source_table,source_row) IN (
+                    SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')
+                    FROM json_each(?))""", (ctl.tid,json.dumps(list(locations)))):
+            positions[batch,table,line].append(rid)
+    wanted = {r["change"]["lab"] for r in rows if "change" in r}
+    wanted.update(ids[0] for ids in positions.values() if len(ids)==1)
+    visible = _available(ctl,wanted)
+
+    def allowed(row):
+        change = row.get("change")
+        if change:
+            access = visible.get(change["lab"])
+            return bool(access and change["field"] in access[1] and change["owner"] == access[2]
+                        and row["batchId"] == access[0]["batch_id"])
+        if not limited:
+            return True
+        keys = positions[row["batchId"],row["oldTable"],row["oldLine"]]
+        access = visible.get(keys[0]) if len(keys)==1 else None
+        return bool(access and access[0]["batch_id"] == row["batchId"]
+                    and lab_revisions.result_field(access[0]["val_text"]) in access[1]
+                    and not OWNERSHIP.intersection(row["fields"]))
+    return allowed, visible
+
+
 def _page(rows, body, visible):
     page = page_of(rows, body)
     page["changes"] = []
@@ -158,20 +198,33 @@ def _page(rows, body, visible):
 
 
 def propose(ctl, meta, conflicts, sources):
-    if not conflicts:
-        raise RequestError(409, "未发现与已接入记录同号异值的检验，请重新预览。")
+    limited = _restricted(ctl)
+    visible = _available(ctl,{old["lab_id"] for old,*_ in conflicts.values()})
+    if limited:
+        # 范围外的行不进入重复单查询、原件核对或页数统计。
+        def allowed(old, fields):
+            access = visible.get(old["lab_id"])
+            if not access:
+                return False
+            raw, permitted, _ = access
+            return (raw["batch_id"] == old["batch_id"] and lab_revisions.result_field(raw["val_text"]) in permitted
+                    and fields.get("syxh")==raw["syxh"] and fields.get("pat_id_card")==raw["pat_id_card"]
+                    and normalize_date_str(fields.get("exam_date",""),"")==raw["exam_date"])
+        conflicts = {k:v for k,v in conflicts.items() if allowed(v[0],v[1])}
     c, tid = ctl.conn, ctl.tid
     prior = {key: ident for key, ident in c.execute("""SELECT change_id,decision_id FROM intake_lab_corrections
         WHERE tenant_id=? AND change_id IN (SELECT value FROM json_each(?))""", (tid, json.dumps(list(conflicts))))}
     for key in prior:
         del conflicts[key]
+    if limited and prior:
+        shown = {item["id"] for item in history(ctl)}
+        prior = {k:v for k,v in prior.items() if v in shown}
     wanted = {old["lab_id"]: old for old, *_ in conflicts.values()}
     batches = _sources(ctl,{r["batch_id"] for r in wanted.values()},wanted)
     if any(archived for _,_,archived in batches):
         raise RequestError(409,"检验或对应就诊的来源批次已归档，请恢复后重新预览更正。")
     originals = _originals(ctl, wanted) if wanted else {}
     versions = lab_revisions.history(c, tid)
-    visible = _available(ctl, wanted)
     groups = defaultdict(list)
     for key, (old, fields, extra, table, line, invalid) in conflicts.items():
         rid = old["lab_id"]
@@ -182,6 +235,8 @@ def propose(ctl, meta, conflicts, sources):
         labels = [LABELS.get(k, "其他字段") for k in changed]
         if extra != other:
             labels.append("未映射列")
+        if limited and OWNERSHIP.intersection(labels):
+            continue
         item = dict(batchId=old["batch_id"], oldTable=old["source_table"], oldLine=old["source_row"],
                     table=table, line=line, fields=labels)
         if not invalid and changed == ["val"] and extra == other:
@@ -190,6 +245,8 @@ def propose(ctl, meta, conflicts, sources):
                 item["change"] = candidate
         # 无法核验的行单独退回，不能因此放行，也不占用可更正行的复核单。
         groups[old["batch_id"], "change" in item].append([key, item])
+    if not groups and not prior:
+        raise RequestError(409, "未发现与已接入记录同号异值的检验，请重新预览。")
     proof = token([tid, ctl.actor.id, sources, meta.get("templateId"), meta.get("profile"), meta.get("headerRow"),
                    meta.get("packageName"), meta.get("sourceDept"), meta.get("gateMode"), meta.get("hasForeignApplyNo"),
                    ctl.release["version"], batches, list(groups.values()), prior])
@@ -215,10 +272,20 @@ def propose(ctl, meta, conflicts, sources):
 
 
 def history(ctl):
-    return [dict(id=r["id"], batchId=r["batch_id"], count=r["count"], status=r["status"],
+    decisions = ctl.conn.execute("""SELECT * FROM intake_decisions
+        WHERE tenant_id=? AND kind='LAB_CORRECTION' ORDER BY id DESC""", (ctl.tid,)).fetchall()
+    counts = {d["id"]:d["count"] for d in decisions}
+    if decisions and _restricted(ctl):
+        grouped = defaultdict(list)
+        for row in ctl.conn.execute("""SELECT decision_id,change_id,detail FROM intake_lab_corrections
+                WHERE tenant_id=? ORDER BY rowid""", (ctl.tid,)):
+            grouped[row["decision_id"]].append(row)
+        entries = {d["id"]:lab_revisions.entries(grouped[d["id"]],d) for d in decisions}
+        allowed, _ = _authorized(ctl,[r for items in entries.values() for _,r in items])
+        counts = {key:sum(allowed(r) for _,r in items) for key,items in entries.items()}
+    return [dict(id=r["id"], batchId=r["batch_id"], count=counts[r["id"]], status=r["status"],
                  created=r["created"], reviewed=r["reviewed"], comment=r["comment"])
-            for r in ctl.conn.execute("""SELECT * FROM intake_decisions
-                WHERE tenant_id=? AND kind='LAB_CORRECTION' ORDER BY id DESC""", (ctl.tid,))]
+            for r in decisions if counts[r["id"]]]
 
 
 def _current(ctl, decision, entries, visible):
@@ -272,7 +339,15 @@ def review(ctl, route, body, decision):
         AND target_biz_id=? AND json_extract(diff_summary_json,'$.proof')=?
         AND json_extract(diff_summary_json,'$.actorId')=?""", (tid,str(ident),decision["proof"],decision["author"])).fetchone():
         raise RequestError(409, "更正单和提交依据不一致，请重新核对。")
-    visible = _available(ctl, [ch["lab"] for ch in changes])
+    allowed, visible = _authorized(ctl,[r for _,r in entries])
+    shown = [r for _,r in entries if allowed(r)]
+    if len(shown) != len(entries):
+        if route != "POST /intake/inspect":
+            raise RequestError(409, "当前授权无法核对整单，请重新核实。")
+        page = _page(shown,body,visible)
+        if not shown:
+            page["changes"] = [None]
+        return dict(page, proof="", opinions={}, ready=False)
     ready = pending and len(changes) == len(entries) and _current(ctl,decision,entries,visible)
     batches = _sources(ctl,[decision["batch_id"]],[ch["lab"] for ch in changes])
     proof = token([tid, actor.id, ident, decision["proof"], decision["status"], ctl.release["version"], batches, ready])

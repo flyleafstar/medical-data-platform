@@ -780,14 +780,24 @@ def resolve_qc_issue_in_db(
     issue_id: str,
     status: str,
     operator: str = "林主治医师",
+    *, control=None,
 ) -> dict[str, Any]:
     """根据质控工单号执行真实清洗修复（改写 SQLite 贴源记录并持久化修复状态）."""
     ts = now_str()
     with db.session() as conn:
         if status not in ("AUTO_CLEANED", "MANUAL_FIXED", "QUARANTINED", "OPEN"):
             raise ValueError("质控处理状态无效")
-        issues = compute_tenant_multimodal_state(conn, tenant_id)["qcIssues"]
-        issue = next((item for item in issues if item["issueId"] == issue_id), None)
+        state = compute_tenant_multimodal_state(conn, tenant_id)
+        public_id = issue_id
+        if control and control.space:
+            from app.project_access import clinical_view
+            from app.governance import RequestError
+            aliases = clinical_view(control, state)["_issueKeys"]
+            public_id = next((k for k,v in aliases.items() if issue_id in (k,v)), None)
+            if public_id is None:
+                raise RequestError(404, "当前范围未找到此质控问题")
+            issue_id = aliases[public_id]
+        issue = next((item for item in state["qcIssues"] if item["issueId"] == issue_id), None)
         if not issue or issue["status"] != ("QUARANTINED" if status == "OPEN" else "OPEN"):
             raise ValueError("质控问题不存在或已经处理")
         if issue["suggestedOperator"] == "REVIEW_IDENTITY":
@@ -876,7 +886,9 @@ def resolve_qc_issue_in_db(
         )
         db.append_audit(conn, tenant_id, "QUALITY", "RESOLVE_ISSUE", issue_id, operator, {"status": status, "action": action_desc})
         state = compute_tenant_multimodal_state(conn, tenant_id)
-        return {"issueId": issue_id, "status": status, "action": action_desc, "qcIssues": state["qcIssues"]}
+        if control and control.space:
+            state = clinical_view(control, state)
+        return {"issueId": public_id, "status": status, "action": action_desc, "qcIssues": state["qcIssues"]}
 
 
 def save_manual_fusion_link(

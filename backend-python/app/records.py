@@ -4,8 +4,8 @@ import time
 from app import note_checks
 from app.clinical_labels import DOCUMENTS, image_name, lab_display, visit_labels
 from app.journey import independent as detached, radiology
-from app.lab_conditions import project_episode
-from app.reports import domains, image_access, scope_for, in_window
+from app.lab_conditions import profile, project_episode, scoped_labs
+from app.reports import domains, image_access, scope_for, in_window, study_note
 from app.mapping_library import MODALITIES
 from app.snapshots import clinical
 from app.batch_service import page_of
@@ -48,7 +48,7 @@ def evidence(ep, query):
     images = ep["pacsSeriesList"]
     if not query and len(images)>1:
         types = " / ".join(dict.fromkeys(image_name(s["modalityCode"]) for s in images))
-        return dict(evidence=f"{types} · {len(images)} 个序列 · 合计 {sum(s['instanceSliceCount'] for s in images):,} 帧")
+        return dict(evidence=f"{types} · {len(images)} 个序列 · 合计 {sum(s['instanceSliceCount'] or 0 for s in images):,} 帧")
     for series in images:
         if not query or query in series_text(series).casefold():
             return hit(f"{image_name(series['modalityCode'])} · {series['stdProtocolName']} · {series['instanceSliceCount']} 帧",
@@ -74,6 +74,8 @@ def linked_detail(ep, item, view, scope):
     extra = {}
     if view == "series":
         access = image_access(ep, item, scope)
+        if item.get("reportAvailable") and access.get("imageSheetAvailable") and "deidCleanText" in scope["fields"].get("notes", ()):
+            access["reportAvailable"] = True
         if not access.get("reportAvailable"):
             item = {k:v for k,v in item.items() if k not in ("findings", "impression")}
         extra.update(modalityLabel=image_name(item["modalityCode"]), bodyPartLabel=image_name(item["bodyPartStdName"]))
@@ -88,6 +90,101 @@ def linked_detail(ep, item, view, scope):
         if available:
             extra["reportAvailable"] = True
     return dict(item, **extra)
+
+
+def project_images(ctl, ep, original, scope):
+    """按同批同序列核对脱敏报告，原检查号仅用于内部归组。"""
+    from app.batch_index import fingerprint
+    fields = scope["fields"]
+    pixels = {"episodeId","modalityCode","instanceSliceCount"} <= set(fields["images"])
+    text = "deidCleanText" in fields.get("notes", ())
+    paired = text and study_note(original, scope)
+    sources = {(r["batchId"],r["imageOccurrenceId"]):r for r in original["pacsSeriesList"]}
+    for item in ep["pacsSeriesList"]:
+        raw = sources[item["batchId"],item["imageOccurrenceId"]]
+        if uid := raw.get("studyInstanceUid"):
+            item["studyInstanceUid"] = fingerprint([ctl.tid,item["batchId"],uid])
+        item["hasPixels"] = pixels and bool(raw.get("hasPixels"))
+        if text:
+            item.update({k:raw.get(k,"") for k in ("findings","impression")})
+            if paired:
+                item["reportAvailable"] = True
+
+
+def scoped_records(ctl, episodes, scope, route, body, pages):
+    """先用未隐藏的科室、平移日期核对就诊，再按各类明细的日期和授权列投影。"""
+    from app.stage_fields import _day, project, visit_in_scope
+    from app.variable_sources import with_course
+
+    rows = [ep for ep in episodes if visit_in_scope(ep, scope)]
+    target = None
+    if route in ("POST /records/episode", "POST /records/journey"):
+        target = next((e for e in rows if e["episodeId"] == body.get("episodeId")), None)
+        if not target:
+            return []
+        rows = ([target] if route.endswith("/episode") else
+                [e for e in rows if e["personId"] == target["personId"]])
+
+    counts = {}
+    if pages and scope["fields"].get("labs"):
+        # 目录和无检验筛选的事件列表只需首条可见检验及其余条数。
+        brief = route == "GET /catalog" or (
+            route == "POST /records" and body.get("view", "events") == "events"
+            and set(body) <= {"view","page","size","version","includeBlocked"})
+        for i, ep in enumerate(rows):
+            if not ep["lisMetricCount"]:
+                continue
+            skip, count = 0, ep["lisMetricCount"]
+            if scope["start"] or scope["end"]:
+                count = 0
+                days = ctl.conn.execute("""SELECT exam_date,count(*) FROM raw_labs
+                    WHERE tenant_id=? AND syxh=? GROUP BY exam_date ORDER BY exam_date""", (ctl.tid,ep["rawSyxh"]))
+                for day, n in days:
+                    if in_window(_day(pages.shift(day, pages.offsets[ep["personId"]])), scope):
+                        count += n
+                    elif count:
+                        break
+                    else:
+                        skip += n
+            if count:
+                if brief:
+                    counts[ep["episodeId"]] = count
+                    count = 1
+                rows[i] = dict(ep, lisDetails=pages.details(ctl.conn, ep, skip, count))
+    projected = project(ctl, rows, scope, "govern")
+    originals = {e["episodeId"]:e for e in rows}
+    for ep in projected:
+        original = originals[ep["episodeId"]]
+        if (route == "POST /records/episode" and body.get("evidence") is True and ep["_hasVisit"]
+                and "episodeId" in scope["fields"]["visits"]):
+            ep["lineageTrace"] = original.get("lineageTrace", ())
+        if ep["pacsSeriesList"]:
+            project_images(ctl, ep, original, scope)
+        # 未授权的检测条件只参与同一次病程内的精确分组，绝不向响应附加原始检验行。
+        if route == "POST /records/journey" and ep["lisDetails"]:
+            labs = {r["measurementId"]:r for r in original["lisDetails"]}
+            for lab in ep["lisDetails"]:
+                lab.pop("labSource", None)
+                lab["_profile"] = profile(labs[lab["measurementId"]])
+        if ep["episodeId"] in counts:
+            ep["lisMetricCount"] = counts[ep["episodeId"]]
+        if target and ep["episodeId"] == target["episodeId"] and scope.get("variables"):
+            observed = with_course(ctl, dict(original, lisDetails=scoped_labs(original, scope)), scope)
+            if "course" in observed:
+                ep["course"] = observed["course"]
+            if "service" in scope["variables"] and "course" in observed:
+                by_id = {r["measurementId"]:r for r in observed["lisDetails"]}
+                for lab in ep["lisDetails"]:
+                    raw = by_id[lab["measurementId"]]
+                    lab.update({k:raw[k] for k in ("service","serviceStatus","sampleSeconds") if k in raw})
+    return projected
+
+
+def clean_detail(ep):
+    result = {k:v for k,v in ep.items() if not k.startswith("_")}
+    result["lisDetails"] = [{k:v for k,v in r.items() if not k.startswith("_")} for r in ep["lisDetails"]]
+    result["pacsSeriesList"] = [{k:v for k,v in r.items() if k!="studyInstanceUid"} for r in ep["pacsSeriesList"]]
+    return result
 
 
 def handle(ctl, route, body):
@@ -112,8 +209,13 @@ def handle(ctl, route, body):
     datasets = list_research_datasets(ctl.db, ctl.tid) if catalog or "datasetId" in body else []
     snapshot = any(d["datasetId"] == body.get("datasetId") and d["stats"].get("snapshot") for d in datasets)
     single = route == "POST /records/episode" and "datasetId" not in body and "termKey" not in body
+    project_scope = scope_for(ctl) if not viewer and (ctl.space or "datasetId" not in body) else {}
+    restricted = bool(ctl.space and not stage)
+    if restricted and route == "POST /records/episode" and "document" in body and (
+            "deidCleanText" not in project_scope["fields"].get("notes", ())):
+        raise RequestError(403, "当前范围不含文书正文")
     pages = None
-    if not viewer and not stage and (catalog or single or snapshot or route == "POST /records/journey"):
+    if not viewer and not stage and (restricted or catalog or single or snapshot or route == "POST /records/journey"):
         from app.lab_pages import overview
         pages = overview(ctl)
     if pages:
@@ -121,6 +223,14 @@ def handle(ctl, route, body):
     else:
         state = ctl.clinical_state() if not viewer or ctl.published else {"episodes":[]}
     episodes = state["episodes"]
+    if restricted:
+        episodes = scoped_records(ctl, episodes, project_scope, route, body, pages)
+        pages = None
+        # 授权列可能不含科室、日期。与阶段读路径一样，不用已隐藏的值再判一次归属。
+        project_scope = dict(project_scope, department="", start="", end="")
+        if datasets:
+            valid = {e["episodeId"] for e in episodes}
+            datasets = [d for d in datasets if set(d["episodeIds"]) <= valid]
     if viewer:
         episodes = [ep for ep in episodes if ep["crossModalQcStatus"] == "PASS"]
         valid = {ep["episodeId"] for ep in episodes}
@@ -131,12 +241,12 @@ def handle(ctl, route, body):
 
     if route == "POST /records/journey":
         from app.journey import course
-        return course(ctl, episodes, body, pages=pages)
+        return course(ctl, episodes, body, pages=pages, projected_scope=project_scope if restricted else None)
 
     if route == "POST /cdr/multimodal-search":
-        scope = scope_for(ctl)
         ctl.audit("SEARCH",ctl.tid,{"version":ctl.release["version"]})
-        return match_episodes([project_episode(ep, scope) for ep in episodes],body,t0)
+        items = [project_episode(ep, project_scope) for ep in episodes]
+        return match_episodes([clean_detail(ep) for ep in items] if restricted or stage else items,body,t0)
 
     split = body.get("split") or ""
     missing = 0
@@ -164,15 +274,18 @@ def handle(ctl, route, body):
         domain = source["domain"]
         if domain in ("CONDITION", "PROCEDURE"):
             prefix = "localDiag" if domain == "CONDITION" else "localProc"
-            episodes = [ep for ep in episodes if (ep["batchId"], ep[prefix+"Code"], ep[prefix+"Name"], "") == target]
+            episodes = [ep for ep in episodes if (ep["batchId"], ep.get(prefix+"Code"), ep.get(prefix+"Name"), "") == target]
         else:
             lab = domain == "MEASUREMENT_LIS"
             field = "lisDetails" if lab else "pacsSeriesList"
             def same(row):
                 return (row["batchId"], row["localCode"], row["localItemName"], row["unitStd"]) == target if lab else (
-                    row["batchId"], row["modalityCode"], row["rawSeriesDesc"], "") == target
+                    row["batchId"], row["modalityCode"], row.get("rawSeriesDesc"), "") == target
             episodes = [{**ep, field: rows} for ep in episodes if (rows := list(filter(same, ep[field])))]
-    project_scope = scope_for(ctl) if not viewer and "datasetId" not in body else {}
+        if restricted:
+            if not episodes:
+                raise RequestError(404, "当前范围没有此词条")
+            term["count"] = sum(len(ep[field]) for ep in episodes) if domain not in ("CONDITION","PROCEDURE") else len(episodes)
     scope = project_scope if not term else {}
 
     if route == "POST /records/episode":
@@ -208,15 +321,13 @@ def handle(ctl, route, body):
         ctl.audit("RECORD_OPEN", ep["episodeId"], {"version": ctl.release["version"],
                   **({"datasetId":body["datasetId"],"source":True} if originals else {})})
         visible = published_episode(ep) if viewer else ep
-        if single and scope and not stage:
+        if single and scope and not stage and not restricted:
             from app.variable_sources import with_course
             visible = with_course(ctl, visible, scope)
         if ctl.space:
             visible = project_episode(visible,project_scope)
-        if stage:
-            visible = {k:v for k,v in visible.items() if not k.startswith("_")}
-            visible["lisDetails"] = [{k:v for k,v in r.items() if not k.startswith("_")} for r in visible["lisDetails"]]
-            visible["pacsSeriesList"] = [{k:v for k,v in r.items() if k!="studyInstanceUid"} for r in visible["pacsSeriesList"]]
+        if stage or restricted:
+            visible = clean_detail(visible)
         result = dict(visible, **visit_labels(ep), independent=detached(ctl, visible))
         result.pop("rawSyxh", None)
         if "datasetId" in body:
@@ -245,7 +356,7 @@ def handle(ctl, route, body):
         if view == "slides":
             raise RequestError(403, "当前权限不含图像原件")
         episodes = [published_episode(ep) for ep in episodes]
-    elif ctl.space:
+    elif ctl.space and not (restricted and view == "events"):
         episodes = [project_episode(ep,project_scope) for ep in episodes]
     query = str(body.get("query") or "").strip().casefold()
     modality = query.upper() if view=="series" and query.upper() in MODALITIES else ""

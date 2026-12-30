@@ -266,17 +266,17 @@ class Projects:
         x = self.idx.x
         if task["state"] == "CANCELLED":
             conflict("该范围已关闭，请从原批次查看历史")
+        cases = x.cases
+        if self.ctl.space and not self.ctl.oncology:
+            from app.project_access import clinical_view
+            cases = {e["episodeId"]:e for e in clinical_view(self.ctl,x.state)["episodes"]}
         rows = ({"ref": key, "pass": key in self.plan.valid, "inScope": key in self.plan.target,
-                 "flagged": key in x.flagged} for key in sorted(self.plan.total))
+                 "flagged": key in x.flagged} for key in sorted(self.plan.total) if key in cases)
         if "member" in self.b:
             ref = required_text(self.b, "member")
-            if self.ctl.oncology or ref not in x.cases or not any(r["ref"] == ref for r in rows):
+            if self.ctl.oncology or ref not in cases or ref not in self.plan.total:
                 raise RequestError(404, "当前任务未找到该事件")
-            if self.ctl.space:
-                from app.lab_conditions import project_episode
-                from app.reports import scope_for
-                return project_episode(x.cases[ref],scope_for(self.ctl))
-            return x.cases[ref]
+            return cases[ref]
 
         def matches(row):
             if mode == "flagged" and not row["flagged"]:

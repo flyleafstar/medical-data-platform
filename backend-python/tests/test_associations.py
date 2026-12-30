@@ -30,16 +30,29 @@ class Associations(ProjectCase):
     def test_generic_pacs_and_notes_keep_their_own_patient_namespace(self):
         self.add({"admissions.csv":intake.ADMIT+intake.STAY})
         records = {"pacs.csv":CT.replace("P001,2026-01-12","MIMIC_P_101,2160-03-04"),
-                   "note.csv":"syxh,pat_id_card,doc_date,raw_text\n,mimic_p_101,2160-03-04,独立记录\n"}
+                   "note.csv":"syxh,pat_id_card,doc_date,raw_text\n,MIMIC_P_101,2160-03-04,独立记录\n"}
         for name,row in records.items():
             explicit = row.replace("\n,","\nMIMIC_H_201,")
             self.call(intake.PATH,intake.request({name:explicit}),status=400)
+        lower = {"note.csv": records["note.csv"].replace("MIMIC_P_101", "mimic_p_101")}
+        self.call(intake.PATH, intake.request({**records, **lower}), status=409)
+        self.assertEqual(len(self.call("/bootstrap")["episodes"]), 1)
         self.add(records)
+        self.call(intake.PATH, intake.request(lower), status=409)
         self.bind()
         episodes = self.call("/fusion/execute",{})
         self.assertEqual(len({r["personId"] for r in episodes}),2)
         self.assertEqual(len(episodes),3)
-        self.assertEqual([r["candidates"] for r in self.list()],[[],[]])
+        assets = self.list()
+        self.assertEqual([r["candidates"] for r in assets],[[],[]])
+        # 列表对跨来源重号隐藏患者标识。按事件核对普通文书和影像同人，且与 MIMIC 就诊分开。
+        self.assertFalse(any(a["personId"] for a in assets))
+        visit, = [e for e in episodes if "HIS" in e["modalitiesBitmap"]]
+        owners = {e["episodeId"]: e["personId"] for e in episodes}
+        first, second = [owners[a["asset"]] for a in assets]
+        self.assertTrue(first)
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, visit["personId"])
 
     def bind(self,only=None):
         b = self.board()

@@ -173,7 +173,7 @@ try {
     await op.goto(target(page) + query);
     await op.getByRole('alert').filter({hasText:'请重新选择批次'}).waitFor();
     assert.deepEqual(await menu.locator('[aria-disabled=true]:not([href])').allTextContents(),
-      ['隐私保护','质量校验','标准映射','数据融合']);
+      ['质量校验','标准映射','数据融合','隐私保护']);
     assert.equal(await op.locator('main button').count(), 0);
     assert.equal(await op.locator('main').getByRole('link', {name:'质量校验'}).count(), 0);
   }
@@ -192,7 +192,7 @@ try {
     const blocked = menu.locator('a[aria-disabled=true]:not([href])');
     const quality = op.locator('main').getByRole('link', {name:'质量校验', exact:true});
     await blocked.first().waitFor();
-    const tools = ['隐私保护', '质量校验', '数据融合'];
+    const tools = ['质量校验', '数据融合', '隐私保护'];
     assert.deepEqual(await blocked.allTextContents(), tools);
     assert.equal(await quality.count(), 0);
     hold.resolve();

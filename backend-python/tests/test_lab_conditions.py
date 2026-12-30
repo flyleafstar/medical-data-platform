@@ -2,7 +2,7 @@
 import json
 
 from test_intake_review import request
-from test_project_spaces import ProjectCase, PICK, FIELDS, VIEW
+from test_project_spaces import A, ProjectCase, PICK, FIELDS, VIEW
 
 HIS = "syxh,id_card,visit_type,入院时间,出院时间,dept_name\nV1,P1,住院,2025-01-01 00:00:00,2025-01-02 12:00:00,内科\n"
 HEAD = "source_system,source_record_id,syxh,pat_id_card,检验时间,local_code,local_name,val,unit,specimen_type,method\n"
@@ -41,11 +41,116 @@ class LabConditions(ProjectCase):
                              (item,value,x["clocks"].get(item)))
         self.assertNotIn("source-private",str(x))
 
+    def test_project_fusion_and_bootstrap_respect_row_scope_and_preserve_receipts(self):
+        his = HIS+"V2,P2,住院,2025-01-03,2025-01-04,外科\n"
+        visible = result(1,"09:01:00",0)
+        outside = result(2,"11:22:00",489621).replace("V1,P1","V2,P2").replace(",S1,演示",",PRIVATE,演示")
+        held = result(3,"10:12:00",798654).replace("V1,P1","V2,P1")
+        body = request({"his.csv":his, "lis.csv":HEAD+visible+outside+held})
+        fields = dict(labs=FIELDS,visits=["episodeId","deptName","anchorEventDate"])
+        for limits, count in ((dict(department="内科"),1), (dict(start="2050-01-01"),0)):
+            with self.subTest(scope=limits):
+                self.start(f"受限项目{count}",scope=dict(fields=fields,**limits))
+                self.grant()
+                preview = self.call("/ingestion/prepare",body)
+                saved = self.call("/ingestion/prepare",dict(body,mode="commit",proof=preview["proof"]))
+                batch = saved["batchId"]
+                for receipt in (preview, saved, self.call("/ingestion/batches/"+batch)):
+                    self.assertTrue(receipt["gate"]["restricted"])
+                    self.assertEqual(receipt["gate"]["issues"],[])
+                    self.assertFalse(receipt["gate"]["blocked"])
+                executed = self.call("/fusion/execute",{})
+                self.assertEqual(len(executed),count)
+                self.assertNotRegex(str(executed),"rawSyxh|PRIVATE|489621|798654")
+                if count:
+                    self.assertEqual(executed[0]["lisDetails"][0]["valueAsNumber"],0)
+                for actor in (self.owner, A):
+                    for path in ("/bootstrap","/bootstrap?compact=1","/fusion/state","/qc/catalog",
+                                 "/ingestion/batches","/ingestion/batches/"+batch):
+                        data = self.call(path, actor=actor)
+                        self.assertNotRegex(json.dumps(data,ensure_ascii=False),
+                                            "CONFLICT|归属冲突|rawSyxh|PRIVATE|489621|798654")
+                        if path.startswith("/bootstrap") or path=="/fusion/state":
+                            self.assertEqual(len(data["episodes"]),count)
+                            if count:
+                                ep = data["episodes"][0]
+                                self.assertEqual((ep["deptName"],ep["lisMetricCount"]),("内科",1))
+                                if "compact" not in path:
+                                    self.assertEqual(ep["lisDetails"][0]["valueAsNumber"],0)
+                        if path.startswith("/bootstrap"):
+                            self.assertEqual(len(data["empiRecords"]), count)
+                if count:
+                    state = self.call("/bootstrap")
+                    owner, = state["empiRecords"]
+                    self.assertEqual((owner["hisPatCnt"],owner["lisSampleCnt"],owner["pacsStudyCnt"]),(1,1,0))
+                    ref = state["episodes"][0]["episodeId"]
+                    trace = self.call("/records/episode",dict(episodeId=ref,evidence=True))["lineageTrace"]
+                    self.assertEqual([n["stage"] for n in trace],["STAGED","DEIDENTIFIED","FUSED"])
+                    self.assertNotRegex(str(trace),"原表|偏移|PRIVATE|V1|P1")
+                    self.assertFalse(any(n.get("sm3Digest") for n in trace))
+                self.assertNotIn("CONFLICT", str(self.call("/audit/logs",actor=A)))
+                with self.svc.db.session() as db:
+                    raw, = db.execute("SELECT manifest_json FROM import_batches WHERE tenant_id=? AND batch_id=?",
+                                      (self.tid,batch)).fetchone()
+                    self.assertIn("CONFLICT",raw)
+
+    def test_project_aliases_preserve_issue_history_without_exposing_visit_ids(self):
+        from test_batches import ref
+        self.start(scope=dict(department="内科",fields={"visits":["episodeId","deptName"]}))
+        self.grant()
+        his = ("syxh,id_card,visit_type,admit_date,dept_name,sex_name,local_diag_name\n"
+               "PRIVATE11,C11,住院,2025-01-01,内科,男,妊娠\nPRIVATE22,C22,住院,2025-01-02,外科,男,妊娠\n")
+        self.call("/ingestion/upload",request({"his.csv":his}))
+        catalog = self.call("/qc/catalog")
+        issue, = catalog["qcIssues"]
+        self.assertNotIn("PRIVATE",str(catalog))
+        self.assertEqual(issue["recordKey"],issue["episodeId"])
+        self.call("/empi/PRIVATE22/review",{"reviewStatus":"CONFIRMED"},status=403)
+        self.call("/archive/commit",{"episodeIds":[issue["episodeId"]]},status=403)
+        self.call("/qc/verify-ocr",{"docId":"outside","episodeId":issue["episodeId"]},status=403)
+        self.call("/qc/issues/QC_PRIVATE22_SEX_DIAG/resolve",{"status":"QUARANTINED"},status=404)
+        for key,status in ((issue["issueId"],"QUARANTINED"),("QC_PRIVATE11_SEX_DIAG","OPEN")):
+            updated = self.call("/qc/issues/"+key+"/resolve",{"status":status})
+            self.assertEqual((updated["issueId"],updated["status"]),(issue["issueId"],status))
+            self.assertNotIn("PRIVATE",str(updated))
+        board = self.board()
+        self.act("bind",sources=[ref(a) for a in board["assets"] if a["step"]=="ingest"],version=board["version"])
+        task = self.board()["projects"][0]["tasks"][0]["id"]
+        rows = self.act("inspect",taskId=task)
+        self.assertEqual([r["ref"] for r in rows["rows"]],[issue["episodeId"]])
+        detail = self.act("inspect",taskId=task,member=issue["episodeId"])
+        self.assertNotIn("PRIVATE",str(detail))
+
+    def test_project_lab_grants_hold_without_stage_parameters(self):
+        self.load_rows(result(1,"09:00:00",0), result(2,"10:00:00",32),
+                       fields=["episodeId","localCode","valueAsConcept","measureTimeShifted","unitStd"])
+        episode, = self.call("/bootstrap")["episodes"]
+        body = {"episodeId":episode["episodeId"]}
+        listed = self.call("/records", {"view":"labs"})
+        fused, = self.call("/fusion/state")["episodes"]
+        self.assertNotIn("rawSyxh",fused)
+        for rows in (episode["lisDetails"], fused["lisDetails"], [r["detail"] for r in listed["rows"]],
+                     self.call("/records/episode",body)["lisDetails"],
+                     self.call("/records/episode",dict(body,evidence=True))["lisDetails"]):
+            self.assertEqual(len(rows), 2)
+            for lab in rows:
+                self.assertEqual((lab["localCode"], lab["unitStd"]), ("S1","mg/dL"))
+                self.assertIsNone(lab.get("valueAsNumber"))
+                self.assertIsNone(lab.get("valueAsConcept"))
+                self.assertFalse(lab.get("localItemName") or lab.get("method") or lab.get("loincStdName"))
+        self.assertEqual(self.call("/records",dict(view="labs",query="演示指标"))["total"], 0)
+        journey = self.call("/records/journey", body)
+        self.assertFalse(journey["points"] or journey["choices"])
+        for item in journey["details"]["labs"]:
+            self.assertIsNone(item["result"])
+            self.assertFalse(item["name"])
+
     def test_clock_requires_approved_date(self):
         self.load_rows(result(1,"19:40:02",4), result(2,"09:10:03",0),
                        fields=["episodeId","localCode","valueAsNumber","unitStd"])
         x = self.journey()
-        self.assertFalse(x["clocks"])
+        self.assertFalse(x["clocks"] or x["points"] or x["choices"])
+        self.assertFalse(any(row["date"] for row in x["details"]["labs"]))
         self.assertNotIn("19:40:02", str(x))
         self.assertFalse(any(row.get("clock") for row in x["details"]["labs"]))
 

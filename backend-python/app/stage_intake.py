@@ -84,7 +84,7 @@ def _independent(db, tid, scoped, selected):
                        sourceImages=owner.get("sourceImages", ()))
 
 
-def original(ctl, episodes, sources):
+def original(ctl, episodes, sources, *, pages=None):
     """返回全新的临床展示行，归属只认输入范围内的来源就诊，不使用人工挂接目标。"""
     if not sources or not episodes:
         return []
@@ -116,7 +116,7 @@ def original(ctl, episodes, sources):
         own = bool(r["chosen"] and src.get("batchId") == r["batch_id"]
                    and (src.get("_hasVisit") or r["visit_type"] == "独立资料"))
         offsets[i] = _offset(src)
-        ep = _pick(src, "episodeId personId")
+        ep = _pick(src, "episodeId personId identityPending")
         ep.update(_hasVisit=own, batchId=r["batch_id"] if own else "", lisDetails=[], emrNotes=[],
                   pacsSeriesList=[], sourceImages=[], modalitiesBitmap=[], pipelineStage="STAGED")
         if own:
@@ -158,7 +158,8 @@ def original(ctl, episodes, sources):
     lab_labels = _labels("r", "loinc_std_name local_name local_code unit")
     for r in details("raw_labs", f"""r.lab_id,r.exam_date,r.loinc_code,{lab_labels},
             r.val,r.val_text,r.range_low,r.range_high,'' AS ref_range,r.abnormal_flag"""):
-        hint = labs.get((r["batch_id"],r["lab_id"]))
+        # 索引已排除人工关联和归属冲突。仅对上面按双键和批次命中的原行取检测条件。
+        hint = pages.context.get(r["lab_id"], {}) if pages else labs.get((r["batch_id"],r["lab_id"]))
         if r["lab_id"] in held or hint is None:
             continue
         i = r["pos"]

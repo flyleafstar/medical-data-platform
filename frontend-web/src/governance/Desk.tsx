@@ -83,6 +83,7 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
           <button className="btn-link" onClick={()=>open({group:"allHits"})}>跨规则去重 {count(t.allHits)} 条</button>
         </div>}
       </div>
+      {s.restricted&&<p className="gd-note">统计与阻断按整批计算。当前与历史明细只显示本次获批范围内可核实的记录，数量可能少于汇总。</p>}
       {s.stale&&!historical&&<p className="gd-caution">本批来源或质控结果已变，以下为当前重算。请先核验批次再留存。</p>}
       {error&&<p role="alert">{error} <button className="btn-link" onClick={refresh}>刷新范围</button></p>}
       <div className="gd-kpis">

@@ -3,7 +3,7 @@ import math
 import re
 from collections import defaultdict
 
-from app.lab_conditions import profile, profile_id, visible_conditions
+from app.lab_conditions import profile, profile_id, project_episode, scoped_labs, visible_conditions
 from app.lab_reference import missing_unit
 from app.clinical_labels import DOCUMENTS, SPECIMENS, image_name, lab_display, lab_name, mimic_id, visit_labels
 from app.visit_evidence import visit_proof
@@ -29,6 +29,7 @@ def date_key(date):
 def trends(visits, wanted, measurement, clocks=None):
     clocks = clocks or {}
     groups = defaultdict(list)
+    labels = {}
     for ep in visits:
         for lab in ep["lisDetails"]:
             value = lab.get("valueAsNumber")
@@ -43,14 +44,17 @@ def trends(visits, wanted, measurement, clocks=None):
             date = lab["measureTimeShifted"]
             if date_key(date)[0] or missing_unit(lab.get("unitStd")):
                 continue
-            key = profile(lab)
-            groups[key].append([date, value, ep["episodeId"], lab["measurementId"]])
+            visible = profile(lab)
+            group = lab.get("_profile", visible)
+            labels[group] = visible
+            groups[group].append([date, value, ep["episodeId"], lab["measurementId"]])
     choices, points, matched = [], [], ""
-    for key in sorted(groups, key=lambda k: (-len(groups[k]), k)):
-        group = groups[key]
+    for condition in sorted(groups, key=lambda k: (-len(groups[k]), k)):
+        group = groups[condition]
         if len(group) < 2:
             continue
-        ident = profile_id(key)
+        ident = profile_id(condition)
+        key = labels[condition]
         name = lab_name(*key[:2], mimic=all(mimic_id(p[3]) for p in group))
         choices.append(dict(id=ident, code=key[0], name=name, unit=key[2],
                             specimen=SPECIMENS.get(key[3], key[3]),
@@ -76,7 +80,7 @@ def lab_clocks(ctl, visits, scope):
             and (clock := proof.get(row["measurementId"], {}).get("clock"))}
 
 
-def course(ctl, episodes, body, *, pages=None):
+def course(ctl, episodes, body, *, pages=None, projected_scope=None):
     from app.reports import scope_for, in_window
     if (set(body) - {"episodeId", "trend", "version", "measurementId"} or
             any(not isinstance(body.get(k, ""), str) for k in ("episodeId","trend","measurementId"))):
@@ -103,7 +107,10 @@ def course(ctl, episodes, body, *, pages=None):
     if pages:
         visits = pages.patient(ctl.conn, visits)
     visits.sort(key=lambda e: date_key(e["anchorEventDate"]))
-    scope = scope_for(ctl)
+    original_scope = scope_for(ctl)
+    scope = projected_scope or original_scope
+    if ctl.space and not (ctl.stage or projected_scope):
+        visits = [dict(e, lisDetails=scoped_labs(e, scope)) for e in visits]
     clocks = lab_clocks(ctl, visits, scope)
     checks = ctl.clinical_state()["checks"] if ctl.stage else {} if public else note_checks.current(ctl)
     def document(e, n):
@@ -126,7 +133,8 @@ def course(ctl, episodes, body, *, pages=None):
             continue
         target = e
         highlight = body.get("measurementId")
-        labs = sorted(e["lisDetails"], key=lambda r: (r["measurementId"] != highlight,
+        rows = project_episode(e, scope)["lisDetails"] if ctl.space else e["lisDetails"]
+        labs = sorted(rows, key=lambda r: (r["measurementId"] != highlight,
                                                      date_key(r["measureTimeShifted"]), clocks.get(r["measurementId"], "~")))
         details = dict(
             proof=visit_proof(ctl, e),
@@ -143,7 +151,7 @@ def course(ctl, episodes, body, *, pages=None):
     allowed = scope.get("fields", {}) if scope and (not scope["department"] or scope["department"]==target["deptName"]) else {}
     if not public and scope.get("variables"):
         from app.variable_sources import with_course
-        if observed := (target if ctl.stage else with_course(ctl, target, scope)).get("course"):
+        if observed := (target if ctl.stage or projected_scope else with_course(ctl, target, scope)).get("course"):
             details["course"] = dict(observed, grants=scope["variables"])
 
     def included(domain, rows, date):
@@ -160,11 +168,18 @@ def course(ctl, episodes, body, *, pages=None):
         from app.imaging import clinical_groups
         details["exams"] = clinical_groups(ctl, ((target,s) for field in ("pacsSeriesList","sourceImages")
                                                 for s in target.get(field,())))
-    choices, points, trend = trends(visits, body.get("trend"), body.get("measurementId"), clocks)
+    fields = set(allowed.get("labs", ()))
+    show_trend = not ctl.space or {"valueAsNumber", "unitStd", "measureTimeShifted"} <= fields
+    choices, points, trend = trends(visits if show_trend else (), body.get("trend"), body.get("measurementId"), clocks)
     if ctl.space:
-        choices = [visible_conditions(choice, allowed.get("labs", ())) for choice in choices]
+        choices = [visible_conditions(choice, fields) for choice in choices]
+        for choice in choices:
+            if "localItemName" not in fields:
+                choice["name"] = ""
+            if "localCode" not in fields:
+                choice["code"] = ""
     from app.associations import patient_assets
-    assets = patient_assets(ctl,target["personId"],scope)
+    assets = patient_assets(ctl,target["personId"],original_scope)
     ctl.audit("RECORD_OPEN", target["episodeId"], {"view": "journey", "visits": len(visits)})
     return dict(person=target["personId"], timeline=timeline, details=details, choices=choices, points=points, assets=assets,
                 clocks={p[3]: clocks[p[3]] for p in points if p[3] in clocks}, trend=trend)

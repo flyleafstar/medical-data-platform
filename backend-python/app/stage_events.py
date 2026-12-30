@@ -67,16 +67,18 @@ def _prepare(ctl, sources, allowed, scope, service_batches):
         raise RequestError(409, "阶段病程原件无法核对，请检查所选来源及住院时刻") from exc
 
 
-def events(ctl, sources, refs, scope, *, fused=False) -> list[dict]:
+def events(ctl, sources, refs, scope, *, fused=False, state=None, deferred=()) -> list[dict]:
     """按已选接入批次与成员裁剪。refs=None 才允许所有成员，空集始终为空。"""
     if not sources or (refs is not None and not refs) or not scope:
         return []
     sources = set(sources)
     grants = scope.get("variables", ())
-    candidates = [ep for ep in ctl.clinical_state()["episodes"]
+    if state is None:
+        state = ctl.clinical_state()
+    from app.stage_fields import visit_in_scope
+    candidates = [ep for ep in state["episodes"]
                   if (refs is None or ep["episodeId"] in refs)
-                  and (not scope["department"] or scope["department"] == ep["deptName"])
-                  and in_window(ep["anchorEventDate"], scope)
+                  and visit_in_scope(ep,scope)
                   and (not fused or ep["crossModalQcStatus"] == "PASS" and not ep.get("identityPending")
                        and not independent(ctl, ep))]
     if not candidates:
@@ -120,7 +122,7 @@ def events(ctl, sources, refs, scope, *, fused=False) -> list[dict]:
             else:
                 rows = [dict(r, batchId=slides[ref,r["slideId"]]) for r in source[field] if (ref,r["slideId"]) in slides]
             ep[field], ep[count] = rows, len(rows)
-            if rows:
+            if rows or mod=="LIS" and key in deferred:
                 mods.append(mod)
         if not mods and key not in care:
             continue

@@ -166,13 +166,40 @@ class ResearchRoutes:
             return
         raise RequestError(403, "查询账号只能查看已发布且通过质控的记录")
 
-    def _bootstrap(self, result, state=None):
+    def _send_receipt(self, result):
+        from app.intake_gate import limited_receipt, replay_limited
+        from app.unlinked_labs import row_limited
+        if replay_limited(self.control):
+            result = limited_receipt(result, rows=row_limited(self.control))
+        self._send_envelope(result)
+
+    def _read_state(self, *, quality=False, compact=False):
+        from app.intake_gate import limited_receipt, replay_limited
+        from app.lab_pages import overview
+        from app.unlinked_labs import row_limited
+        ctl = self.control
+        limited = row_limited(ctl)
+        pages = overview(ctl) if compact and not limited else None
+        state = pages.state if pages else ctl.clinical_state()
+        state = project_access.clinical_view(ctl, state, deferred=bool(pages))
+        data = self.service.get_bootstrap_state(self.tid, quality_only=quality, computed_state=state)
+        if compact:
+            data["releaseDetails"] = ctl.summary(computed_state=state)
+        if replay_limited(ctl):
+            data["importBatches"] = [limited_receipt(b, rows=limited) for b in data["importBatches"]]
+        if ctl.space and not quality:
+            data["vaultApprovals"] = []
+            data["auditLogs"] = [dict(a, diffSummary="{}", targetBizId="") for a in data["auditLogs"]]
+        return data
+
+    def _bootstrap(self, result):
         if parse_qs(urlparse(self.path).query).get("compact") == ["1"]:
-            result["releaseDetails"] = self.control.summary(computed_state=state)
+            if "releaseDetails" not in result:
+                result["releaseDetails"] = self.control.summary()
             if "episodes" in result:
                 from app.clinical_labels import visit_labels
                 from app.quality_checks import source_diagnoses
-                original = source_diagnoses(self.control) if self.control.actor.role!="VIEWER" else {}
+                original = source_diagnoses(self.control) if not self.control.space and self.control.actor.role!="VIEWER" else {}
                 result["episodes"] = [
                     {**({k:v for k,v in ep.items() if k!="lisDetails"} | {"labsDeferred": True}
                          if ep.get("lisMetricCount") else ep), **visit_labels(ep),
@@ -362,7 +389,7 @@ class ResearchRoutes:
             else:
                 meta = self._read_json()
                 files = meta.pop("files", [])
-            self._send_envelope(prepare(ctl, files, meta))
+            self._send_receipt(prepare(ctl, files, meta))
             return
         if ctl.space and route in ("GET /intake/issues","POST /intake/inspect","POST /intake/propose","POST /intake/review"):
             from app.intake_review import handle
@@ -406,15 +433,17 @@ class ResearchRoutes:
             from app.standards import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
             return
+        if route == "GET /fusion/state" and ctl.space:
+            state = project_access.clinical_view(ctl, ctl.clinical_state())
+            self._bootstrap({k:state[k] for k in ("episodes","orphanRecords","fusionPolicies")})
+            return
         if route in ("GET /bootstrap", "GET /qc/catalog"):
-            from app.lab_pages import overview
-            pages = overview(ctl) if parse_qs(urlparse(self.path).query).get("compact") == ["1"] else None
-            state = pages.state if pages else ctl.clinical_state()
-            result = service.get_bootstrap_state(tid, quality_only=route == "GET /qc/catalog", computed_state=state)
+            compact = parse_qs(urlparse(self.path).query).get("compact") == ["1"]
+            result = self._read_state(quality=route == "GET /qc/catalog", compact=compact)
             result["workspaces"] = self._workspaces()
             if route == "GET /bootstrap" and not self.actor.reviewer:
                 result.update(auditLogs=[], vaultApprovals=[])
-            self._bootstrap(result, state)
+            self._bootstrap(result)
             return
         if self.endpoint.startswith(("/audit/", "/vault/")) and not self.actor.reviewer:
             raise RequestError(403, "需要审核权限")
@@ -461,6 +490,9 @@ class ResearchRoutes:
         # 仅重算或原样保存仍记审计，不重开版本、不撤销下载。
         if getattr(self, "_route_" + self.command)() is not False:
             ctl.changed(self.endpoint)
+            if route == "POST /ingestion/upload" and ctl.space:
+                from app.stage_views import capture
+                capture(ctl, "intake", self.result["batchId"])
 
     def _dispatch(self):
         parsed = urlparse(self.path)

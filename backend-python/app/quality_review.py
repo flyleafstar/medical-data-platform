@@ -12,7 +12,9 @@ PROTECTED = re.compile(r"\[[A-Z_]+REDACTED\]|(?<!\d)\d{4}[-/]\d{1,2}[-/]\d{1,2}(
 def verify_ocr(ctl, body):
     if not ctl.actor.editor:
         raise RequestError(403, "需要科研库编辑权限")
+    from app.project_access import require_media
     doc = required_text(body, "docId")
+    require_media(ctl, "notes", doc)
     episode = required_text(body, "episodeId")
     revision = body.get("revision")
     if body.get("confirmed") is not True:

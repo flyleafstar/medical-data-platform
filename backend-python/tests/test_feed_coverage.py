@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -189,6 +190,210 @@ class FeedCoverage(unittest.TestCase):
         self.assertEqual(self.apply(repair)["end"], 2)
         self.assertEqual(self.feed("reconcile",form)["status"],"MATCHED")
         self.assertEqual(source_path.read_bytes(), before)
+
+
+class RestrictedFeedCoverage(ProjectCase):
+    def setUp(self):
+        with patch("app.server.ensure_default_workspaces_and_seed"):
+            super().setUp()
+        with self.svc.db.session() as db:
+            for table in ("raw_visits","raw_labs","raw_care_events","feed_events","import_batches"):
+                self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
+        self.scope = dict(fields={"visits":["episodeId"],"labs":["localCode","valueAsNumber"]},
+                          department="CARD", start="2040-01-01", end="2040-12-31")
+        self.start(name="增量核对"+secrets.token_hex(5),scope=self.scope)
+        self.grant()
+        self.log = []
+
+    def add(self, dept, *, early=False, n=1):
+        visit, person = secrets.token_hex(9), secrets.token_hex(9)
+        seq = len(self.log)+1
+        # 一月前十天平移后必在上年，八月平移后必在当年。
+        day = f"2040-08-{1+secrets.randbelow(20):02d}"
+        before = f"2040-01-{1+secrets.randbelow(9):02d}"
+        self.log.append(f"{seq},HIS,UPSERT,{visit},{visit},{person},{before if early else day},{dept},D,合成诊断,,")
+        for i in range(n):
+            key = secrets.token_hex(9)
+            date = before if early and i==0 else day
+            self.log.append(f"{seq+i+1},LIS,UPSERT,{key},{visit},{person},{date},CARD,L,合成检验,{secrets.randbelow(99)},mg/dL")
+
+    def ingest(self, readonly=False):
+        self.form = manifest(*[",".join(r.split(",")[i] for i in (1,3,2,0)) for r in self.log])
+        if readonly:
+            db,_ = source(self,self.tid,*self.log)
+            db.executemany("INSERT INTO hospital_manifest VALUES(?,?,?,?)",
+                           [r.split(",") for r in self.form["manifest"].splitlines()[1:]])
+            self.form = dict(source="H")
+            body = self.form
+        else:
+            body = self.csv(*self.log)
+        pre = self.call("/feeds/preview",body)
+        done = self.call("/feeds/run",dict(body,token=pre["token"]))
+        self.assertEqual(done["added"],len(self.log))
+        return done["batchId"]
+
+    def remove(self, seq):
+        with self.svc.db.session() as db:
+            table,key = ("raw_visits","id") if self.log[seq-1].split(",")[1]=="HIS" else ("raw_labs","lab_id")
+            self.assertEqual(db.execute(f"DELETE FROM {table} WHERE tenant_id=? AND {key} IN "
+                "(SELECT record_key FROM feed_events WHERE tenant_id=? AND seq=?)",(self.tid,self.tid,seq)).rowcount,1)
+
+    def repair(self,seq):
+        body = dict(self.form,mode="repair",repairSeq=str(seq))
+        if self.form["source"]=="CSV":
+            body.update(self.csv(self.log[seq-1]))
+        return body
+
+    def test_scope_before_paging_preserves_full_counts(self):
+        self.add("OTHER",n=29)
+        self.add("CARD",early=True,n=2)
+        self.add("CARD",n=26)
+        self.ingest()
+        form=dict(self.form,kind="matched")
+        pages=[self.call("/feeds/reconcile",dict(form,page=p)) for p in (1,2)]
+        self.assertEqual((pages[0]["status"],pages[0]["issues"],pages[0]["total"]),("MATCHED",0,27))
+        for k,n in (("HIS",3),("LIS",57)):
+            self.assertEqual([pages[0]["counts"][k][s] for s in ("matched","received","expected","missing")],[n,n,n,0])
+        seqs=[int(r["localSeq"]) for page in pages for r in page["rows"]]
+        self.assertEqual(seqs,list(range(34,61)))
+        unknown = dict(self.form,manifest=self.form["manifest"]+"\nLIS,"+secrets.token_hex(9)+",UPSERT,61")
+        pending = self.call("/feeds/reconcile",unknown)
+        self.assertEqual((pending["issues"],pending["rows"]),(1,[]))
+        changed = dict(self.form,manifest=self.form["manifest"].replace(",UPSERT,60",",UPSERT,61"))
+        updated = self.call("/feeds/reconcile",changed)
+        self.assertEqual((updated["counts"]["LIS"]["changed"],updated["rows"]),(1,[]))
+
+    def test_course_repair_needs_both_shifted_dates(self):
+        from datetime import datetime, timedelta
+        from test_s2_feed import manifest as audit, revision, text
+        start = datetime(2040,1,2)+timedelta(seconds=secrets.randbelow(86400))
+        rows = []
+        for admit, events in ((0,[220]),(185,[220,580])):
+            vid, pid = secrets.token_hex(10), secrets.token_hex(10)
+            common = dict(visit_key=vid,patient_key=pid,operation="UPSERT")
+            at = start+timedelta(days=admit)
+            rows.append(revision(dict(common,domain="HIS",record_key=vid,department="CARD",visit_type="INPATIENT",
+                admitted_at=str(at),event_date=str(at.date()),discharged_at=str(start+timedelta(days=610))),len(rows)+1))
+            for day in events:
+                at = start+timedelta(days=day)
+                rows.append(revision(dict(common,domain="EVENT",record_key=secrets.token_hex(10),
+                    event_kind="treatment",event_code="RXA",event_value="GIVEN",
+                    event_time=str(at),event_date=str(at.date())),len(rows)+1))
+        initial = self.apply_feed(dict(source="CSV",csv=text(rows)))
+        self.assertEqual(initial["added"],5)
+        form = dict(source="CSV",manifest=audit(rows))
+        matched = self.call("/feeds/reconcile",dict(form,kind="matched"))
+        self.assertEqual([r["localSeq"] for r in matched["rows"]],["3","4"])
+        self.assertEqual(matched["counts"]["EVENT"]["matched"],3)
+        with self.svc.db.session() as db:
+            self.assertEqual(db.execute("DELETE FROM raw_care_events WHERE tenant_id=?",(self.tid,)).rowcount,3)
+        gaps = self.call("/feeds/reconcile",form)
+        self.assertEqual((gaps["issues"],gaps["total"]),(3,1))
+        self.assertEqual([(r["action"],r["sourceSeq"]) for r in gaps["rows"]],[("RESTORE","4")])
+        for seq in (2,5,4):
+            body = dict(form,mode="repair",repairSeq=str(seq),csv=text([rows[seq-1]]))
+            if seq!=4:
+                self.call("/feeds/preview",body,status=409)
+            else:
+                self.assertEqual(self.apply_feed(body)["batchId"],initial["batchId"])
+        after = self.call("/feeds/reconcile",form)
+        self.assertEqual((after["issues"],after["total"]),(2,0))
+
+    def test_restore_rechecks_access_both_before_and_after_preview(self):
+        self.add("OTHER")
+        self.add("CARD",early=True,n=2)
+        self.add("CARD",n=2)
+        self.log[-1]=self.log[-1].replace("2040-08","2041-08")
+        batch=self.ingest()
+        ledger = "SELECT seq,payload,run_id FROM feed_events WHERE tenant_id=? ORDER BY seq"
+        with self.svc.db.session() as db:
+            original = db.execute(ledger,(self.tid,)).fetchall()
+        self.assertEqual(len(original),8)
+        for seq in (2,4,5,7,8):
+            self.remove(seq)
+        gap=self.call("/feeds/reconcile",self.form)
+        self.assertEqual((gap["issues"],gap["total"]),(5,1))
+        self.assertEqual([(r["sourceSeq"],r["action"]) for r in gap["rows"]],[("7","RESTORE")])
+        for seq in (2,4,5,8):
+            self.call("/feeds/preview",self.repair(seq),status=409)
+        body=self.repair(7)
+        pre=self.call("/feeds/preview",body)
+        with self.svc.db.session() as db:
+            db.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",(json.dumps(dict(self.scope,department="NONE")),self.tid))
+        self.call("/feeds/run",dict(body,token=pre["token"]),status=409)
+        with self.svc.db.session() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM raw_labs").fetchone()[0],0)
+            db.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",(json.dumps(self.scope),self.tid))
+        pre=self.call("/feeds/preview",body)
+        done=self.call("/feeds/run",dict(body,token=pre["token"]))
+        self.assertEqual((done["end"],done["batchId"]),(8,batch))
+        with self.svc.db.session() as db:
+            self.assertEqual(db.execute(ledger,(self.tid,)).fetchall(),original)
+            self.assertEqual(db.execute("SELECT parsed_record_cnt FROM import_batches WHERE batch_id=?",(batch,)).fetchone()[0],8)
+        after=self.call("/feeds/reconcile",self.form)
+        self.assertEqual((after["issues"],after["rows"]),(4,[]))
+        history = self.call("/feeds")["history"]
+        self.assertNotIn("repairSeq",history[0])
+        self.assertNotIn("batchId",history[0])
+        self.assertEqual((history[0]["added"],history[0]["end"]),(1,8))
+
+    def test_absent_visit_or_conflicting_patient_is_not_a_repair_grant(self):
+        self.add("CARD")
+        self.ingest()
+        self.remove(2)
+        with self.svc.db.session() as db:
+            db.execute("UPDATE raw_visits SET id_card=? WHERE tenant_id=?",(secrets.token_hex(9),self.tid))
+        for missing in (False,True):
+            if missing:
+                self.remove(1)
+            diff = self.call("/feeds/reconcile",dict(self.form,domain="LIS"))
+            self.assertEqual((diff["rows"],diff["counts"]["LIS"]["missing"]),([],1))
+            self.call("/feeds/preview",self.repair(2),status=409)
+
+    def test_later_his_correction_controls_department(self):
+        self.add("CARD")
+        self.ingest()
+        self.remove(2)
+        repair=self.repair(2)
+        pre=self.call("/feeds/preview",repair)
+        self.assertEqual(pre["status"],"PREVIEW")
+        change=self.log[0].replace("1,HIS","3,HIS").replace(",CARD,",",OTHER,")
+        self.apply(change)
+        self.call("/feeds/preview",repair,status=409)
+        self.call("/feeds/run",dict(repair,token=pre["token"]),status=409)
+        self.assertEqual(self.call("/feeds/reconcile",self.form)["rows"],[])
+
+    def test_readonly_his_repair_requires_authorized_source(self):
+        self.add("OTHER",n=0)
+        self.add("CARD",n=0)
+        self.ingest(readonly=True)
+        self.remove(1)
+        self.remove(2)
+        gap=self.call("/feeds/reconcile",self.form)
+        self.assertEqual([r["sourceSeq"] for r in gap["rows"]],["2"])
+        self.call("/feeds/preview",self.repair(1),status=409)
+        pre=self.call("/feeds/preview",self.repair(2))
+        self.assertEqual(self.call("/feeds/run",dict(self.repair(2),token=pre["token"]))["end"],2)
+
+    def test_readonly_gap_keeps_block_and_evidence_without_row_location(self):
+        self.add("OTHER")
+        self.log[1] = "3,"+self.log[1].split(",",1)[1]
+        db,_ = source(self,self.tid,*self.log)
+        db.executemany("INSERT INTO hospital_manifest VALUES(?,?,?,?)",
+                       [[r.split(",")[i] for i in (1,3,2,0)] for r in self.log])
+        form = dict(source="H")
+        audit = self.call("/feeds/reconcile",form)
+        self.assertEqual((audit["status"],audit["issues"],audit["rows"]),("DIFFERENCES",2,[]))
+        self.assertNotIn("#",audit["alert"])
+        blocked = self.call("/feeds/preview",form)
+        self.assertEqual((blocked["status"],blocked["end"]),("BLOCKED",0))
+        for summary in (blocked,self.call("/feeds")["history"][0]):
+            self.assertNotIn("line",summary)
+            self.assertNotIn("序号 2",summary["error"])
+        with self.svc.db.session() as db:
+            saved, = db.execute("SELECT summary FROM feed_runs WHERE tenant_id=?",(self.tid,)).fetchone()
+            self.assertEqual(json.loads(saved)["line"],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM feed_events").fetchone()[0],0)
 
 
 class ProjectFeedCoverage(ProjectCase):

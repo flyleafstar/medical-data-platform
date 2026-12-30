@@ -13,7 +13,7 @@ type Decision=Group&{id:number; action:"EXCLUDE"|"LINK"|"PATIENT_ONLY"; status:s
 type Impact={count:number; cohorts?:string[]; tasks:{id:string;title:string}[]; versions:{datasetId:string;name:string;versionTag:string}[]};
 type Backlog={batchId:string;batch:string;count:number};
 type Preview={proof:string;groups:Record<string,number>;patientIssues:Record<string,number>;eligible:number;anchors:number};
-type Queue={backlog?:Backlog[];patientLabs?:boolean;groups:Group[];history:Decision[];impact?:Impact;corrections:Correction[]};
+type Queue={backlog?:Backlog[];patientLabs?:boolean;groups:Group[];history:Decision[];impact?:Impact;corrections:Correction[];restricted?:boolean};
 type Row={ref:string; line:number; table?:number; code?:string; unit?:string; value?:number; episodeId?:string; personId?:string;
   date?:string;canPatientOnly?:boolean;patientIssue?:string;name?:string;concept?:string;previousPatientDecision?:number;previousPersonId?:string;
   minutesFromAdmission?:number;previousDecision?:number;previousEpisodeId?:string;candidates?:string[];candidateCount?:number};
@@ -78,7 +78,8 @@ export function IntakeReview({dedicated=false}:{dedicated?:boolean}){
   </div>}{raw.backlog?.filter(include).map(b=><Retained source={b} key={b.batchId+board.version}/>)}
     <LabCorrections items={(raw.corrections||[]).filter(include)}/></>;
   if(!data.history.length&&!data.groups.length)return <>{corrections}
-    {dedicated&&!raw.corrections?.some(include)&&<p className="sp-box">当前范围暂无异常复核单或检验更正申请。</p>}</>;
+    {dedicated&&(raw.restricted||!raw.corrections?.some(include))&&<p className="sp-box">{raw.restricted?
+      "当前项目限定了科室或日期。无法确认归属的异常记录已隐藏，原复核单仍保留。":"当前范围暂无异常复核单或检验更正申请。"}</p>}</>;
   const {impact}=data;
   const pending=data.history.filter(d=>d.status==="PENDING");
   const queue:(Decision|Group)[]=[...pending,...data.groups];

@@ -21,6 +21,19 @@ COUNTS = re.compile(r"MIMIC-IV labevents · 读取 (\d+) 行，已关联 (\d+) �
                     r"无对应住院 (\d+) 行。未关联行(仅保留在原件中|进入异常复核)")
 
 
+def _filtered(scope):
+    return any(scope.get(k) for k in ("department", "start", "end"))
+
+
+def row_limited(ctl):
+    """无法核实归属的记录不能按项目科室或时间筛选。字段限制另行检查。"""
+    if ctl.space is None:
+        return False
+    from app.qc_origin import scope_for
+    scope = scope_for(ctl)
+    return not scope or _filtered(scope)
+
+
 def permitted(ctl):
     space = ctl.space
     if not (ctl.actor.editor or ctl.actor.reviewer) or (space and space["duty"] not in ("OWNER", "GOVERN", "REVIEW")):
@@ -33,7 +46,7 @@ def permitted(ctl):
         scope = limits(json.loads(space["scope"]))
     except (TypeError, ValueError, RequestError) as exc:
         raise RequestError(403, "无法核实项目获准的检验范围，请先检查项目授权") from exc
-    if any(scope.get(k) for k in ("department", "start", "end")):
+    if _filtered(scope):
         raise RequestError(403, "未关联检验无法核实所属科室或研究日期，当前项目范围不允许查看")
     labs = set(scope["fields"].get("labs", ()))
     if FIELDS.isdisjoint(labs):

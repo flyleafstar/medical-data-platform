@@ -55,10 +55,22 @@ def lab_key(r):
     return r["localCode"], r["localItemName"], r["unitStd"]
 
 
-def clinical_index(ctl, batch, pages):
+def restricted(ctl):
+    # 阶段投影后可能已隐藏科室、日期列，未关联资料只能按项目原授权判断。
+    scope = json.loads(ctl.space["scope"])
+    return any(scope.get(k) for k in ("department", "start", "end"))
+
+
+def clinical_index(ctl, batch, pages, scope):
     tid, conn = ctl.tid, ctl.conn
     public = ctl.actor.role == "VIEWER"
-    data = pages.state if pages else ctl.clinical_state()
+    projected = bool(ctl.stage or batch and ctl.space)
+    if batch and ctl.space:
+        # 旧批次预览保留当前映射，但与阶段视图共用授权裁剪，不赋予治理或复核状态。
+        from app.stage_views import materialize
+        data = materialize(ctl, "govern", {batch:batch}, None)
+    else:
+        data = pages.state if pages else ctl.clinical_state()
     episodes = data["episodes"]
     if public:
         episodes = [published_episode(e) for e in episodes if e["crossModalQcStatus"] == "PASS"]
@@ -82,14 +94,12 @@ def clinical_index(ctl, batch, pages):
             if e["episodeId"] in independent:
                 items["assets"].append((e,))
             else:
-                if e["personId"]:
+                if e["personId"] and not e.get("identityPending"):
                     people[e["personId"]].append(e)
                 if own:
                     items["visits"].append((e,))
-    checks = data["checks"] if ctl.stage else {} if public else note_checks.current(ctl)
+    checks = data["checks"] if projected else {} if public else note_checks.current(ctl)
     if note_checks.shows_status(ctl):
-        from app.reports import scope_for
-        scope = scope_for(ctl) if ctl.space else None
         for e, n in items["notes"]:
             if not note_checks.readable(scope, e, n):
                 continue
@@ -97,9 +107,8 @@ def clinical_index(ctl, batch, pages):
             items["verified" if verified else "pending"].append((e, n))
     items["patients"] = sorted(people.items(), key=lambda pair: -len(pair[1]))
     for p, es in items["patients"]:
-        n = sum(not e.get("identityPending") for e in es)
-        if n:
-            items[BANDS[min(n, 5)-1]].append((p, es))
+        n = len(es)
+        items[BANDS[min(n, 5)-1]].append((p, es))
         if n > 1:
             items["repeat"].append((p, es))
     # Count actual linked visits. A separate document or an independent slide has no visit.
@@ -116,7 +125,7 @@ def clinical_index(ctl, batch, pages):
     labs = items["labs"]
     # Only overridden codes need a source lookup. Never infer a match from a local code alone.
     source = {}
-    if ctl.stage:
+    if projected:
         source = {r["measurementId"]:r.get("_sourceLoinc") or "" for _,r in labs if r.get("mappingRevision")}
     elif not public and any(r.get("mappingRevision") for _,r in labs):
         source = dict(conn.execute("SELECT lab_id,loinc_code FROM raw_labs WHERE tenant_id=? AND loinc_code<>''", (tid,)))
@@ -127,7 +136,7 @@ def clinical_index(ctl, batch, pages):
     for entry in labs:
         e,r = entry
         with_labs[e["episodeId"]] = (e,)
-        visible_code = not ctl.stage or "_sourceLoinc" in r
+        visible_code = not projected or "_sourceLoinc" in r
         if visible_code and r.get("loincCode") is not None:
             items["mapped" if valid_loinc(r["loincCode"]) else "unmapped"].append(entry)
         if visible_code and not public and r.get("loincCode") is not None:
@@ -151,7 +160,7 @@ def clinical_index(ctl, batch, pages):
     manifests = []
     source_only = 0
     latest = None
-    if ctl.stage:
+    if projected and not restricted(ctl):
         for r in data["issues"]:
             items["excluded" if r["status"]=="EXCLUDED" else "held"].append((r,))
         items["orphans"] = [(r,) for r in data["orphanRecords"]]
@@ -159,11 +168,11 @@ def clinical_index(ctl, batch, pages):
     intake = ctl.stage and ctl.stage["stage"]=="intake" and not ctl.stage["stageVersion"]
     if not public and (not ctl.stage or intake):
         from app.intake_review import inspect_fields
-        selected = {s["id"] for s in data["sources"]} if intake and inspect_fields(ctl) else set()
+        selected = {s["id"] for s in data["sources"]} if projected and inspect_fields(ctl) else set()
         args = (tid,batch,batch)
         for key,name,raw in conn.execute("""SELECT batch_id,package_name,manifest_json FROM import_batches
                 WHERE tenant_id=? AND (?='' OR batch_id=?) ORDER BY rowid DESC""", args):
-            if intake and key not in selected:
+            if projected and key not in selected:
                 continue
             if not latest:
                 latest = {"batchId": key, "name": name}
@@ -178,7 +187,7 @@ def clinical_index(ctl, batch, pages):
                         stored, = conn.execute("SELECT count(*) FROM raw_labs WHERE tenant_id=? AND batch_id=?", (tid,key)).fetchone()
                         source_only += max(0,f["rowCount"]-stored)
         items["sources"] = manifests
-    if not public and not ctl.stage:
+    if not public and not projected:
         if not pages:
             for key,status in conn.execute("""SELECT h.record_id,coalesce(d.status,'OPEN') FROM intake_holds h
                     LEFT JOIN intake_decisions d ON h.tenant_id=d.tenant_id AND h.decision=d.id
@@ -195,7 +204,7 @@ def clinical_index(ctl, batch, pages):
             if status not in ("LINKED","PATIENT_ONLY"):
                 name = "excluded" if status == "EXCLUDED" else "held"
                 counts[name] = counts.get(name,0) + n
-    if ctl.space and not public and not ctl.stage:
+    if ctl.space and not public and not projected:
         from app.patient_labs import counts as patient_counts
         independent_labs = sum(patient_counts(ctl,batch).values())
         if independent_labs:
@@ -214,6 +223,8 @@ def clinical(ctl, body, batch):
     from app.reports import in_window, scope_for
     tid, conn = ctl.tid, ctl.conn
     project_scope = scope_for(ctl) if ctl.space else None
+    if batch and ctl.space:
+        project_scope = dict(project_scope, department="", start="", end="")
     public = ctl.actor.role == "VIEWER"
     cache = ctl.view
     view = body.get("view", "")
@@ -221,7 +232,7 @@ def clinical(ctl, body, batch):
     pages = lab_pages.overview(ctl) if not (public or batch or ctl.stage) and (simple or view.startswith("lab-")) else None
     key = batch, bool(pages)
     if cache.get("selection") != key:
-        cache["dashboard"] = clinical_index(ctl, batch, pages)
+        cache["dashboard"] = clinical_index(ctl, batch, pages, project_scope)
         cache.pop("lab_text", None)
         cache["selection"] = key
     summary, items, keys, source, checks, independent, ready = cache["dashboard"]
@@ -246,6 +257,8 @@ def clinical(ctl, body, batch):
         raise RequestError(400,"当前范围没有此类明细，请返回总览重新选择")
 
     def person(e):
+        if e.get("identityPending"):
+            return "归属待核"
         return "独立资料" if e["episodeId"] in independent else e["personId"]
 
     def event(e):
@@ -256,6 +269,8 @@ def clinical(ctl, body, batch):
 
     def lab(e,r,original=None):
         value = "已隐藏" if r.get("resultTextWithheld") else r.get("valueAsConcept") or r.get("valueAsNumber")
+        if batch and ctl.space and isinstance(value,float):
+            value = str(value).removesuffix(".0")
         def code(s):
             return s if s and s!="LOINC-UNMAPPED" else "未映射"
         codes = [code(r["loincCode"])]
@@ -273,14 +288,17 @@ def clinical(ctl, body, batch):
                    labels=labels,
                    episode=e["episodeId"],item=r["measurementId"],tab="lis")
 
+    from app.intake_gate import hold_guidance
+    from app.patient_labs import safe_code
     from app.intake_review import inspect, inspect_fields
     fields = inspect_fields(ctl) if view in ("held","excluded") else set()
     def issue(key):
-        h = key if ctl.stage else conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
+        h = key if isinstance(key,dict) else conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
             ON h.tenant_id=d.tenant_id AND h.decision=d.id WHERE h.tenant_id=? AND h.record_id=?""", (tid,key)).fetchone()
-        l = h if ctl.stage else inspect((h,None,None),fields)
-        return row(l["ref"],l["line"],l.get("code"),l.get("value"),l.get("unit"),
-                   {"PENDING":"待审核","EXCLUDED":"已排除"}.get(h["status"],"待复核"))
+        l = h if isinstance(key,dict) else {**inspect((h,None,None),fields), **hold_guidance(h["origin"])}
+        return row(l["ref"],l["line"],safe_code(l.get("code")),l.get("value"),l.get("unit"),
+                   {"PENDING":"待审核","EXCLUDED":"已排除"}.get(h["status"],"待复核"),
+                   l.get("reason", "此版本未保存原因"), l.get("advice", "核对原批次接入清单"))
 
     if view in ("labs","mapped","unmapped","changed","before") or view.startswith("lab-"):
         spec = ("患者 检验日期 检验项目 本地编码 结果 单位 " + ("LOINC" if public else "来源编码 当前LOINC"), lab)
@@ -319,7 +337,7 @@ def clinical(ctl, body, batch):
                                                if not e.get("identityPending")), None))
         spec = ("患者代号 性别 年龄段 关联事件 最近日期 资料类型", patient)
     elif view in ("held","excluded"):
-        spec = ("复核编号 原表行 项目编码 数值 单位 处理状态",issue)
+        spec = ("复核编号 原表行 项目编码 数值 单位 处理状态 隔离原因 处理建议",issue)
     elif view=="assets" and ctl.stage:
         from app.associations import FIELDS, source as asset_source
         data = ctl.clinical_state()
@@ -456,6 +474,34 @@ def longitudinal(ctl, body):
                 population={"ALL":total,**sizes})
 
 
+def scoped_reviews(ctl, workflow):
+    # 无归属的挂接、隔离单缺少授权依据。更正单须整单命中当前阶段的可见检验。
+    reviews = dict(intakeReviews=0, associationReviews=0, pixelReviews=0)
+    episodes = ctl.clinical_state()["episodes"]
+    if workflow["intakeReviews"]:
+        fields = json.loads(ctl.space["scope"])["fields"].get("labs", ())
+        pending = defaultdict(list)
+        for key,n,batch,lab,owner,field in ctl.conn.execute("""SELECT d.id,d.count,d.batch_id,
+                json_extract(c.detail,'$.change.lab'),json_extract(c.detail,'$.change.owner'),json_extract(c.detail,'$.change.field')
+                FROM intake_decisions d JOIN intake_lab_corrections c
+                ON c.tenant_id=d.tenant_id AND c.decision_id=d.id
+                WHERE d.tenant_id=? AND d.status='PENDING' AND d.kind='LAB_CORRECTION' AND json_valid(c.detail)""", (ctl.tid,)):
+            if field in fields:
+                pending[key,n].append((batch,lab,owner))
+        if pending:
+            wanted = {lab for rows in pending.values() for _,lab,_ in rows}
+            visible = {(r["batchId"],r["measurementId"],fingerprint([ctl.tid,e["episodeId"],e["personId"]]))
+                       for e in episodes if not e.get("identityPending")
+                       for r in e["lisDetails"] if r["measurementId"] in wanted}
+            reviews["intakeReviews"] = sum(len(rows)==n and visible.issuperset(rows) for (_,n),rows in pending.items())
+    if workflow["pixelReviews"]:
+        images = {s["imageOccurrenceId"] for e in episodes for s in e["pacsSeriesList"] if s.get("hasPixels")}
+        reviews["pixelReviews"] = sum(key in images for key, in ctl.conn.execute(
+            "SELECT pacs_id FROM pixel_jobs WHERE tenant_id=? AND status='PENDING'", (ctl.tid,)))
+    workflow["reviewCount"] -= sum(workflow[k]-n for k,n in reviews.items())
+    workflow.update(reviews)
+
+
 def handle(ctl, body, principal=None):
     from app.stage_views import select
     body = dict(body)
@@ -501,7 +547,7 @@ def handle(ctl, body, principal=None):
     if body.get("since")==revision:
         return {"unchanged":True}
     if data_scope and not data_scope["available"]:
-        result = dict(view="events",counts={},groups=[],table=dict(columns=[],rows=[],page=1,size=20,total=0))
+        result = dict(view="events",counts={},groups=[],table=dict(columns=[],**page_of([],{"size":20,**body})))
     elif imaging:
         from app.imaging import browse
         result = browse(ctl, body)
@@ -524,6 +570,8 @@ def handle(ctl, body, principal=None):
         if principal and not limited:
             from app.project_access import directory
             result["workflow"] = directory(ctl.conn, principal)[ctl.tid]
+            if ctl.stage and role=="REVIEW" and restricted(ctl):
+                scoped_reviews(ctl, result["workflow"])
         versions = [{k:d[k] for k in ("datasetId","name","versionTag","records","status","events","patients","unlinked")}
                     for d in datasets(workspace)]
     ctl.audit("DASHBOARD_READ",batch or ctl.tid,{"version":ctl.release["version"],"view":result.get("view","versions"),

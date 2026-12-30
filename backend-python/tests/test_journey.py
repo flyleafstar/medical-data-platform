@@ -3,21 +3,71 @@ from unittest.mock import patch
 
 from test_project_spaces import A, SCIENTIST, VIEW, ProjectCase
 from test_incremental import VISIT, LAB
+from test_records import RestrictedProject
+
+
+class RestrictedJourney(RestrictedProject):
+    def test_hidden_conditions_separate_repeats_without_disclosure(self):
+        req = self.fields_only({"labs":["measureTimeShifted","unitStd","valueAsNumber"]}, variants=True)
+        journey = self.call("/records/journey",req)
+        self.assertCountEqual([x["count"] for x in journey["choices"]],[2,3,4,5,6])
+        self.assertEqual(len({x["id"] for x in journey["choices"]}),5)
+        for choice in journey["choices"]:
+            selected = self.call("/records/journey",dict(req,trend=choice["id"]))
+            self.assertEqual([p[1] for p in selected["points"]],self.groups[choice["count"]-2])
+            self.assertEqual(choice["unit"], "mmol/L" if choice["count"] == 6 else "mg/dL")
+            for hidden in [self.code,*self.hidden,"酶法","血清","血浆","比色法","_profile"]:
+                self.assertNotIn(hidden,str(selected))
+
+    def test_visit_and_measurement_windows_precede_trends(self):
+        self.load_scope()
+        for eid in self.ids[2:]:
+            with self.subTest(episode=eid):
+                self.call("/records/journey",dict(episodeId=eid),status=404)
+        req = dict(episodeId=self.ids[0])
+        item = self.call("/records/journey",req,A)
+        self.assertCountEqual([e["episodeId"] for e in item["timeline"]],self.ids[:2])
+        self.assertEqual([p[1] for p in item["points"]],self.values[:2])
+        self.assertEqual([c["count"] for c in item["choices"]],[2])
+        self.assertEqual(len(item["details"]["labs"]),1)
+        self.assertIn(self.markers[0],item["details"]["notes"][0]["text"])
+        self.member(A,"REMOVE")
+        self.call("/records/journey",req,A,403)
 
 
 class JourneyTests(ProjectCase):
     def setUp(self):
         super().setUp()
         self.start(scope={"fields": {"visits": ["personId","episodeId"], "notes": ["deidCleanText"],
-                                     "labs": ["localCode","valueAsNumber","unitStd"]}})
+                                     "labs": ["localCode","valueAsNumber","unitStd","measureTimeShifted"]}})
         self.grant()
 
-    def note(self):
+    def note(self, *, authorized=True):
         self.call("/ingestion/upload", {"files": [
             dict(name="visits.csv",encoding="utf-8",content="syxh,admit_date,id_card,pat_name\nV1,2026-03-01,P001,测试某甲"),
-            dict(name="notes.csv",encoding="utf-8",content="syxh,doc_date,raw_text\nV1,2026-03-01,测试某甲 未见积液。建议随访。")]})
-        data = self.call("/dashboard", {"view":"pending"})
-        row = data["table"]["rows"][0]
+            dict(name="notes.csv",encoding="utf-8",content="syxh,pat_id_card,doc_date,raw_text\nV1,P001,2026-03-01,测试某甲 未见积液。建议随访。")]})
+        intake = self.call("/dashboard", {"view":"notes"})
+        self.assertEqual(intake["dataScope"]["stage"], "intake")
+        self.assertNotIn("pending", intake["counts"])
+        self.assertFalse(self.call("/dashboard", {"view":"pending"})["table"]["rows"])
+        self.govern()
+        if not authorized:
+            self.assertFalse(intake["table"]["rows"])
+            self.assertFalse(self.call("/dashboard", {"view":"pending"})["table"]["rows"])
+            batch = intake["dataScope"]["batches"][0]["id"]
+            self.assertFalse(self.call("/dashboard", {"batchId":batch,"view":"notes","query":"积液"})["table"]["rows"])
+            # 以测试端已知的真实文书号验证拒绝，不能靠越权的列表取号。
+            with self.svc.db.session() as db:
+                doc, = db.execute("SELECT doc_id FROM raw_emr_docs WHERE tenant_id=?", (self.tid,)).fetchone()
+            visit, = self.call("/dashboard", {"view":"visits"})["table"]["rows"]
+            return {"episodeId":visit["episode"], "docId":doc}
+        original, = intake["table"]["rows"]
+        self.assertFalse(original["check"])
+        for stage in ("govern", "fusion"):
+            data = self.call("/dashboard", {"stage":stage, "view":"pending"})
+            row, = data["table"]["rows"]
+            self.assertTrue(row["check"])
+            self.assertEqual((row["episode"],row["item"]), (original["episode"],original["item"]))
         return {"episodeId":row["episode"], "docId":row["item"]}
 
     def test_repeated_visits_and_grouping(self):
@@ -63,6 +113,22 @@ class JourneyTests(ProjectCase):
         self.assertEqual((records["independent"], records["patients"]),(1,0))
         self.call("/records/journey",{"episodeId":row["episode"]},status=404)
 
+    def test_intake_preserves_pending_identity_and_rejects_journey(self):
+        self.apply(VISIT, VISIT.replace("1,HIS","2,HIS").replace("V1","V2").replace("P1","P2"))
+        # 模拟存量表里出现大小写歧义，两次就诊都不能据此串成病程。
+        with self.svc.db.session() as db:
+            db.execute("UPDATE raw_visits SET id_card=CASE WHEN rowid=(SELECT min(rowid) FROM raw_visits "
+                       "WHERE tenant_id=?) THEN 'Ab123' ELSE 'ab123' END WHERE tenant_id=?",(self.tid,self.tid))
+        d = self.call("/dashboard", {"stage":"intake","view":"visits"})
+        self.assertEqual(d["table"]["total"],2)
+        self.assertNotIn("repeat",d["counts"])
+        self.assertNotIn("patients",d["counts"])
+        for row in d["table"]["rows"]:
+            self.assertEqual(row["cells"][0],"归属待核")
+            self.assertFalse(row.get("journey"))
+            self.call("/records/journey",dict(episodeId=row["episode"],stage="intake",
+                      scopeDigest=d["dataScope"]["digest"],version=d["version"]),status=409)
+
     def test_document_requires_correct_episode_scope_and_release(self):
         note = self.note()
         request = dict(episodeId=note["episodeId"], document=note["docId"], version=self.call("/release")["version"])
@@ -78,7 +144,8 @@ class JourneyTests(ProjectCase):
         self.call("/records/episode", request, VIEW, 403)
         self.start("未授权病历", scope={"fields":{"visits":["personId","episodeId"]}})
         self.grant()
-        note = self.note()
+        note = self.note(authorized=False)
+        self.call("/records/check",note,status=403)
         self.call("/records/episode",dict(episodeId=note["episodeId"], document=note["docId"],
                                            version=self.call("/release")["version"]),status=403)
 
@@ -102,7 +169,13 @@ class JourneyTests(ProjectCase):
         self.assertEqual(locked["status"],"VERIFIED")
         apply(locked,"rules",409)
         dash = self.call("/dashboard",{"view":"verified"})
+        self.assertEqual(dash["dataScope"]["stage"],"fusion")
         self.assertEqual(dash["table"]["total"],1)
+        self.assertNotIn("pending",dash["counts"])
+        self.assertFalse(self.call("/dashboard",{"stage":"intake","view":"verified"})["table"]["rows"])
+        saved = dash["dataScope"]["versions"][0]["id"]
+        previous = self.call("/dashboard",{"stage":"fusion","stageVersion":saved,"view":"pending"})
+        self.assertFalse(previous["table"]["rows"][0]["check"])
         self.assertEqual(self.call("/release")["version"],release["version"])
         reopened = apply(locked,"reopen")
         self.assertEqual(reopened["history"][1]["evidence"],locked["evidence"])

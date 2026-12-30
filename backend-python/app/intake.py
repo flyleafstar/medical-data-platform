@@ -12,6 +12,7 @@ import pydicom
 
 from app.batch_index import fingerprint
 from app.governance import RequestError, required_text
+from app.intake_gate import replay_limited
 from app.ingestion_service import ingest_uploaded_files, MAX_UPLOAD_BYTES
 
 _PREVIEW_KEY = secrets.token_bytes(32)
@@ -118,6 +119,8 @@ def prepare(ctl, files, meta):
         raise RequestError(409,"整批拒绝，存在未通过接入检查的记录，请核对原表后重新预览")
     if not total:
         raise RequestError(409, "没有可接入记录，请核对表头或字段映射")
+    if review and replay_limited(ctl):
+        raise RequestError(409, "当前授权无法核实疑似重传，请由可查看完整检验来源的人员复核")
     if review and meta.get("confirmIndependent") is not True:
         raise RequestError(409, "检验疑似重传，请核对原件并确认是独立记录后再接入。")
     c.execute("RELEASE preflight")

@@ -26,6 +26,11 @@ def _day(value):
         return ""
 
 
+def visit_in_scope(ep, scope):
+    return ((not scope.get("department") or ep.get("deptName") == scope["department"])
+            and in_window(_day(ep.get("anchorEventDate")), scope))
+
+
 def _fields(row, domain, allowed):
     result = {}
     for key in SCHEMA[domain]:
@@ -53,7 +58,7 @@ def _source(ctl, labs, include_name):
         (include_name, ctl.tid, json.dumps(ids)))}
 
 
-def _labs(rows, allowed, source, stage, service):
+def project_labs(rows, allowed, source, stage, service):
     # 沿用发布端的定性结果白名单，禁止从数值列回填未授权结果。
     numeric = (r if "valueAsNumber" in r else dict(r, valueAsNumber=None) for r in rows)
     safe = published_episode(dict(lisDetails=numeric, emrNotes=[], pacsSeriesList=[]))["lisDetails"]
@@ -90,6 +95,10 @@ def _labs(rows, allowed, source, stage, service):
                 lab["labSource"] = raw["labSource"]
         if service and type(raw.get("sampleSeconds")) is int and "measureTimeShifted" in allowed:
             lab["sampleSeconds"] = raw["sampleSeconds"]
+        if stage == "detail":
+            lab.pop("_sourceLoinc", None)
+            if service:
+                lab.update({k:raw[k] for k in ("service", "serviceStatus") if k in raw})
         yield lab
 
 
@@ -143,7 +152,7 @@ def _course(ep, grants, labs, scope):
     return result
 
 
-def project(ctl, episodes, scope, stage):
+def project(ctl, episodes, scope, stage, *, deferred=False):
     """只消费已按批次、授权时间裁剪的病程，绝不从当前全库补查历史事件。"""
     if stage not in ("intake", "govern", "fusion"):
         raise ValueError("未知数据阶段")
@@ -170,7 +179,7 @@ def project(ctl, episodes, scope, stage):
             if fields.get(domain):
                 rows[domain] = [r for r in ep.get(key, ()) if in_window(
                     _day(ep.get(date) if domain == "slides" else r.get(date)), scope)]
-        if has_visit or any(rows.values()):
+        if has_visit or any(rows.values()) or deferred and fields.get("labs") and ep.get("lisMetricCount"):
             selected.append((ep, independent, in_stay, has_visit, rows))
 
     allowed = set(fields.get("labs", ()))
@@ -200,7 +209,7 @@ def project(ctl, episodes, scope, stage):
                     visitTypeStd="独立资料" if independent else "", episodeCategory="独立资料" if independent else "就诊",
                     crossModalQcStatus=qc if stage != "intake" and qc in ("PASS", "CONFLICT_BLOCKED") else "",
                     modalitiesBitmap=["HIS"] if has_visit else [])
-        item["lisDetails"] = list(_labs(rows["labs"], allowed, source, stage, "service" in grants))
+        item["lisDetails"] = list(project_labs(rows["labs"], allowed, source, stage, "service" in grants))
         for domain in ("notes", "images", "slides"):
             key, ident = DETAIL[domain]
             item[key] = []
@@ -218,6 +227,9 @@ def project(ctl, episodes, scope, stage):
         item["modalitiesBitmap"].extend(mod for domain, (mod, _) in DOMAINS.items() if item[DETAIL[domain][0]])
         item.update(lisMetricCount=len(item["lisDetails"]), emrDocumentCount=len(item["emrNotes"]),
                     pathologySlideCount=len(item["sourceImages"]))
+        if deferred and allowed and ep.get("lisMetricCount"):
+            item["lisMetricCount"] = ep["lisMetricCount"]
+            item["modalitiesBitmap"].append("LIS")
         if grants:
             item["course"] = _course(ep, grants, item["lisDetails"], scope)
         output.append(item)

@@ -491,6 +491,14 @@ def source_stamp(path):
         raise RequestError(503, "来源配置不可用，请重新核对") from None
 
 
+def _receipt(summary):
+    result = dict(summary)
+    result.pop("line", None)
+    if result.get("error"):
+        result["error"] = "增量接入未完成，整批未写入，请核对来源后重新预检"
+    return result
+
+
 def handle(ctl, route, body):
     from app import feed_coverage
 
@@ -503,6 +511,13 @@ def handle(ctl, route, body):
     if route == "GET /feeds":
         history = [json.loads(row[0]) for row in conn.execute(
             "SELECT summary FROM feed_runs WHERE tenant_id=? ORDER BY rowid DESC LIMIT 30", (tid,))]
+        if feed_coverage.restricted_scope(ctl) is not None:
+            # 历史回执只保留任务与合计，行级定位在对账时按当前范围核验。
+            history = [_receipt(item) for item in history]
+            for item in history:
+                if item.get("mode") == "repair":
+                    item.pop("repairSeq", None)
+                    item.pop("batchId", None)
         last = dict(conn.execute("""SELECT json_extract(summary,'$.source'),max(json_extract(summary,'$.time'))
             FROM feed_runs WHERE tenant_id=? AND json_extract(summary,'$.status') IN ('APPLIED','UNCHANGED')
             GROUP BY 1""", (tid,)))
@@ -573,4 +588,6 @@ def handle(ctl, route, body):
         ctl.audit("FEED_" + result["status"], key, result)
     if mode == "catchup" and result["status"] != "BLOCKED":
         result["after"] = resume(watermark if result["status"] == "PREVIEW" else result["end"])
+    if result["status"] == "BLOCKED" and feed_coverage.restricted_scope(ctl) is not None:
+        return _receipt(result)
     return result

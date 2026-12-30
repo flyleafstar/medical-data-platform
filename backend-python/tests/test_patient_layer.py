@@ -26,7 +26,7 @@ class PatientLayer(ProjectCase):
 
     def setUp(self):
         super().setUp()
-        self.start()
+        self.start(scope={"fields":intake.LINK_FIELDS})
         self.grant()
 
     def rows(self, actor=None, status=200, **kw):
@@ -196,6 +196,25 @@ class PatientLayer(ProjectCase):
         self.decision(key)
         self.verify(group["batchId"],open=1,patientOnly=2)
         self.assertEqual(self.rows()["total"],2)
+
+    def test_ambiguous_lab_codes_follow_the_same_privacy_check_in_snapshots(self):
+        stays = HIS+HIS.splitlines(True)[1].replace("V1","V2")
+        rows = [result(i,"11:00:00",i).replace(",V1,P1,",",,P1,").replace(",S1,",","+code+",")
+                for i,code in enumerate(("Q123456A","Q1234567A","P1"),1)]
+        batch = self.add({"his.csv":stays,"labs.csv":HEAD+"".join(rows)})["batchId"]
+        group = self.call("/intake/inspect",dict(batchId=batch,kind="MULTIPLE"))
+        self.assertEqual(len(group["rows"]),3)
+        self.assertEqual({r.get("code") for r in group["rows"]},{"Q123456A",None})
+        args = dict(view="held",stage="intake",stageBatch=batch)
+        now = self.call("/dashboard",args)
+        snapshot, = now["dataScope"]["versions"]
+        for data in (now,self.call("/dashboard",dict(args,stageVersion=snapshot["id"]))):
+            table = data["table"]
+            self.assertEqual(table["total"],3)
+            self.assertNotIn("Q1234567A",str(table))
+            self.assertIn("Q123456A",str(table))
+            self.assertNotIn("P1",[v for row in table["rows"] for v in row["cells"]])
+            self.assertEqual({row["cells"][table["columns"].index("数值")] for row in table["rows"]},{1,2,3})
 
     def test_project_scope_and_generic_lis(self):
         self.start("获准字段",scope={"fields":{"labs":["personId","localCode"]}})
@@ -371,7 +390,7 @@ class PatientLayer(ProjectCase):
         second = visit.splitlines(True)[1].replace("V1","V2").replace("09:00:00","12:00:00")
         row = FIRST.replace("V1,P1",",P1")
         for i,(start,stamp,expected) in enumerate([("09:00:00","09:00:00","MULTIPLE"),("09:00:01","09:00","PRECISION")]):
-            self.start(f"边界{i}")
+            self.start(f"边界{i}",scope={"fields":intake.LINK_FIELDS})
             self.grant()
             self.add({"his.csv":visit+second.replace("08:00:00",start),"lis.csv":HEADER+row.replace("09:00:00",stamp)})
             group, = self.queue()["groups"]

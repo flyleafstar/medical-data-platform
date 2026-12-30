@@ -81,7 +81,7 @@ class MappingS2(unittest.TestCase):
     def project(self, omit=()):
         self.tid = None
         scope = {"fields":{"visits":["episodeId"], "labs":["episodeId","localCode","localItemName","unitStd",
-                                                            "specimen","method","loincCode","valueAsNumber"]}}
+                                                            "specimen","method","loincCode","valueAsNumber","measureTimeShifted"]}}
         scope["fields"]["labs"] = [f for f in scope["fields"]["labs"] if f not in omit]
         self.tid = self.api("/projects",dict(title=key(),goal="合成检验核验",scope=scope))["tenantId"]
         def state():
@@ -160,6 +160,14 @@ class MappingS2(unittest.TestCase):
         return self.api("/standards/review",body,actor or self.reviewer,status)
 
     def test_display_conditions_follow_grants_without_merging_trends(self):
+        def act(endpoint, actor=None, **fields):
+            board = self.api("/projects")
+            project, = board["projects"]
+            if endpoint=="bind":
+                fields.update(version=board["version"],sources=[
+                    {k:a[k] for k in ("id","revision","signature")} for a in board["assets"] if a["step"]=="ingest"])
+            return self.api("/projects/"+endpoint,dict(projectId=project["id"],token=project["token"],**fields),actor)
+
         for restricted in (True,False):
             self.project(("loincCode","specimen","method") if restricted else ())
             sample = (key(),*PANEL[0][:4])
@@ -167,6 +175,18 @@ class MappingS2(unittest.TestCase):
             _,plan = self.trial(self.terms())
             self.api("/standards/submit",plan)
             self.review(self.terms(self.reviewer))
+            intake = self.api("/dashboard",dict(view="labs"))
+            self.assertEqual(intake["dataScope"]["stage"],"intake")
+            self.assertEqual(intake["table"]["total"],2)
+            self.assertNotIn("2160-0",json.dumps(intake))
+            self.assertFalse(self.api("/dashboard",dict(view="changed"))["table"]["rows"])
+            self.assertFalse(self.api("/dashboard",dict(stage="govern"))["dataScope"]["available"])
+            task = act("bind")["taskId"]
+            for action in ("start","govern","submit"):
+                act("task",taskId=task,action=action)
+            self.assertEqual(self.api("/dashboard",{})["dataScope"]["stage"],"govern")
+            self.assertFalse(self.api("/dashboard",dict(stage="fusion"))["dataScope"]["available"])
+            act("task",self.reviewer,taskId=task,action="approve",comment="独立核对映射结果")
             episode = self.api("/catalog")["episodes"][0]["episodeId"]
             for actor in (self.owner,self.reviewer):
                 body = dict(episodeId=episode)
@@ -184,9 +204,21 @@ class MappingS2(unittest.TestCase):
                 self.assertEqual(len(search["items"]),1)
                 self.assertNotIn("rawSyxh",search["items"][0])
                 self.assertEqual("2160-0" in json.dumps(search),not restricted)
-                for view in ("labs","changed"):
-                    result = self.api("/dashboard",dict(view=view),actor)
-                    self.assertEqual("2160-0" in json.dumps(result),not restricted)
+                for stage in ("govern","fusion"):
+                    for view in ("labs","changed"):
+                        result = self.api("/dashboard",dict(stage=stage,view=view),actor)
+                        self.assertEqual(result["table"]["total"],0 if restricted and view=="changed" else 2)
+                        self.assertEqual("2160-0" in json.dumps(result),not restricted)
+                        if restricted:
+                            self.assertFalse(result["counts"].keys() & {"mapped","unmapped","before","changed"})
+                        else:
+                            self.assertEqual(result["table"]["rows"][0]["cells"][-2:],["未映射","2160-0"])
+                self.assertNotIn("2160-0",json.dumps(self.api("/dashboard",dict(stage="intake",view="labs"),actor)))
+                batch = intake["dataScope"]["batches"][0]["id"]
+                legacy = self.api("/dashboard",dict(batchId=batch,view="changed"),actor)
+                self.assertNotIn("dataScope",legacy)
+                self.assertEqual(legacy["table"]["total"],0 if restricted else 2)
+                self.assertEqual("2160-0" in json.dumps(legacy),not restricted)
 
     def test_three_inputs_trial_approval_and_clear(self):
         for via in ("zip","csv","sqlite"):

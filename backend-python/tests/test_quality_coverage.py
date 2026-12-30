@@ -7,8 +7,9 @@ from app.batch_evidence import encode
 from app.governance import Actor, Controls
 from test_incremental import VISIT, LAB
 from test_intake_review import ADMIT, STAY, LABS, request
-from test_project_spaces import A, OTHER, SCIENTIST, VIEW, ProjectCase
+from test_project_spaces import A, OTHER, SCIENTIST, VIEW, FIELDS, ProjectCase
 
+QC_SCOPE = {"fields":{"visits":["episodeId","primaryIcd10Code"],"labs":FIELDS}}
 GROUPS = ("hits", "missed", "inapplicable", "insufficient")
 FILES = {
     "admissions.csv": ADMIT + STAY,
@@ -31,7 +32,7 @@ def upload_history(case):
 class Coverage(ProjectCase):
     def setUp(self):
         super().setUp()
-        self.start()
+        self.start(scope=QC_SCOPE)
         self.grant()
 
     def read(self, key="project-qa", actor=None, status=200, **filters):
@@ -103,6 +104,15 @@ class Coverage(ProjectCase):
         prior = self.read(batch, runId=snap)
         self.assertEqual(self.partition(prior, runId=snap), rules)
         self.assertEqual(prior["proof"], report["proof"])
+
+    def test_lab_grant_does_not_expose_visits_or_their_codes(self):
+        self.start("仅检验")
+        self.grant()
+        batch = upload_history(self)["batchId"]
+        self.assertEqual(self.read(batch,view="rows",rule="STD-DIAG")["total"],0)
+        self.assertEqual(self.read(batch,view="terms",domain="CONDITION")["total"],0)
+        self.assertGreater(self.read(batch,view="rows",domain="LIS")["total"],0)
+        self.assertEqual(self.read(batch)["totals"]["domains"]["HIS"],1)
 
     def test_icd9_source_is_verified_and_role_scoped(self):
         batch = upload_history(self)["batchId"]

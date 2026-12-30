@@ -9,6 +9,7 @@ import test_research_governance as gov
 from test_research_governance import A, B, OP, VIEW, ADMIN
 from test_batches import ref
 import test_incremental
+from app.incremental import EXTENDED
 import test_oncology
 from test_incremental import VISIT, LAB
 
@@ -51,7 +52,24 @@ class ProjectCase(unittest.TestCase):
         self.update("authorize",A,decision="APPROVED",comment="确认项目范围")
 
     def apply(self, *rows):
-        body = self.csv(*rows)
+        return self.apply_feed(self.csv(*rows))
+
+    def apply_glucose(self, *rows):
+        def extend(row):
+            specimen, method = ("血浆", "己糖激酶法") if ",LIS," in row else ("", "")
+            return f"{row.replace('合成检验', '葡萄糖')},2026-04-05T12:00:00+08:00,{specimen},{method},,,,,"
+        return self.apply_feed({"source":"CSV", "csv":"\n".join([",".join(EXTENDED), *map(extend, rows)])})
+
+    def submit_glucose(self, term, clear=False):
+        entry = dict(key=term["key"], revision=term["revision"], basis="核对血浆葡萄糖检测条件")
+        if clear:
+            entry["action"] = "CLEAR"
+        else:
+            self.assertEqual(term["candidate"]["stdCode"], "2345-7")
+            entry.update(term["candidate"])
+        self.call("/standards/submit", {"entries":[entry]})
+
+    def apply_feed(self, body):
         pre = self.call("/feeds/preview",body)
         self.assertEqual("PREVIEW",pre["status"],pre)
         return self.call("/feeds/run",{**body,"token":pre["token"]})
@@ -72,8 +90,8 @@ class ProjectCase(unittest.TestCase):
         self.act("task",taskId=tid,action="submit")
         self.act("task",A,taskId=tid,action="approve",comment="统一复核通过")
 
-    def prepare(self):
-        self.start()
+    def prepare(self, scope=SCOPE):
+        self.start(scope=scope)
         self.grant()
         self.apply(VISIT,LAB,LAB.replace("2,LIS","3,LIS").replace("L1","L2").replace("S1","S2"))
         self.govern()

@@ -22,9 +22,7 @@ class Effects(spaces.ProjectCase):
 
     def change(self,clear=False):
         t=next(r for r in self.call("/standards/catalog")["items"] if r["domain"]=="MEASUREMENT_LIS")
-        entry=dict(key=t["key"], revision=t["revision"], basis="合成目录测试第七版", stdCode="2345-7",
-                   stdName="测试检验",version="测试版",action="CLEAR" if clear else "MAP")
-        self.call("/standards/submit",dict(entries=[entry]))
+        self.submit_glucose(t, clear)
         pending=next(r for r in self.call("/standards/catalog")["items"] if r.get("pending"))
         self.call("/standards/review",dict(entries=[{"key":t["key"],"revision":pending["revision"]}],
                                           decision="APPROVED",reason="测试核对通过"),A)
@@ -49,7 +47,7 @@ class Effects(spaces.ProjectCase):
         self.call("/qc/baseline",{"proof":before["proof"]},status=409)
 
     def test_replay_has_no_side_effect_and_reports_regression_after_clear(self):
-        self.apply(VISIT,LAB)
+        self.apply_glucose(VISIT, LAB)
         initial=self.effects()
         key=self.save(initial)
         self.change()

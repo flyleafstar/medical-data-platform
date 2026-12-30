@@ -1,13 +1,13 @@
 """按真实路由核对分组、回查、留存对比和越权访问。"""
 from app.quality_details import breakdown, compare
 from test_project_spaces import ProjectCase, A, SCIENTIST, VIEW
-from test_quality_coverage import GROUPS, upload_history
+from test_quality_coverage import GROUPS, QC_SCOPE, upload_history
 
 
 class Details(ProjectCase):
     def setUp(self):
         super().setUp()
-        self.start()
+        self.start(scope=QC_SCOPE)
         self.grant()
         self.batch = upload_history(self)["batchId"]
         self.scope = dict(id=self.batch, proof=self.read()["proof"])

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import test_research_governance as gov
 from test_research_governance import A, OP, VIEW, EMPTY
+from app.batch_index import fingerprint
 from app.incremental import COLUMNS
 
 VISIT = "1,HIS,UPSERT,V1,V1,P1,2026-04-04,科室一,X1,合成诊断,,"
@@ -147,7 +148,9 @@ class IncrementTests(unittest.TestCase):
             self.assertEqual(self.feed("preview", {**payload, "csv": "\n".join([head, visit, bad])})["status"], "BLOCKED")
         self.assertEqual(self.apply(payload)["added"], 2)
         row = self.labs()["rows"][0]["detail"]
-        self.assertEqual([row[k] for k in ("specimen", "method", "rangeLow", "rangeHigh")], ["Ser", "T", 55, 90])
+        pending = "待核方法·" + fingerprint([EMPTY, "method", "T"])[:12]
+        self.assertEqual([row[k] for k in ("specimen", "method", "unitStd", "rangeLow", "rangeHigh")],
+                         ["Serum", pending, "mg/dL", 55, 90])
         with self.svc.db.session() as db:
             stored = db.execute("SELECT payload FROM feed_events WHERE seq=2").fetchone()[0]
             for key in ("ORDER123", "SAMPLE123", "REPORT123"):
@@ -158,13 +161,39 @@ class IncrementTests(unittest.TestCase):
         wrong = next_lab.replace("04-03", "04-02")
         self.assertEqual(self.feed("preview", {**payload, "csv": head + "\n" + wrong})["status"], "BLOCKED")
         self.assertEqual(self.apply({**payload, "csv": head + "\n" + next_lab})["updated"], 1)
-        self.assertEqual(self.labs()["rows"][0]["detail"]["rangeHigh"], 92)
+        current = self.labs()["rows"][0]["detail"]
+        self.assertEqual((current["method"], current["rangeLow"], current["rangeHigh"]), (pending, 57, 92))
         second = lab.replace("2,LIS", "4,LIS").replace(",L1,", ",L2,")
         third = lab.replace("2,LIS", "5,LIS").replace(",L1,", ",L3,").replace(",Ser,", ",Urine,")
         self.apply({**payload, "csv": "\n".join([head, second, third])})
         term = next(t for t in self.api(OP, "/standards/catalog", tid=EMPTY)["items"] if t["count"] == 2)
         self.assertTrue(term["mixed"])
         self.api(OP, "/standards/submit", {"entries": [{"key": term["key"], "revision": 0, "basis": "未核对"}]}, tid=EMPTY, status=409)
+
+    def test_method_and_unit_gate_after_correction(self):
+        header = ",".join(self.feed()["extended"])
+        stamp = "2026-04-04T12:00:00Z"
+        visit = VISIT + "," + stamp + ",,,,,,,"
+        lab = LAB.replace("合成检验", "肌酐") + "," + stamp + ",Ser,T,0,2,,,"
+
+        def apply_and_read(*rows):
+            self.apply({"source": "CSV", "csv": "\n".join([header, *rows])})
+            return next(t for t in self.api(OP, "/standards/catalog", tid=EMPTY)["items"]
+                        if t["domain"] == "MEASUREMENT_LIS")
+
+        pending = apply_and_read(visit, lab)
+        self.assertTrue(pending["sourceMethod"].startswith("待核方法·"))
+        self.assertFalse(pending.get("candidate"))
+        entry = dict(key=pending["key"], revision=pending["revision"], basis="缺少方法依据",
+                     stdCode="2160-0", stdName="肌酐", version="TEST")
+        self.api(OP, "/standards/submit", {"entries": [entry]}, tid=EMPTY, status=409)
+        known = lab.replace("2,LIS", "3,LIS").replace(",T,", ",酶法,")
+        term = apply_and_read(known)
+        self.assertEqual((term["sourceSpecimen"], term["sourceMethod"], term["ucum"]), ("Serum", "酶法", "mg/dL"))
+        self.assertEqual(term["candidate"]["stdCode"], "2160-0")
+        invalid = apply_and_read(known.replace("3,LIS", "4,LIS").replace("mg/dL", "MG/DL"))
+        self.assertEqual((invalid["unit"], invalid["ucum"]), ("MG/DL", ""))
+        self.assertFalse(invalid.get("candidate"))
 
     def test_typed_results_match_quality_and_release_projection(self):
         import csv

@@ -283,9 +283,16 @@ def compute_tenant_multimodal_state(
     @lru_cache(maxsize=4096)
     def temporal_target(domain, patient, day):
         # Project records need a source key or a reviewed decision. Only legacy imports infer a unique window.
-        if project or patient in ambiguous:
+        if project or patient in ambiguous or not day:
             return None
-        matches = [key for key,window in windows.get((domain,patient), ()) if position(day,window)]
+        matches = []
+        for key,window in windows.get((domain,patient), ()):
+            match = position(day,window)
+            # 旧库入院前窗口只依赖入院日。入院后若终点不明，不能排除本次住院、改挂另一候选。
+            if domain == "LIS" and not window[1] and day >= window[0]:
+                return None
+            if match:
+                matches.append(key)
         return matches[0] if len(matches) == 1 else None
 
     shift_lab_date = lru_cache(maxsize=4096)(shift_date_str)

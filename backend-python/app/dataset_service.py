@@ -319,7 +319,14 @@ _PUBLIC_LAB_FIELDS = """measurementId measureTimeShifted loincCode loincStdName 
     standardVersion standardEdition""".split()
 
 
-def published_episode(ep):
+def public_lab_concept(value, *, allow_number=False):
+    """比较式需要数值授权，独立定性枚举不受同一行数值影响。"""
+    if isinstance(value, str) and (value.upper() in _PUBLIC_LAB_TERMS or
+            (allow_number and re.fullmatch(r"(?:[<>]=?|[≤≥]) *[+-]?(?:\d+(?:\.\d+)?|\.\d+)", value))):
+        return value
+
+
+def published_episode(ep, *, lab_fields=None):
     """查询、检索和受控导出共用字段白名单，避免新增原始字段时一并对外泄露。"""
     def select(row, fields):
         return {key: row[key] for key in fields.split() if key in row}
@@ -330,18 +337,23 @@ def published_episode(ep):
         deptName visitTypeStd patientGender patientAgeBand primaryProcIcd9 primaryProcName hba1cValue pipelineStage
         split diagnosisRevision diagnosisVersion diagnosisEdition procedureRevision procedureVersion procedureEdition
     """)
+    allow_number = lab_fields is None or "valueAsNumber" in lab_fields
+    allow_concept = lab_fields is None or "valueAsConcept" in lab_fields
     result["lisDetails"] = []
     for lab in ep["lisDetails"]:
         item = {key: lab[key] for key in _PUBLIC_LAB_FIELDS if key in lab}
-        value = lab.get("valueAsConcept")
-        if isinstance(value, str) and (value.upper() in _PUBLIC_LAB_TERMS or
-                re.fullmatch(r"(?:[<>]=?|[≤≥]) *[+-]?(?:\d+(?:\.\d+)?|\.\d+)", value)):
-            item["valueAsConcept"] = value
-        else:
-            item["valueAsConcept"] = str(item["valueAsNumber"]) if item["valueAsNumber"] is not None else None
-            if item["valueAsNumber"] is None and (value or lab.get("resultTextWithheld")):
-                item["resultTextWithheld"] = True
         result["lisDetails"].append(item)
+        if not allow_number:
+            item.pop("valueAsNumber", None)
+        if not allow_concept:
+            continue
+        value = lab.get("valueAsConcept")
+        item["valueAsConcept"] = public_lab_concept(value, allow_number=allow_number)
+        if item["valueAsConcept"] is None:
+            number = item.get("valueAsNumber")
+            item["valueAsConcept"] = str(number) if number is not None else None
+            if lab.get("valueAsNumber") is None and (value or lab.get("resultTextWithheld")):
+                item["resultTextWithheld"] = True
     # sectionStdCode 可能源于原始文件名。扫描件占位文字和 PACS 报告未经过文书审核。
     result["emrNotes"] = [
         select(note, """noteChunkId noteDomain deidCleanText redactionCount allowlistHits""")

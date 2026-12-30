@@ -176,7 +176,9 @@ export function Reports({domain,tenantId,version,batchId,revision}:Input){
   const columns=data?.columns;
   const missing=columns&&labs?[
     !columns.includes("localItemName")&&"原表项目名称",
-    !columns.includes("valueAsConcept")&&"文本结果",
+    !columns.includes("valueAsNumber")&&"数值结果",
+    !columns.includes("valueAsConcept")&&"定性结果",
+    (!columns.includes("valueAsNumber")||!columns.includes("valueAsConcept"))&&"数值比较式",
     !columns.includes("rangeLow")&&!columns.includes("rangeHigh")&&"参考范围",
     !columns.includes("abnormalFlag")&&"异常标记"
   ].filter(Boolean):[];

@@ -19,6 +19,13 @@ VIEWS = {
     "series": ("pacsSeriesList", "imageOccurrenceId", series_text),
     "slides": ("sourceImages", "slideId", lambda row: row["slideId"]),
 }
+TERM_VIEWS = {"MEASUREMENT_LIS": "labs", "PACS_PROTOCOL": "series"}
+TERM_FIELDS = {
+    "CONDITION": {"localCode": "primaryIcd10Code", "rawName": "primaryIcd10Name"},
+    "PROCEDURE": {"localCode": "primaryProcIcd9", "rawName": "primaryProcName"},
+    "PACS_PROTOCOL": {"rawName": "modalityCode"},
+    "MEASUREMENT_LIS": {"localCode": "localCode", "rawName": "localItemName", "unit": "unitStd"},
+}
 SUMMARY = """episodeId personId visitOccurrenceId patientAgeBand patientGender deptName anchorEventDate
     modalitiesBitmap crossModalQcStatus archiveNo primaryIcd10Code primaryIcd10Name primaryProcName
     primaryProcIcd9 localDiagCode localDiagName localProcCode localProcName diagnosisRevision procedureRevision
@@ -111,7 +118,25 @@ def project_images(ctl, ep, original, scope):
                 item["reportAvailable"] = True
 
 
-def scoped_records(ctl, episodes, scope, route, body, pages):
+def source_rows(episodes, term):
+    """用同批原值定位来源。只裁剪副本，不把内部匹配字段带入投影。"""
+    target = (term["batchId"], term["localCode"], term["rawName"], term["unit"])
+    domain = term["domain"]
+    if domain in ("CONDITION", "PROCEDURE"):
+        prefix = "localDiag" if domain == "CONDITION" else "localProc"
+        return [ep for ep in episodes
+                if (ep["batchId"], ep.get(prefix+"Code"), ep.get(prefix+"Name"), "") == target]
+    field = VIEWS[TERM_VIEWS[domain]][0]
+
+    def same(row):
+        if domain == "MEASUREMENT_LIS":
+            return (row["batchId"], row["localCode"], row["localItemName"], row["unitStd"]) == target
+        return (row["batchId"], row["modalityCode"], row.get("rawSeriesDesc"), "") == target
+
+    return [{**ep, field: rows} for ep in episodes if (rows := list(filter(same, ep[field])))]
+
+
+def scoped_records(ctl, episodes, scope, route, body, pages, source=None):
     """先用未隐藏的科室、平移日期核对就诊，再按各类明细的日期和授权列投影。"""
     from app.stage_fields import _day, project, visit_in_scope
     from app.variable_sources import with_course
@@ -151,11 +176,21 @@ def scoped_records(ctl, episodes, scope, route, body, pages):
                     counts[ep["episodeId"]] = count
                     count = 1
                 rows[i] = dict(ep, lisDetails=pages.details(ctl.conn, ep, skip, count))
+    if source:
+        from app.stage_events import events
+        # 同一就诊可能包含多个接入批次，沿用阶段视图的批次和明细日期裁剪。
+        rows = events(ctl, {source["batchId"]}, None, dict(scope, variables=()), state={"episodes": rows})
+        rows = source_rows(rows, source)
     projected = project(ctl, rows, scope, "govern")
+    if source:
+        # 明细日期越界时，即使该次就诊或其他域仍可见，也不能留下词条命中。
+        view = TERM_VIEWS.get(source["domain"])
+        field = VIEWS[view][0] if view else "_hasVisit"
+        projected = [ep for ep in projected if ep[field]]
     originals = {e["episodeId"]:e for e in rows}
     for ep in projected:
         original = originals[ep["episodeId"]]
-        if (route == "POST /records/episode" and body.get("evidence") is True and ep["_hasVisit"]
+        if (not source and route == "POST /records/episode" and body.get("evidence") is True and ep["_hasVisit"]
                 and "episodeId" in scope["fields"]["visits"]):
             ep["lineageTrace"] = original.get("lineageTrace", ())
         if ep["pacsSeriesList"]:
@@ -168,7 +203,7 @@ def scoped_records(ctl, episodes, scope, route, body, pages):
                 lab["_profile"] = profile(labs[lab["measurementId"]])
         if ep["episodeId"] in counts:
             ep["lisMetricCount"] = counts[ep["episodeId"]]
-        if target and ep["episodeId"] == target["episodeId"] and scope.get("variables"):
+        if not source and target and ep["episodeId"] == target["episodeId"] and scope.get("variables"):
             observed = with_course(ctl, dict(original, lisDetails=scoped_labs(original, scope)), scope)
             if "course" in observed:
                 ep["course"] = observed["course"]
@@ -204,13 +239,34 @@ def handle(ctl, route, body):
     catalog = route == "GET /catalog"
     if viewer and not ctl.published and not catalog:
         raise RequestError(403, "当前科研库尚未发布或已撤回")
-    if "version" in body and body["version"] != ctl.release["version"]:
+    if "version" in body and (body["version"] != ctl.release["version"]
+                              or "termKey" in body and type(body["version"]) is not int):
         raise RequestError(409, "科研库已更新，请刷新后重新查询")
     datasets = list_research_datasets(ctl.db, ctl.tid) if catalog or "datasetId" in body else []
     snapshot = any(d["datasetId"] == body.get("datasetId") and d["stats"].get("snapshot") for d in datasets)
     single = route == "POST /records/episode" and "datasetId" not in body and "termKey" not in body
     project_scope = scope_for(ctl) if not viewer and (ctl.space or "datasetId" not in body) else {}
     restricted = bool(ctl.space and not stage)
+    source = term = None
+    if "termKey" in body:
+        from app.standards import SOURCE_TYPES, inventory
+        if viewer or "datasetId" in body:
+            raise RequestError(403, "仅内部人员可从标准词条查看来源")
+        if route not in ("POST /records", "POST /records/episode") or not isinstance(body["termKey"], str):
+            raise RequestError(400, "请从标准词条查看来源")
+        source = inventory(ctl)[0].get(body["termKey"])
+        if not source or body.get("batchId", source["batchId"]) != source["batchId"]:
+            raise RequestError(404, "当前库没有此词条")
+        domain = source["domain"]
+        if restricted:
+            # 可复核汇总词条不代表可以通过未获批的临床字段反查患者。
+            fields = project_scope.get("fields", {}).get(SOURCE_TYPES[domain], ())
+            if not fields or any(source[k] and field not in fields for k, field in TERM_FIELDS[domain].items()):
+                raise RequestError(404, "当前范围没有此词条")
+            view = TERM_VIEWS.get(domain, "events")
+            # 旧链接从词条查看就诊列表，仍按该词条裁剪同批来源明细。
+            if body.get("view", "events") not in ("events", view):
+                raise RequestError(400, "词条与记录类型不一致")
     if restricted and route == "POST /records/episode" and "document" in body and (
             "deidCleanText" not in project_scope["fields"].get("notes", ())):
         raise RequestError(403, "当前范围不含文书正文")
@@ -224,7 +280,7 @@ def handle(ctl, route, body):
         state = ctl.clinical_state() if not viewer or ctl.published else {"episodes":[]}
     episodes = state["episodes"]
     if restricted:
-        episodes = scoped_records(ctl, episodes, project_scope, route, body, pages)
+        episodes = scoped_records(ctl, episodes, project_scope, route, body, pages, source)
         pages = None
         # 授权列可能不含科室、日期。与阶段读路径一样，不用已隐藏的值再判一次归属。
         project_scope = dict(project_scope, department="", start="", end="")
@@ -261,31 +317,18 @@ def handle(ctl, route, body):
         missing = len(members) - len(episodes)
     elif split:
         raise RequestError(400, "请先选择科研数据集")
-    term = None
-    if "termKey" in body:
-        if viewer or "datasetId" in body:
-            raise RequestError(403, "仅内部人员可从标准词条查看来源")
-        from app.standards import inventory
-        source = inventory(ctl)[0].get(body["termKey"])
-        if not source:
-            raise RequestError(404, "当前库没有此词条")
+    if source:
         term = {k: source[k] for k in ("rawName","localCode","unit","count","batchId")}
-        target = (term["batchId"], term["localCode"], term["rawName"], term["unit"])
-        domain = source["domain"]
-        if domain in ("CONDITION", "PROCEDURE"):
-            prefix = "localDiag" if domain == "CONDITION" else "localProc"
-            episodes = [ep for ep in episodes if (ep["batchId"], ep.get(prefix+"Code"), ep.get(prefix+"Name"), "") == target]
+        if not restricted:
+            episodes = source_rows(episodes, source)
         else:
-            lab = domain == "MEASUREMENT_LIS"
-            field = "lisDetails" if lab else "pacsSeriesList"
-            def same(row):
-                return (row["batchId"], row["localCode"], row["localItemName"], row["unitStd"]) == target if lab else (
-                    row["batchId"], row["modalityCode"], row.get("rawSeriesDesc"), "") == target
-            episodes = [{**ep, field: rows} for ep in episodes if (rows := list(filter(same, ep[field])))]
-        if restricted:
             if not episodes:
                 raise RequestError(404, "当前范围没有此词条")
-            term["count"] = sum(len(ep[field]) for ep in episodes) if domain not in ("CONDITION","PROCEDURE") else len(episodes)
+            if domain != "MEASUREMENT_LIS":
+                term["rawName"] = ""
+                if domain != "PACS_PROTOCOL":
+                    term["localCode"] = ""
+            term["count"] = sum(len(ep[VIEWS[view][0]]) for ep in episodes) if view in VIEWS else len(episodes)
     scope = project_scope if not term else {}
 
     if route == "POST /records/episode":

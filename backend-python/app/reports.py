@@ -59,7 +59,7 @@ def lab_sheets(ctl, ep, scope, proof):
     if not fields or not ep["lisDetails"]:
         return
     # Reuse the export whitelist for numeric/qualitative results. No unreviewed free text.
-    safe = published_episode(ep)["lisDetails"]
+    safe = published_episode(ep, lab_fields=fields)["lisDetails"]
     for raw, row in zip(ep["lisDetails"], safe, strict=True):
         if not in_window(row["measureTimeShifted"], scope):
             continue
@@ -194,7 +194,8 @@ def index(ctl, domain, scope):
                 sheet["title"] = TITLES[sheet["title"]]
             summary = {k:v for k,v in sheet.items() if k not in ("labs","exam","sections")}
             words.extend(sheet[k] for k in ("date","title","person","episode"))
-            words.extend(str(r[k]) for r in labs for k in ("localCode","localItemName","displayName","displayValue","loincCode","unitStd") if r.get(k))
+            words.extend(str(r[k]) for r in labs for k in ("localCode","localItemName","displayName","displayValue",
+                         "loincCode","unitStd","valueAsConcept","valueAsNumber") if r.get(k) not in (None, ""))
             words.extend(v for s in sections for k,v in s.items() if k in ("findings","impression","narrative") and v)
             result.append((summary,sheet,items," ".join(words).casefold()))
     result.sort(key=lambda x:(x[0]["date"],x[0].get("clock","")), reverse=True)

@@ -131,7 +131,7 @@ def records(idx, key, domain, scope, sources, selected=None):
         ep = {**ep, "lisDetails": []}
     elif selected is not None:
         ep = {**ep, "lisDetails": [r for r in ep["lisDetails"] if r["measurementId"] in selected]}
-    public = published_episode(ep)
+    public = published_episode(ep, lab_fields=scope["fields"].get("labs", ()))
     if domain == "visits":
         items = [(key, public)] if ep.get("batchId") in sources and ep.get("visitTypeStd") != "独立资料" else []
     else:
@@ -201,6 +201,8 @@ def find_cohort(ctl, plan, body, scope, preview):
 def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
     """Group projected rows by event. Row keys and linkage stay inside the protected manifest."""
     domain, fields, mode = spec["domain"], spec["fields"], spec["rows"]
+    if domain == "labs" and not set(fields).issubset(scope["fields"].get("labs", ())):
+        conflict("检验字段授权范围已变化，请按当前范围重新取数")
     screening = "encounter" in criteria
     if screening:
         stay_cohort.authorize(scope)

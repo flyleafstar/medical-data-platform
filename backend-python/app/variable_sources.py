@@ -129,14 +129,17 @@ def with_course(ctl, ep, scope, *, prepared=None):
     _, start, duration = times[visit]
     observed = sorted(events.get(visit, []), key=lambda row: (row["seconds"] is None, row["seconds"], row["line"]))
     course = dict(duration=duration, events=observed)
+    # 仅供融合再次按平移日期裁剪，不把入院时刻或边界放入对外的 course。
+    midnight = 86400 - (start.hour * 3600 + start.minute * 60 + start.second)
     if scope["end"]:
         days = (dt.date.fromisoformat(scope["end"]) - dt.date.fromisoformat(ep["anchorEventDate"])).days
-        cutoff = (days + 1) * 86400 - (start.hour * 3600 + start.minute * 60 + start.second)
+        cutoff = days * 86400 + midnight
         if cutoff <= duration:
             duration = cutoff
             course = dict(truncated=True, events=observed)
+    result = dict(ep, course=course, _courseMidnight=midnight)
     if "service" not in grants:
-        return dict(ep, course=course)
+        return result
     service_events = () if visit in partial else observed
     counts = dict.fromkeys(("matched","outside","unknown","conflict"), 0)
     totals, annotated = Counter(), []
@@ -158,7 +161,8 @@ def with_course(ctl, ep, scope, *, prepared=None):
     segments = [dict(code=s["code"], start=s["start"], end=s["end"], count=totals[s["start"]])
                 for s in service_timeline.timeline(service_events, duration)]
     course.update(counts=counts, segments=segments)
-    return dict(ep, course=course, lisDetails=annotated)
+    result["lisDetails"] = annotated
+    return result
 
 
 def catalog(ctl, plan, scope):

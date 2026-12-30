@@ -302,7 +302,7 @@ def apply_row(conn, tid, batch, data, prev, now):
             discharge_date=excluded.discharge_date,visit_type=excluded.visit_type,local_diag_code=excluded.local_diag_code,
             local_diag_name=excluded.local_diag_name,dept_name=excluded.dept_name
             WHERE raw_visits.tenant_id=excluded.tenant_id AND raw_visits.channel='INCREMENTAL'""",
-            (*values, data["department"], data.get("discharged_at", data["event_date"])[:10],
+            (*values, data["department"], data.get("discharged_at", "")[:10],
              data.get("visit_type", "未提供")))
     else:
         if not conn.execute("""SELECT 1 FROM raw_visits WHERE tenant_id=? AND id=? AND id_card=?

@@ -23,9 +23,10 @@ from app.dicom_input import MAX_DECODED_BYTES, inspect_dicom
 from app.slide_service import SLIDE_EXTENSIONS, inspect_slide
 from app.ai_bridge import load_ai_module
 from app.crypto_utils import normalize_date_str, now_str, sm3_hex
+from app.batch_index import fingerprint
 from app.db import ResearchDatabase
 from app.governance import RequestError
-from app.lab_replay import LabReplay
+from app.lab_replay import LabReplay, valid_identifier
 from app.lab_reference import valid_loinc
 from app.lab_reports import LIS_FIELDS, reference_bounds, standalone_reports
 from app.upload_store import UploadStore
@@ -47,7 +48,26 @@ MAX_UPLOAD_BYTES = 128 * 1024 * 1024
 
 # 将 ai-ascend-qwen/field_mapper 的 CDM 标准字段名和常见别名统一映射回本地贴源表字段
 VISIT_ALIASES = ["syxh", "visit_occurrence_id", "visit_no", "visit_id", "就诊编号", "就诊号", "就诊流水号"]
+SOURCE_FIELDS = {
+    "source_system": ["source_system", "source_namespace", "sourcesystem", "来源系统编号", "来源系统"],
+    "source_org": ["source_org", "source_organization", "来源机构编号", "来源机构"],
+}
+
+
+def visit_source(row, mapping, skipped):
+    # 主动忽略有值的归属列不等于来源未提供，不能据此退回默认来源。
+    if any(row[k].strip() for k in skipped):
+        return None
+    system, org = (row[mapping[k]].strip() if k in mapping else None for k in SOURCE_FIELDS)
+    if system is None and org is None:
+        return ""
+    if not system or any(intake_gate.is_missing(v) or not valid_identifier(v) for v in (system, org) if v is not None):
+        return None
+    return fingerprint([org, system])
+
+
 HIS_FIELD_MAP = {
+    **SOURCE_FIELDS,
     "syxh": [*VISIT_ALIASES, "流水号"],
     "zyhm": ["zyhm", "zyhm_or_mzhm", "inpatient_no", "住院号", "门诊号", "病案号"],
     "visit_type": ["visit_type", "visit_type_std", "就诊类型", "类别"],
@@ -70,7 +90,7 @@ HIS_FIELD_MAP = {
 
 LIS_FIELD_MAP = {
     **LIS_FIELDS,
-    "source_system": ["source_system", "source_namespace", "sourcesystem", "来源系统编号", "来源系统"],
+    **SOURCE_FIELDS,
     "source_record_id": ["source_record_id", "sourcerecordid", "来源记录号", "来源记录ID", "来源记录编号"],
     "lab_id": ["lab_id", "measurement_id", "检验号", "检验流水号"],
     "syxh": VISIT_ALIASES,
@@ -175,7 +195,8 @@ def _match_alias_map(headers: list[str], alias_map: dict[str, list[str]], custom
     return mapped, unmapped
 
 
-_IDENTITY_FIELDS = {"syxh": "就诊号", "id_card": "患者编号", "pat_id_card": "患者编号"}
+_IDENTITY_FIELDS = {"syxh": "就诊号", "id_card": "患者编号", "pat_id_card": "患者编号",
+                    "source_system": "来源系统", "source_org": "来源机构"}
 
 
 def _identity_columns(headers, domain, custom, field):
@@ -209,8 +230,8 @@ def _detect_csv_domain(
         return "EMR", emr, ignored, ai_suggest
     low = filename.lower()
     scores = {
-        "HIS": len(his_m) + (2 if any(k in low for k in ("his", "visit", "就诊", "病案")) else 0),
-        "LIS": len(lis_m.keys() - {"source_system", "source_record_id", "method"})
+        "HIS": len(his_m.keys() - SOURCE_FIELDS.keys()) + (2 if any(k in low for k in ("his", "visit", "就诊", "病案")) else 0),
+        "LIS": len(lis_m.keys() - SOURCE_FIELDS.keys() - {"source_record_id", "method"})
                + (2 if any(k in low for k in ("lis", "lab", "检验")) else 0),
         "PACS": len(pacs_m) + (2 if any(k in low for k in ("pacs", "dicom", "image", "影像")) else 0),
     }
@@ -377,22 +398,59 @@ def preview_csv_headers_with_ai(
     }
 
 
-def separate_labs(labs, patients, holds, standalone=False, *, mimic=()):
+def verified_visits(conn, tid, visits):
+    """仅在检验缺患者键时核实就诊所属的主索引，不能借用待纠错的身份。"""
+    from app import identity
+    groups, unresolved = identity.assignments(conn, tid, visits)
+    blocked = identity.conflicted(conn, tid, groups)
+    return {v["syxh"] for digest, rows in groups.items() if identity.person(digest) not in blocked
+            for v in rows if valid_identifier(v["syxh"]) and valid_identifier(v["id_card"])
+            and identity.episode_id(tid, v["syxh"]) not in unresolved}
+
+
+def same_visit(lab, stay, verified, same_package):
+    source = lab["visit_source"]
+    if (stay["archived"] or intake_gate.is_missing(stay["id_card"]) or source is None or stay["visit_source"] is None
+            or source and stay["visit_source"] and source != stay["visit_source"]):
+        return False
+    if lab["pat_id_card"]:
+        return lab["pat_id_card"] == stay["id_card"]
+    # 没有患者键时，只接受同包未标来源的配对，或明确相同的来源。时间不能与已知住院证据矛盾。
+    if (lab["syxh"] not in verified or source != stay["visit_source"]
+            or not source and not same_package):
+        return False
+    at = lab["observed"]
+    return not (intake_gate.earlier(at, stay["admitted"] or stay["admit_date"])
+                or intake_gate.earlier(stay["discharged"] or stay["discharge_date"], at))
+
+
+def separate_labs(conn, tid, labs, existing, incoming, holds, profile):
+    visits = {key:v for key,v in existing.items() if v["channel"] != "ASSET"}
+    visits.update((v["syxh"],dict(v, archived=False, channel="OFFLINE_PACKAGE_ZIP")) for v in incoming
+                  if "visit_source" in v)
+    verified = (verified_visits(conn,tid,list(visits.values()))
+                if any(not lab["pat_id_card"] and lab["syxh"] in visits for lab in labs) else set())
     linked = []
     for lab in labs:
         if lab.get("source_record_id", "").startswith("MIMIC_IV:"):
             linked.append(lab)
             continue
         visit, patient = lab["syxh"], lab["pat_id_card"]
+        stay = visits.get(visit)
+        if not profile:  # 旧科研库不支持问题行复核，归属矛盾时整批拒绝
+            if stay and not same_visit(lab, stay, verified, visit not in existing):
+                raise ValueError("检验的患者与就诊归属不符，请核对患者编号和来源")
+            linked.append(lab)
+            continue
         reason = intake_gate.lab_issue(lab)
         if not reason:
-            if (patient or visit not in patients) and intake_gate.is_missing(patient):
+            if (patient or not stay) and intake_gate.is_missing(patient):
                 reason = "PATIENT"
-            elif visit in mimic or visit and intake_gate.is_missing(visit):
+            elif lab["visit_source"] is None or visit and intake_gate.is_missing(visit):
                 reason = "CONFLICT"
-            elif visit in patients and (intake_gate.is_missing(patients[visit]) or patient and patients[visit] != patient):
+            elif stay and (stay["channel"] == "MIMIC_IV" or not same_visit(lab, stay, verified, visit not in existing)):
                 reason = "CONFLICT"
-            elif not standalone and visit not in patients:
+            elif profile != "lis" and not stay:
                 reason = "VISIT" if visit else "WINDOW"
         if not reason:
             linked.append(lab)
@@ -481,9 +539,16 @@ def ingest_uploaded_files(
             raise ValueError("压缩包或目录中未找到有效数据文件")
 
         expanded = file_inputs.expand_tables(staged_files)
-        existing = {r["syxh"]: r for r in conn.execute("""
-            SELECT syxh, id_card, zyhm, channel, visit_type, admitted, discharged
-            FROM raw_visits LEFT JOIN visit_times USING(tenant_id,syxh) WHERE tenant_id = ?""", (tenant_id,))}
+        existing = {}
+        for visit in conn.execute("""
+            SELECT v.id, v.syxh, v.id_card, v.zyhm, v.channel, v.visit_type, v.visit_source, v.admit_date,
+                   v.discharge_date, v.pat_name, v.sex_name, v.birth_date, t.admitted, t.discharged, b.archived
+            FROM raw_visits v LEFT JOIN visit_times t USING(tenant_id,syxh)
+            LEFT JOIN work_batches b ON b.tenant_id=v.tenant_id AND b.item_id=v.batch_id
+            WHERE v.tenant_id=?""", (tenant_id,)):
+            if visit["syxh"] in existing:
+                raise ValueError("就诊编号存在多个归属，停止接入并核对来源")
+            existing[visit["syxh"]] = visit
         project = bool(conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?", (tenant_id,)).fetchone())
         visit_patients = {key: r["id_card"] for key,r in existing.items() if r["channel"] != "ASSET"}
 
@@ -537,8 +602,11 @@ def ingest_uploaded_files(
                     headers, rows, name, custom_map if use else None, template_domain if use else "")
                 applied |= use and domain != "UNMAPPED_TABLE"
                 # 就诊号和患者编号均须整表一致，不能逐行猜测或用首列掩盖冲突。
+                skipped = []
                 for field, label in _IDENTITY_FIELDS.items():
                     if field not in col_map:
+                        if use and domain in ("HIS", "LIS") and field in FIELD_MAPS[domain]:
+                            skipped.extend(_identity_columns(headers, domain, {}, field))
                         continue
                     keys = _identity_columns(headers, domain, custom_map if use else {}, field)
                     if len(keys) > 1:
@@ -573,7 +641,8 @@ def ingest_uploaded_files(
                             syxh = syxh or f"{batch_id}_V{idx}_{r_idx + 1:02d}"
                             id_card = id_card or f"UNLINKED_{batch_id}_{idx}_{r_idx}"
                             admit = _required_date(_v("admit_date"), "就诊日期")
-                            disch = _required_date(_v("discharge_date") or admit, "出院日期")
+                            raw_end = _v("discharge_date")
+                            disch = _required_date(raw_end, "出院日期") if raw_end else ""
                             birth = normalize_date_str(_v("birth_date"), "")
                         if syxh in visit_patients:
                             raise ValueError(f"就诊表第 {lines[r_idx]} 行就诊编号已存在，不能自动改号后关联其他记录")
@@ -602,6 +671,7 @@ def ingest_uploaded_files(
                             {
                                 "id": f"V_{batch_id}_{idx}_{r_idx + 1:03d}",
                                 "syxh": syxh,
+                                "visit_source": visit_source(row, col_map, skipped),
                                 "source_table": f"{package_name}:{Path(rel).name}",
                                 "visit_type": {"门诊": "OUTPATIENT", "OUTPATIENT": "OUTPATIENT",
                                                "住院": "INPATIENT", "INPATIENT": "INPATIENT"}.get(_v("visit_type").upper(), "UNKNOWN"),
@@ -683,6 +753,7 @@ def ingest_uploaded_files(
                         lab = {
                             "lab_id": f"{batch_id}_L{idx}_{r_idx + 1:03d}",
                             "syxh": _l("syxh"),
+                            "visit_source": visit_source(row, col_map, skipped),
                             "pat_id_card": _l("pat_id_card"),
                             "exam_date": intake_gate.date_value(_l("exam_date")) if profile else _required_date(_l("exam_date"), "检验日期"),
                             "report": _l("report_id"),
@@ -906,8 +977,8 @@ def ingest_uploaded_files(
                 raise ValueError("MIMIC-IV 请使用通用接入")
             if new_labs or not replay or not replay.stats["duplicates"]:
                 standalone_reports(new_labs, manifest)
-        if profile and not paired:
-            new_labs = separate_labs(new_labs, visit_patients, holds, standalone=profile=="lis", mimic=existing_mimic)
+        if new_labs and not paired:
+            new_labs = separate_labs(conn, tenant_id, new_labs, existing, new_visits, holds, profile)
         manifest = file_inputs.group_manifest(manifest)
         candidates = list(new_visits)
         if existing_mimic:
@@ -1006,14 +1077,14 @@ def ingest_uploaded_files(
                     id, tenant_id, batch_id, syxh, channel, source_table, visit_type, zyhm,
                     pat_name, id_card, sex_name, birth_date, age, phone, address, dept_name,
                     admit_date, discharge_date, local_diag_code, local_diag_name, diag_laterality,
-                    local_proc_code, local_proc_name, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    local_proc_code, local_proc_name, created_at, visit_source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     v["id"], tenant_id, batch_id, v["syxh"], v.get("channel", "OFFLINE_PACKAGE_ZIP"), v["source_table"], v["visit_type"], v["zyhm"],
                     v["pat_name"], v["id_card"], v["sex_name"], v["birth_date"], v["age"], v["phone"],
                     v["address"], v["dept_name"], v["admit_date"], v["discharge_date"], v["local_diag_code"],
-                    v["local_diag_name"], v["diag_laterality"], v["local_proc_code"], v["local_proc_name"], ts,
+                    v["local_diag_name"], v["diag_laterality"], v["local_proc_code"], v["local_proc_name"], ts, v.get("visit_source",""),
                 ),
             )
 

@@ -59,19 +59,14 @@ def _source(ctl, labs, include_name):
 
 
 def project_labs(rows, allowed, source, stage, service):
-    # 沿用发布端的定性结果白名单，禁止从数值列回填未授权结果。
-    numeric = (r if "valueAsNumber" in r else dict(r, valueAsNumber=None) for r in rows)
-    safe = published_episode(dict(lisDetails=numeric, emrNotes=[], pacsSeriesList=[]))["lisDetails"]
+    safe = published_episode(dict(lisDetails=rows, emrNotes=[], pacsSeriesList=[]), lab_fields=allowed)["lisDetails"]
     for raw, public in zip(rows, safe, strict=True):
         lab = _fields(public, "labs", allowed)
         lab.update(measurementId=raw["measurementId"], batchId=raw.get("batchId", ""))
         if type(raw.get("line")) is int:
             lab["line"] = raw["line"]
-        if "valueAsConcept" in allowed:
-            if "valueAsNumber" not in allowed and raw.get("valueAsNumber") is not None:
-                lab["valueAsConcept"] = None
-            elif public.get("resultTextWithheld"):
-                lab["resultTextWithheld"] = True
+        if public.get("resultTextWithheld"):
+            lab["resultTextWithheld"] = True
         if "loincCode" in allowed:
             code, name = source.get((lab["batchId"], lab["measurementId"]), (None, ""))
             lab["_sourceLoinc"] = raw.get("_sourceLoinc", code)
@@ -110,13 +105,16 @@ def _course(ep, grants, labs, scope):
         duration = max((s["end"] for s in course.get("segments", ())), default=None)
     cutoff = None
     if scope["end"]:
-        # 仅有相对秒、没有入院时分时，取能证明在窗内的最晚一秒。已裁剪的末段提供精确截止点。
         days = (dt.date.fromisoformat(scope["end"]) - dt.date.fromisoformat(ep["anchorEventDate"][:10])).days
-        cutoff = days * 86400 + 1
-        if truncated and duration is not None and cutoff <= duration <= (days + 1) * 86400:
-            cutoff = duration
+        # 截止日次日零点不含。旧投影缺入院时刻时，仅使用已裁剪的末段或可证明的最短窗口。
+        midnight = ep.get("_courseMidnight")
+        exact = type(midnight) is int and 1 <= midnight <= 86400
+        cutoff = days * 86400 + (midnight if exact else 1)
+        if truncated and duration is not None and days * 86400 < duration <= (days + 1) * 86400:
+            cutoff = min(cutoff, duration) if exact else duration
+            duration = cutoff
         elif duration is not None and duration >= cutoff:
-            truncated, duration = True, None
+            truncated, duration = True, cutoff if exact else None
     events = []
     for row in course.get("events", ()):
         if row.get("kind") not in grants:
@@ -137,10 +135,14 @@ def _course(ep, grants, labs, scope):
     elif type(duration) is int:
         result["duration"] = duration
     if "service" in grants:
+        # 缺批或缺时刻回执时仍可展示已选事件，但不能从零散起点补出在科区间。
+        segments = service_timeline.timeline(events, duration) if course.get("segments") else []
         counts = dict.fromkeys(("matched", "outside", "unknown", "conflict"), 0)
         totals = Counter()
         for lab in labs:
             state, event = service_timeline.assign(events, duration, lab.get("sampleSeconds"))
+            if event and not segments:
+                state, event = "unknown", None
             lab["serviceStatus"] = state
             counts[state] += 1
             if event:
@@ -148,7 +150,7 @@ def _course(ep, grants, labs, scope):
                 totals[event["seconds"]] += 1
         result.update(counts=counts, segments=[
             dict(code=s["code"], start=s["start"], end=s["end"], count=totals[s["start"]])
-            for s in service_timeline.timeline(events, duration)])
+            for s in segments])
     return result
 
 

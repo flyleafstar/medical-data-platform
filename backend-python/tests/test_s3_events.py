@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import incremental, lab_timing, reports, variable_sources
+from app import incremental, lab_timing, reports, stage_fields, stage_versions, stage_views, variable_sources
 from app.db import ResearchDatabase
 from app.governance import Actor, Controls, RequestError
 from app.identity import episode_id
@@ -135,6 +135,77 @@ class StageEvents(unittest.TestCase):
         self.assertEqual(cached,old)
         self.assertIs(cached,ctl.clinical_state())
         self.assertEqual(variable_sources.with_course(ctl,cached["episodes"][0],self.scope),original)
+
+    def test_fusion_missing_middle_batch(self):
+        self._check_transfer_evidence(missing_clock=False)
+
+    def test_fusion_missing_middle_clock(self):
+        self._check_transfer_evidence(missing_clock=True)
+
+    def _check_transfer_evidence(self, missing_clock):
+        t, repeat = self.turn, dict(visit_key=key())
+        h = self.feed(self.his(), self.event(0), self.his(**repeat), self.event(0, **repeat))
+        m = self.feed(self.event(t, "OTHER"))
+        r = self.feed(self.event(t+10), self.event(t+11, "RXA", "treatment", "GIVEN"))
+        samples = (-1, 0, t-1, t, t+9, t+10, self.end, self.end+1)
+        l = self.feed(*(self.lab(n) for n in samples), self.lab(t, **repeat))
+        all_batches = {k:k for k in (h,m,r,l)}
+        selected = dict(all_batches)
+        with self.db.request_transaction(self.actor) as c:
+            ctl = Controls(self.db, c, self.tid, self.actor)
+            if missing_clock:
+                summary = c.execute("SELECT summary FROM feed_runs WHERE tenant_id=? AND run_id=?",
+                                    (self.tid,m)).fetchone()[0]
+                c.execute("UPDATE feed_runs SET summary=json_remove(summary,'$.clockHash') WHERE tenant_id=? AND run_id=?",
+                          (self.tid,m))
+            else:
+                del selected[m]
+            raw = events(ctl, selected, None, self.scope, fused=True)
+            ep, = [e for e in raw if len(e["lisDetails"]) == len(samples)]
+            expected = dict(unknown=6, matched=0, outside=2, conflict=0)
+            self.assertEqual(ep["course"]["counts"], expected)
+            sparse = stage_views.materialize(ctl, "fusion", selected, None)
+            without_labs = stage_views.materialize(ctl, "fusion", {k:k for k in selected if k != l}, {ep["episodeId"]})
+            with self.subTest(view="no_labs"):
+                row, = without_labs["episodes"]
+                self.assertFalse(row["lisDetails"])
+                self.assertEqual(row["course"]["segments"], [])
+            batch = key()
+            version = stage_versions.save(ctl, "fusion", batch, "合成转科", sparse)
+            if missing_clock:
+                c.execute("UPDATE feed_runs SET summary=? WHERE tenant_id=? AND run_id=?", (summary,self.tid,m))
+            full = stage_views.materialize(ctl, "fusion", all_batches, None)
+            complete, = [e for e in full["episodes"] if e["episodeId"] == ep["episodeId"]]
+            self.assertEqual([s["count"] for s in complete["course"]["segments"]], [2,2,2])
+            self.assertEqual({x["sampleSeconds"]:x.get("service") for x in complete["lisDetails"]},
+                             dict(zip(samples, (None,"CARD","CARD","OTHER","OTHER","CARD","CARD",None))))
+            history = stage_versions.load(ctl, "fusion", batch, version)
+            for label, data in (("live", sparse), ("history", history)):
+                with self.subTest(view=label):
+                    main, second = sorted(data["episodes"], key=lambda e: -len(e["lisDetails"]))
+                    self.assertEqual(second["lisDetails"][0]["service"], "CARD")
+                    self.assertEqual([x["batch"] for x in main["course"]["events"]], [h,r,r])
+                    self.assertEqual(main["course"]["counts"], expected)
+                    self.assertEqual(main["course"]["segments"], [])
+                    self.assertFalse(any("service" in x for x in main["lisDetails"]))
+                    self.assertEqual({x["sampleSeconds"]:x["serviceStatus"] for x in main["lisDetails"]},
+                                     {n:"unknown" if 0 <= n <= self.end else "outside" for n in samples})
+            limited = stage_fields.project(ctl, [ep], dict(self.scope, variables=["treatment"]), "fusion")[0]
+            self.assertEqual([x["code"] for x in limited["course"]["events"]], ["RXA"])
+            self.assertFalse({"segments","counts"} & limited["course"].keys())
+            self.assertFalse(any({"service","serviceStatus","sampleSeconds"} & x.keys() for x in limited["lisDetails"]))
+
+    def test_fusion_preserves_conflicting_starts(self):
+        h = self.feed(self.his(), self.event(0), self.lab(1))
+        ctl = self.read()
+        ep, = events(ctl, {h}, None, self.scope, fused=True)
+        # 增量接入会拒绝重复起点，直接构造投影层遇到的冲突病程。
+        course = ep["course"]
+        course["events"].append(dict(course["events"][0], code="OTHER"))
+        course["segments"] = []
+        row, = stage_fields.project(ctl, [ep], self.scope, "fusion")
+        self.assertEqual(row["course"]["segments"], [])
+        self.assertEqual(row["lisDetails"][0]["serviceStatus"], "conflict")
 
     def test_increment_only_and_scope(self):
         h = self.feed(self.his())

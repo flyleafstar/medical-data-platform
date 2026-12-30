@@ -144,7 +144,7 @@ export function RecordBrowser({dataset,searchStage}: {dataset?:ResearchDatasetRe
     const source = hasSeries && canRead && !!dataset?.stats.snapshot;
     try {
       const ep = await api.data<MultimodalEpisode>("records/episode",{episodeId,version,evidence:true,
-        ...(scope?stageBody(scope):signal?{}:{datasetId,split,source})},signal);
+        ...(scope?stageBody(scope):signal?{}:{datasetId,split,source,termKey})},signal);
       if (signal?.aborted||current!==focus.current||api.getTenantId()!==tenantId) return;
       if(ep.episodeId!==episodeId)throw new Error("返回的就诊与所选记录不一致，请重新选择。");
       if(scope&&tab==="sources")tab=ep.pacsSeriesList.length?"pacs":"overview";

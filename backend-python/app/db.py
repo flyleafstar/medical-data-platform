@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS raw_visits (
     batch_id TEXT NOT NULL DEFAULT '',
     syxh TEXT NOT NULL,
     channel TEXT NOT NULL DEFAULT 'OFFLINE_PACKAGE_ZIP',
+    visit_source TEXT DEFAULT '',
     source_table TEXT NOT NULL DEFAULT '',
     visit_type TEXT NOT NULL DEFAULT 'INPATIENT',
     zyhm TEXT NOT NULL DEFAULT '',
@@ -806,6 +807,7 @@ class ResearchDatabase:
         """对既有 SQLite 库平滑补齐新增列（不破坏已有持久化数据）."""
         migrations = [
             ("oncology_series", "layout", "TEXT NOT NULL DEFAULT '{}'"),
+            ("raw_visits", "visit_source", "TEXT DEFAULT ''"),
             ("raw_labs", "source_record_id", "TEXT NOT NULL DEFAULT ''"),
             ("raw_emr_docs", "storage_rel_path", "TEXT NOT NULL DEFAULT ''"),
             ("raw_emr_docs", "pdf_pages", "INTEGER NOT NULL DEFAULT 0"),

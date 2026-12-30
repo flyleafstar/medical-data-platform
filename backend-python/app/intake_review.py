@@ -9,7 +9,7 @@ from app.governance import RequestError, required_text, positive_int
 from app.identity import assignments, conflicted, episode_id, person
 from app.ingestion_service import insert_lab
 from app.intake import token
-from app.intake_gate import INVALID, exact_moment as instant
+from app.intake_gate import INVALID, exact_moment as instant, hold_guidance
 from app.qc_origin import scope_for
 from app import lab_corrections, patient_labs, unlinked_labs
 
@@ -26,7 +26,7 @@ def archived_sources(conn, tid):
 
 
 def matcher(conn,tid,*,patients=False,anchors=None):
-    visits = conn.execute("""SELECT v.id,v.syxh,v.id_card,v.channel,v.visit_type,v.admit_date,v.discharge_date,
+    visits = conn.execute("""SELECT v.id,v.syxh,v.id_card,v.channel,v.visit_type,v.visit_source,v.admit_date,v.discharge_date,
         v.pat_name,v.sex_name,v.birth_date,t.admitted,t.discharged,b.archived FROM raw_visits v
         LEFT JOIN visit_times t USING(tenant_id,syxh)
         LEFT JOIN work_batches b ON b.tenant_id=v.tenant_id AND b.item_id=v.batch_id
@@ -35,6 +35,7 @@ def matcher(conn,tid,*,patients=False,anchors=None):
     blocked = conflicted(conn,tid,groups)
     archived = archived_sources(conn,tid)
     mimic = {v["syxh"] for v in visits if v["channel"]=="MIMIC_IV"}
+    sources = {v["syxh"]:v["visit_source"] for v in visits}
     records, windows, owners = {}, defaultdict(list), defaultdict(set)
     for digest, rows in groups.items():
         for v in rows:
@@ -66,17 +67,23 @@ def matcher(conn,tid,*,patients=False,anchors=None):
         if len(owners[patient])>1:
             return "CONFLICT",None
         is_mimic = r["record_id"].startswith("MIMIC_IV:")
+        lab = json.loads(r["payload"])
+        source = lab.get("visit_source", "")
         if kind=="VISIT":
-            found = records.get(json.loads(r["payload"])["syxh"])
+            found = records.get(lab["syxh"])
             if not found:
                 return "MISSING",None
             owner, entry = found
-            if not patient or owner!=patient or entry[2] in blocked or (entry[0] in mimic)!=is_mimic:
+            if (not patient or owner!=patient or entry[2] in blocked or (entry[0] in mimic)!=is_mimic
+                    or source is None or sources[entry[0]] is None
+                    or source and sources[entry[0]] and source!=sources[entry[0]]):
                 return "CONFLICT",None
             return "EXACT",entry
         candidates = windows.get(next(iter(owners[patient]),None))
         if not candidates:
             return "MISSING",None
+        if source is None or any(sources[v[0]] not in ("", source) for v,_,_ in candidates):
+            return "CONFLICT",None
         at = instant(r["observed"])
         if not at:
             return "PRECISION",None
@@ -271,8 +278,8 @@ def inspect_fields(ctl):
         return set()
 
 
-def inspect(item, fields=None):
-    row,_,target = item
+def inspect(item, fields=None, *, paused=False):
+    row,kind,target = item
     row = dict(row)
     lab = json.loads(row["payload"])
     out = dict(ref=record_ref(row),line=row["source_row"])
@@ -280,7 +287,7 @@ def inspect(item, fields=None):
         out["table"] = lab["source_table"]
     if fields is None:
         return dict(out,code="",value=None,unit="")
-    if row["origin"] in INVALID:
+    if paused or row["origin"] in INVALID or kind in INVALID:
         return out
     if "personId" in fields and row.get("patient_issue"):
         out["patientIssue"] = row["patient_issue"]
@@ -313,6 +320,35 @@ def inspect(item, fields=None):
             if "measureTimeShifted" in fields and target[3] and instant(row["observed"]):
                 out["minutesFromAdmission"] = int((instant(row["observed"])-target[3]).total_seconds()/60)
     return out
+
+
+def issue_reader(ctl, fields):
+    """当前看板与新快照共用复核判断。原始隔离原因及已保存版本保持不变。"""
+    match = failures = None
+    archived = archived_sources(ctl.conn,ctl.tid)
+
+    def read(row):
+        nonlocal match, failures
+        kind = row["origin"]
+        paused = row["batch_id"] in archived
+        if not paused and kind in ("VISIT","WINDOW"):
+            if match is None:
+                match, _ = matcher(ctl.conn,ctl.tid)
+                failures = link_failures(ctl.conn,ctl.tid)
+            prior = failures.get(row["record_id"])
+            kind = "CONFLICT" if prior and prior[1]=="CONFLICT" else match(row)[0]
+        detail = inspect((row,kind,None),fields,paused=paused)
+        guidance = hold_guidance(kind if kind in INVALID else row["origin"])
+        if paused:
+            guidance = dict(reason="来源批次已归档",advice="恢复后重新核对归属")
+        elif kind != row["origin"]:
+            guidance["reason"] = REASONS[kind]
+            if kind in ("EXACT","UNIQUE"):
+                guidance["advice"] = "核对候选就诊和原表，复核通过后方可关联"
+        return dict(ref=detail["ref"],line=detail["line"],code=detail.get("code"),
+                    value=detail.get("value"),unit=detail.get("unit"),status=row["status"],**guidance)
+
+    return read
 
 
 def handle(ctl, route, body):
@@ -387,7 +423,7 @@ def handle(ctl, route, body):
     linkable = link_allowed and bool(items) and not stale and all(t and k in ("EXACT","UNIQUE") for _,k,t in items)
     if route=="POST /intake/inspect":
         result = page_of(items,body)
-        result["rows"] = [inspect(i,fields) for i in result["rows"]]
+        result["rows"] = [inspect(i,fields,paused=paused) for i in result["rows"]]
         eligible = 0 if stale or group=="other" else available
         if patient_action or any(r.get("canPatientOnly") or r.get("previousPatientDecision") for r in result["rows"]):
             ctl.audit("INTAKE_PATIENT_INSPECT",batch,dict(decisionId=key,count=len(result["rows"]),

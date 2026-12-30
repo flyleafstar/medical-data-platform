@@ -18,22 +18,19 @@ def enabled(ctl):
 
 
 def issues(ctl, sources, scope):
-    from app.intake_gate import hold_guidance
-    from app.intake_review import inspect, inspect_fields
+    from app.intake_review import inspect_fields, issue_reader
     if "labs" not in scope["fields"]:
         return []
     fields = inspect_fields(ctl)
     if not fields:
         return []
+    read = issue_reader(ctl, fields)
     result = []
     for row in ctl.conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
             ON h.tenant_id=d.tenant_id AND h.decision=d.id WHERE h.tenant_id=? ORDER BY h.rowid""", (ctl.tid,)):
         if row["batch_id"] not in sources or row["status"] in ("LINKED", "PATIENT_ONLY"):
             continue
-        detail = inspect((row,None,None), fields)
-        result.append(dict(ref=detail["ref"], line=detail["line"], code=detail.get("code"),
-                           value=detail.get("value"), unit=detail.get("unit"), status=row["status"],
-                           **hold_guidance(row["origin"])))
+        result.append(read(row))
     return result
 
 
@@ -189,8 +186,20 @@ def select(ctl, body, *, dashboard=False):
         if not available:
             data = dict(episodes=[], orphanRecords=[], reports={}, checks={}, issues=[], sources=[], patientLabs=[])
         elif saved:
+            from app import patient_labs
+            from app.dataset_service import public_lab_concept
+
             data = stage_versions.load(ctl,stage,bid,version)
+            # 旧版本曾把数字和比较式混入定性列。只裁剪验签后的读取副本。
+            fields = scope_for(ctl)["fields"].get("labs", ())
+            if data.get("patientLabs"):
+                data["patientLabs"] = patient_labs.project_results(data["patientLabs"], patient_labs.fields(ctl))
             for ep in data["episodes"]:
+                if "valueAsNumber" not in fields:
+                    for lab in ep["lisDetails"]:
+                        lab["valueAsNumber"] = None
+                        lab["valueAsConcept"] = (public_lab_concept(lab.get("valueAsConcept"))
+                                                 if "valueAsConcept" in fields else None)
                 for series in ep["pacsSeriesList"]:
                     series["hasPixels"] = False
         elif intake:

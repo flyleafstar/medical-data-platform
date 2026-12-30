@@ -288,16 +288,20 @@ def clinical(ctl, body, batch):
                    labels=labels,
                    episode=e["episodeId"],item=r["measurementId"],tab="lis")
 
-    from app.intake_gate import hold_guidance
     from app.patient_labs import safe_code
-    from app.intake_review import inspect, inspect_fields
-    fields = inspect_fields(ctl) if view in ("held","excluded") else set()
+    from app.intake_review import inspect_fields, issue_reader
+    read = None
     def issue(key):
-        h = key if isinstance(key,dict) else conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
-            ON h.tenant_id=d.tenant_id AND h.decision=d.id WHERE h.tenant_id=? AND h.record_id=?""", (tid,key)).fetchone()
-        l = h if isinstance(key,dict) else {**inspect((h,None,None),fields), **hold_guidance(h["origin"])}
+        nonlocal read
+        if isinstance(key,dict):
+            l = key
+        else:
+            if read is None:
+                read = issue_reader(ctl, inspect_fields(ctl))
+            l = read(conn.execute("""SELECT h.*,d.status FROM intake_holds h LEFT JOIN intake_decisions d
+                ON h.tenant_id=d.tenant_id AND h.decision=d.id WHERE h.tenant_id=? AND h.record_id=?""", (tid,key)).fetchone())
         return row(l["ref"],l["line"],safe_code(l.get("code")),l.get("value"),l.get("unit"),
-                   {"PENDING":"待审核","EXCLUDED":"已排除"}.get(h["status"],"待复核"),
+                   {"PENDING":"待审核","EXCLUDED":"已排除"}.get(l["status"],"待复核"),
                    l.get("reason", "此版本未保存原因"), l.get("advice", "核对原批次接入清单"))
 
     if view in ("labs","mapped","unmapped","changed","before") or view.startswith("lab-"):

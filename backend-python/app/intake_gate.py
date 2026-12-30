@@ -67,9 +67,9 @@ def earlier(first, second):
 
 def visit_dates(admitted, discharged, birth, line):
     admit = date_value(admitted)
-    end = date_value(discharged) if discharged else admit
+    end = date_value(discharged) if discharged else ""
     born = date_value(birth) if birth else ""
-    if not admit or not end or birth and not born:
+    if not admit or (discharged and not end) or (birth and not born):
         raise ValueError(f"就诊表第 {line} 行缺少就诊日期或日期格式无效，请核对原表")
     if earlier(discharged, admitted) or born > admit:
         raise ValueError(f"就诊表第 {line} 行出院早于入院或出生晚于就诊，请核对日期和时间")

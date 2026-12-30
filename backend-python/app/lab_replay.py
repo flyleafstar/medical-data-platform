@@ -6,13 +6,14 @@ from app.governance import RequestError
 from app.lab_revisions import history
 
 
-def source_key(tid, fields):
-    def valid(value):
-        return (value.isprintable() and any(c.isalnum() and c != "0" for c in value)
-                and value.casefold() not in {"-1", "null", "none", "n/a", "na", "nan", "unknown", "未知", "无", "未提供"})
+def valid_identifier(value):
+    return (value.isprintable() and any(c.isalnum() and c != "0" for c in value)
+            and value.casefold() not in {"-1", "null", "none", "n/a", "na", "nan", "unknown", "未知", "无", "未提供"})
 
+
+def source_key(tid, fields):
     source, key = fields.get("source_system"), fields.get("source_record_id", "")
-    if not valid(key) or source is not None and not valid(source):
+    if not valid_identifier(key) or source is not None and not valid_identifier(source):
         return ""
     # 缺来源系统列时使用项目默认来源，不能与显式命名的来源混淆。
     return "LIS:" + fingerprint([tid, source, key])
@@ -63,6 +64,8 @@ class LabReplay:
         fields.pop("source_record_id", None)
         # 未映射的标本、方法等列也可能改变含义。行号、文件名和列顺序不参与比较。
         extra = {k: row[k] for k in unmapped}
+        if "source_org" in mapping:  # 沿用旧版未映射来源机构列时的重放摘要
+            extra[mapping["source_org"]] = fields.pop("source_org")
         digest = fingerprint([self.tid, fields, extra])
         line = lab["source_row"]
         if key:

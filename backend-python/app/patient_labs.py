@@ -9,7 +9,7 @@ from app.batch_index import fingerprint
 from app.batch_service import page_of
 from app.clinical_labels import MIMIC, CBC
 from app.crypto_utils import patient_offset, shift_date_str
-from app.dataset_service import published_episode
+from app.dataset_service import public_lab_concept
 from app.governance import RequestError, required_text
 from app.lab_units import ucum
 
@@ -51,17 +51,16 @@ def candidates(tid, groups, owners, records, blocked, archived):
                 or intake_gate.date_value(lab["observed"])!=lab["exam_date"]):
             row["patient_issue"] = "原表行、归属或时间证据不足"
             return
-        if lab["val"] is None:
-            # 按既有交付白名单核对定性结果，不把遮蔽值、任意文本当作合格结果。
-            value = dict(valueAsNumber=None, valueAsConcept=lab["val_text"].strip())
-            text = published_episode(dict(lisDetails=[value], emrNotes=[], pacsSeriesList=[]))["lisDetails"][0]
-            if not text.get("valueAsConcept"):
-                row["patient_issue"] = "文本结果不在可展示的定性结果范围"
-                return
-            row["concept"] = text["valueAsConcept"]
-        elif not math.isfinite(lab["val"]):
+        text = lab["val_text"].strip()
+        if lab["val"] is None and not public_lab_concept(text, allow_number=True):
+            row["patient_issue"] = "文本结果不在可展示的定性结果范围"
+            return
+        if lab["val"] is not None and not math.isfinite(lab["val"]):
             row["patient_issue"] = "结果数值无效"
             return
+        # 待核摘要也会直接读取 concept，只允许真正的定性枚举。
+        if term := public_lab_concept(text):
+            row["concept"] = term
         row["person"] = identity.person(digest)
         row["offset"] = patient_offset(digest)
         row["patient_proof"] = fingerprint([tid, row["batch_id"], row["record_id"], row["source_row"],
@@ -131,8 +130,9 @@ def detail(row, allowed):
             result["name"] = lab["local_name"]
     if "valueAsNumber" in allowed and lab["val"] is not None:
         result["value"] = lab["val"]
-    if "valueAsConcept" in allowed and row.get("concept"):
-        result["concept"] = row["concept"]
+    if "valueAsConcept" in allowed:
+        if term := public_lab_concept(lab["val_text"].strip(), allow_number="valueAsNumber" in allowed):
+            result["concept"] = term
     if "unitStd" in allowed and ucum(lab["unit"]):
         result["unit"] = lab["unit"]
     if type(lab.get("source_table")) is int:
@@ -149,9 +149,25 @@ def current(conn, tid, allowed=None):
         for r,_,_,valid in checked(conn,tid) if valid}
 
 
+def project_results(rows, allowed):
+    """按当前授权读取旧格式患者结果，保留原始快照。"""
+    if "personId" not in allowed:
+        return []
+    numbers = "valueAsNumber" in allowed
+    result = []
+    for raw in rows:
+        row = dict(raw)
+        if not numbers:
+            row.pop("value", None)
+        if "valueAsConcept" not in allowed or not public_lab_concept(row.get("concept"), allow_number=numbers):
+            row.pop("concept", None)
+        result.append(row)
+    return result
+
+
 def visible(ctl, allowed):
     if ctl.stage:
-        return ctl.clinical_state()["patientLabs"]
+        return project_results(ctl.clinical_state()["patientLabs"], allowed)
     view = ctl.view
     scope = frozenset(allowed)
     if view.get("patientLabScope")!=scope:

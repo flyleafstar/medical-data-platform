@@ -31,16 +31,22 @@ def prepare(folder):
             return csv.DictReader(io.StringIO(gzip.decompress(z.read("hosp/" + table + ".csv.gz")).decode()))
         visits = {r["hadm_id"]: r["subject_id"] for r in rows("admissions")}
         events = []
-        unlinked = 0
+        unlinked = empty = missing_both = 0
         for r in rows("labevents"):
             stay = r["hadm_id"]
+            blank = not (r["value"].strip() or r["valuenum"].strip())
             if not stay:
                 unlinked += 1
+                missing_both += blank
                 continue
             assert visits[stay] == r["subject_id"]
+            if blank:
+                empty += 1
+                continue
             events.append((stay, r["itemid"], r["valueuom"], float(r["valuenum"]) if r["valuenum"] else None))
     assert (len(set(visits.values())), len(visits), len({r[0] for r in events}), len(events), unlinked) == (
-        100, 275, 252, 79307, 28420)
+        100, 275, 252, 73883, 28420)
+    assert (len(events) + empty, empty, missing_both) == (79_307, 5_424, 4_164)
     return visits, events
 
 
@@ -60,19 +66,26 @@ def upload(audit, folder):
     stays = audit.upload(folder/"stays.zip")
     labs = audit.upload(folder/"labs.zip")
     assert stays["mimic"]["admissions"] == 275
-    assert labs["mimic"] == dict(admissions=0, labRows=107727, linkedLabs=79307, noAdmissionId=28420, unmatchedVisit=0)
+    assert labs["mimic"] == dict(admissions=0, labRows=107727, linkedLabs=73883, noAdmissionId=28420, unmatchedVisit=0, unmatchedInvalid=4164)
+    gate = labs["gate"]
+    assert (gate["accepted"],gate["held"],gate["mode"],gate["blocked"]) == (73883,33844,"isolate",False)
+    exclude(audit, {"OUTSIDE":23589,"UNIQUE":667,"RESULT":9588})
+    return [stays["batchId"], labs["batchId"]]
+
+
+def exclude(audit, expected):
     groups = audit.query("GET","/intake/issues")["groups"]
-    assert {g["kind"]:g["count"] for g in groups}=={"OUTSIDE":27624,"UNIQUE":796}
+    assert {g["kind"]:g["count"] for g in groups}==expected
     for group in groups:
         preview = audit.query("POST","/intake/inspect",group)
         req = audit.query("POST","/intake/propose",dict(group,proof=preview["proof"],action="EXCLUDE",
-                                                        reason="本次仅核对原表含住院号记录"))
+                                                        reason="本次仅核对原表有住院号且结果列非空的记录"))
         data = dict(decisionId=req["id"])
         check = audit.query("POST","/intake/inspect",data,client=audit.review_a)
         decision = audit.query("POST","/intake/review",dict(data,proof=check["proof"],decision="APPROVE",
                                                             comment=PURPOSE),client=audit.review_a)
         assert decision["status"]=="EXCLUDED" and decision["count"]==group["count"]
-    return [stays["batchId"], labs["batchId"]]
+
 
 def compare_model(audit, actor, assessed):
     def ask(**params):
@@ -109,7 +122,7 @@ def compare_model(audit, actor, assessed):
     called = sum(x["called"] for x in results)
     (OUT/f"model-{sample}.json").write_text(json.dumps({"name":trial["model"],"results":results},ensure_ascii=False,indent=2))
     assert called == 36, (called, agree)
-    audit.ok("本机模型批量比对 · "+sample, answers=called, agreed=agree, mixedChoices=sum(x["options"]>1 for x in results), precheckHeld=14, draftRows=single["matched"])
+    audit.ok("本机模型批量比对 · "+sample, answers=called, agreed=agree, mixedChoices=sum(x["options"]>1 for x in results), precheckHeld=13, draftRows=single["matched"])
     return run
 
 
@@ -119,7 +132,8 @@ def mapping(audit, actor):
         return [t for t in q("GET", "/standards/catalog", client=actor)["items"] if t.get("assessment")]
     assessed = terms()
     keys = [t["key"] for t in assessed if t.get("candidate")]
-    assert (len(assessed),len(keys)) == (50,36)
+    assert (len(assessed),len(keys)) == (49,36)
+    assert sum(t["assessment"].get("isolated",0) for t in assessed if t.get("candidate")) == 109
     before = q("POST","/qc/effects",{},client=actor)
     baseline = q("POST","/qc/baseline",dict(proof=before["proof"]),client=actor)["id"]
     run = None
@@ -129,7 +143,7 @@ def mapping(audit, actor):
     rule = dict(action="MAP",concept="",unit="",specimen="",editionId="")
     plan = {"rule":rule,"keys":[t["key"] for t in assessed]}
     result = q("POST", "/standards/trial", plan, client=actor)
-    assert result["totals"] == dict(READY=49843,HOLD=16135) and result["ready"] == 36
+    assert result["totals"] == dict(READY=49734,HOLD=15819) and result["ready"] == 36
     existing = q("GET","/standards/catalog",client=actor)["features"]
     assert not existing["presets"] and not existing["vocabulary"]
     params = dict(name="高频检验核对", proof=result["proof"])
@@ -143,7 +157,7 @@ def mapping(audit, actor):
     audit.ok("项目映射条件复用、范围重算与账号隔离", ready=trial["ready"], records=trial["matched"])
     csv_data = q("POST", "/standards/template", dict(keys=keys, prepared=True), client=actor)["text"]
     preview = q("POST", "/standards/preview", {"csv": csv_data}, client=actor)
-    assert (preview["terms"],preview["rows"]) == (36,49843)
+    assert (preview["terms"],preview["rows"]) == (36,49734)
     def approve(n):
         entries = [dict(key=t["key"], revision=t["revision"]) for t in terms() if t.get("pending")]
         assert len(entries)==n
@@ -175,13 +189,13 @@ def mapping(audit, actor):
     against=q("POST","/qc/effects",{},client=actor)
     assert report["rows"]==against["rows"]
     result=next(i for i in report["rows"] if i["code"]=="STD-LAB")
-    assert (result["before"]["hits"],result["after"]["hits"],result["reduction"])==(79307,29464,49843)
+    assert (result["before"]["hits"],result["after"]["hits"],result["reduction"])==(73883,24149,49734)
     assert all(i["comparable"] for i in report["rows"])
-    audit.ok("同源复算与治理前基线一致",before=79307,after=29464,batchRows=batch_rows,
-             independentRows=49843-batch_rows, activity=report["activity"])
+    audit.ok("同源复算与治理前基线一致",before=73883,after=24149,batchRows=batch_rows,
+             independentRows=49734-batch_rows, activity=report["activity"])
     checks = q("GET", "/qc/preview", client=actor)["checks"]
     assert checks and all("hits" in c for c in checks)
-    audit.ok("高频检验与质控", assessed=50, approved=36, pending=14, mapped=49843, rules=len(checks))
+    audit.ok("高频检验与质控", assessed=49, approved=36, pending=13, mapped=49734, rules=len(checks))
 
 
 def quality(audit, actor):
@@ -191,7 +205,7 @@ def quality(audit, actor):
     items = {r["code"]: r for r in scan["items"]}
     assert scan["events"] == 275
     labs = items["STD-LAB"]["stats"]
-    assert labs["records"] == 79307 and labs["hits"] == 79307 - 49843, labs
+    assert labs["records"] == 73883 and labs["hits"] == 73883 - 49734, labs
     values = {t["ruleCode"]:t for t in q("GET", "/qc/preview", client=actor)["checks"]}
     for code, item in items.items():
         assert all(values[code][k] == item["stats"][k] for k in ("records","hits","events"))
@@ -199,8 +213,8 @@ def quality(audit, actor):
     request = dict(code="STD-LAB", proof=items["STD-LAB"]["proof"])
     q("POST", "/qc/terms", request, client=audit.viewer, expected=403)
     terms = q("POST", "/qc/terms", request, client=actor)
-    assert items["STD-LAB"]["termCount"] == len(terms) == 459 and terms[:5] == items["STD-LAB"]["top"]
-    assert sum(t["hits"] for t in terms) == labs["hits"] and sum(t["hits"] for t in terms[:3]) == 6783
+    assert items["STD-LAB"]["termCount"] == len(terms) == 351 and terms[:5] == items["STD-LAB"]["top"]
+    assert sum(t["hits"] for t in terms) == labs["hits"] and sum(t["hits"] for t in terms[:3]) == 6766
     assert {t["key"]:t["hits"] for t in terms} == {t["key"]:t["count"] for t in catalog
         if t["domain"]=="MEASUREMENT_LIS" and not t.get("active")}
     knowledge = [t for t in catalog if t.get("active")]
@@ -235,28 +249,28 @@ def quality(audit, actor):
 
 def scoped_check(audit,actor):
     q=audit.query
-    draft=q("POST","/qc/draft",{"instruction":"原码 51266 的检验结果为空时提示"},client=actor)
-    assert draft["code"]=="LAB-VALUE@51266" and bool(draft["model"])==(os.getenv("CHECK_LOCAL_MODEL")=="1")
+    draft=q("POST","/qc/draft",{"instruction":"原码 50955 的检验结果为空时提示"},client=actor)
+    assert draft["code"]=="LAB-VALUE@50955" and bool(draft["model"])==(os.getenv("CHECK_LOCAL_MODEL")=="1")
     trial=q("POST","/qc/trial",dict(base=draft["base"],local=draft["local"],draftId=draft["id"]),client=actor)
     item=trial["item"]
-    assert item["stats"]["records"]==item["stats"]["hits"]==264
+    assert item["stats"]["records"]==item["stats"]["hits"]==17
     body=dict(code=item["code"],proof=item["proof"],trialId=trial["trialId"],basis="核实公开数据中空白或隐藏的检验结果")
     key=q("POST","/qc/propose",body,client=actor)["id"]
     q("POST","/qc/review",dict(id=key,decision="APPROVED",reason=PURPOSE),client=audit.review_b)
     issues=[i for i in q("GET","/qc/catalog",client=actor)["qcIssues"] if i["ruleCode"]==draft["code"]]
     assert len(issues)==item["stats"]["events"] and all(i["severity"]=="WARNING" for i in issues)
-    assert sum(int(i["rawConflictSnapshot"].split()[1]) for i in issues)==264
+    assert sum(int(i["rawConflictSnapshot"].split()[1]) for i in issues)==17
     audit.ok("中文起草、试跑、独立复核与执行",source=draft["source"],code=draft["code"],stats=item["stats"])
     origin, = q("GET","/qc/scan", client=actor)["reusable"]
     assert origin["code"]==draft["code"] and origin["id"]==key
-    copied=q("POST","/qc/trial",dict(base="LAB-VALUE",local="50920",origin=origin),client=actor)
+    copied=q("POST","/qc/trial",dict(base="LAB-VALUE",local="50873",origin=origin),client=actor)
     item=copied["item"]
-    assert item["code"]=="LAB-VALUE@50920" and item["stats"]["hits"]==item["stats"]["records"]==263
-    proposal=dict(code=item["code"],trialId=copied["trialId"],proof=item["proof"],basis="复算第二个检验原码的空白结果")
+    assert item["code"]=="LAB-VALUE@50873" and item["stats"]["hits"]==item["stats"]["records"]==7
+    proposal=dict(code=item["code"],trialId=copied["trialId"],proof=item["proof"],basis="复算第二个检验原码的遮蔽结果")
     sent=q("POST","/qc/propose",proposal,client=actor)
     q("POST","/qc/review",dict(**sent,decision="APPROVED",reason=PURPOSE),client=audit.review_b)
     issues=[i for i in q("GET","/qc/catalog",client=actor)["qcIssues"] if i["ruleCode"]==item["code"]]
-    assert sum(int(i["rawConflictSnapshot"].split()[1]) for i in issues)==263 and len(issues)==item["stats"]["events"]
+    assert sum(int(i["rawConflictSnapshot"].split()[1]) for i in issues)==7 and len(issues)==item["stats"]["events"]
     audit.ok("复用原码规则、独立复核与工单复算", origin=origin["code"], code=item["code"], stats=item["stats"])
 
 
@@ -280,7 +294,7 @@ def govern(audit, actor=None):
     quality(audit, actor)
     step("govern", actor)
     fused = q("POST", "/fusion/execute", {}, client=actor)
-    assert len(fused)==275 and sum(len(e["lisDetails"]) for e in fused)==79307
+    assert len(fused)==275 and sum(len(e["lisDetails"]) for e in fused)==73883
     assert len({e["personId"] for e in fused})==100
     assert sum(bool(e["lisDetails"]) for e in fused)==252
     del fused
@@ -297,18 +311,27 @@ def evidence(audit, key, actor, doctor):
     read(doctor, 403)
     read(audit.viewer, 403)
     report = read(audit.review_a)
+    ledger = report["balance"]
+    source, = ledger["labs"].values()
+    assert (source["input"],source["linked"],source["excluded"],source["difference"]) == (107727,73883,33844,0)
+    for group,n in (("withLabs",252), ("withoutLabs",23), ("excluded",33844)):
+        assert read(view="rows",group=group,size=1)["total"] == n
+    assert read(view="terms",group="assessedMissing")["total"] == 13
+    for query in ("血钾","Potassium"):
+        item = next(r for r in read(view="terms",query=query)["rows"] if r["code"]=="50971")
+        assert (item["displayName"],item["name"],item["count"])==("血钾","Potassium",2458)
     saved = report["history"][0]
     assert saved["action"]=="复核通过" and saved["digest"] == report["proof"]
     code = "STD-LAB"
     lab = next(r for r in report["rules"] if r["code"]==code)
-    assert (lab["beforeHits"], lab["resolved"], lab["hits"]) == (79307, 49843, 29464)
-    for group, total in (("before",79307), ("resolved",49843), ("hits",29464), ("missed",49843), ("introduced",0)):
+    assert (lab["beforeHits"], lab["resolved"], lab["hits"]) == (73883, 49734, 24149)
+    for group, total in (("before",73883), ("resolved",49734), ("hits",24149), ("missed",49734), ("introduced",0)):
         page = read(view="rows", rule=code, group=group, size=1, proof=report["proof"])
         assert page["total"] == total
     past = read(runId=saved["id"], view="rows", rule=code, group="missed", size=10)
-    assert past["total"] == 49843 and all(code in r["checked"] and code not in r["hits"] for r in past["rows"])
+    assert past["total"] == 49734 and all(code in r["checked"] and code not in r["hits"] for r in past["rows"])
     terms = read(view="terms", domain="MEASUREMENT_LIS", group="mapped")
-    assert (terms["total"],terms["records"]) == (36,49843)
+    assert (terms["total"],terms["records"]) == (36,49734)
     glucose, = read(view="terms", query="50931")["rows"]
     assert (glucose["target"],glucose["count"]) == ("2345-7",2304)
     live = read(view="rows", term=glucose["key"], size=1)
@@ -316,9 +339,9 @@ def evidence(audit, key, actor, doctor):
     assert live["total"] == past["total"] == 2304
     assert live["rows"][0]["id"] == past["rows"][0]["id"]
     assert live["rows"][0]["current"]["recordId"] and not past["rows"][0]["current"]
-    plan = next(p for p in report["trials"] if p["presetId"] and p["matched"]==50)
+    plan = next(p for p in report["trials"] if p["presetId"] and p["matched"]==49)
     scope = read(view="terms",trialId=plan["id"])
-    assert scope["records"] == plan["rows"] == 65978
+    assert scope["records"] == plan["rows"] == 65553
     audit.ok("批次规则、对比与复核留存逐条核对", before=lab["beforeHits"], after=lab["hits"],
              mapped=terms["records"], glucose=live["total"], matched=scope["records"])
 
@@ -331,6 +354,24 @@ def action(audit, project, endpoint, actor=None, **params):
 def choose(audit, project, code, minimum, actor=None):
     criteria = dict(domain="labs", code=code, unit="mg/dL", minimum=minimum)
     return action(audit, project, "cohort", actor, name=f"检验 {code} · 至少 {minimum} mg/dL", criteria=criteria)
+
+
+def mixed_units(a, p, actor):
+    cohort = action(a,p,"cohort",actor,name="核对同码多单位",criteria=dict(domain="labs",code="51249"))
+    p = a.query("GET","/projects",client=actor)["projects"][0]
+    selection = dict(fields=["localCode","valueAsNumber"],domain="labs",rows="hit",period="event",start="",end="")
+    spec = dict(cohortId=cohort["id"],selection=selection)
+    preview = action(a,p,"preview-extract",actor,**spec)
+    risk = preview["delivery"]
+    assert preview["total"]==2137 and risk["blocked"] and risk["mixed"]==1
+    assert {g["unitStd"]:g["count"] for g in risk["groups"]} == {"g/dL":1158,"%":979}
+    body = dict(projectId=p["id"],token=p["token"],preview=preview["proof"],confirm=True,
+                name="缺单位的检验",versionTag="test",**spec)
+    a.query("POST","/projects/freeze",body,client=actor,expected=409)
+    selection["fields"].append("unitStd")
+    safe = action(a,p,"preview-extract",actor,**spec)["delivery"]
+    assert safe["numeric"]==2137 and not safe["blocked"]
+    a.ok("51249 混合单位阻止冻结，明确单位后保留两组原值",numeric=safe["numeric"])
 
 
 def freeze(audit, project, cohort, mode, tag, actor=None):
@@ -418,7 +459,7 @@ def exercise(a, folder, raw, code, minimum, actor, scientist, other=None):
     a.ok(name + " · 立项和授权")
     ids = upload(a, folder)
     p = govern(a, actor)
-    assert (p["passed"], p["inventory"]["linked"], p["inventory"]["labs"]) == (275, 252, 79307)
+    assert (p["passed"], p["inventory"]["linked"], p["inventory"]["labs"]) == (275, 252, 73883)
     a.ok(name + " · 统一复核", admissions=p["passed"], linked=p["inventory"]["linked"], labs=p["inventory"]["labs"])
     doctor = scientist[1]
     evidence(a, p["governanceId"], actor, doctor)
@@ -429,6 +470,9 @@ def exercise(a, folder, raw, code, minimum, actor, scientist, other=None):
             doctor.study("GET", path, workspace=other["tid"], expected=403)
         q("POST", "/projects/content", {"datasetId":other["versions"][0]["id"]}, client=a.viewer, expected=404)
         q("POST", other["versions"][0]["download"], {}, client=a.viewer, expected=404)
+    if not other:
+        mixed_units(a,p,doctor)
+        p = q("GET", "/projects")["projects"][0]
     x = choose(a, p, code, minimum, doctor)
     result = {"tid":a.tid, "name":name, "sources":ids, "governance":p["governanceId"],
               "cohort":x["id"], "patients":x["patients"], "events":x["events"], "hits":x["hits"], "versions":[]}
@@ -494,8 +538,8 @@ def main():
                 assert not catalog["features"]["vocabulary"]
                 preset, = catalog["features"]["presets"]
                 assert preset["name"] == "高频检验核对"
-                reused = next(t for t in a.query("GET","/qc/scan")["items"] if t["code"]=="LAB-VALUE@50920")
-                assert reused["enabled"] and reused["history"][0]["origin"]["code"]=="LAB-VALUE@51266"
+                reused = next(t for t in a.query("GET","/qc/scan")["items"] if t["code"]=="LAB-VALUE@50873")
+                assert reused["enabled"] and reused["history"][0]["origin"]["code"]=="LAB-VALUE@50955"
             a.ok("跨项目访问拒绝、单版撤回、重启后原版和另一项目仍可交付、审计链完整")
             if os.getenv("CHECK_LOCAL_MODEL") == "1":
                 from mapping_cases import evaluate, evaluate_drafts

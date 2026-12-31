@@ -56,12 +56,19 @@ class Drafts(spaces.ProjectCase):
         with patch.object(model,"predict",side_effect=generate):
             draft=self.generate()
             self.assertEqual((draft["source"],draft["local"]),("本机模型","S1"))
+        with patch.object(model,"predict") as predict:
+            self.call("/qc/draft", {"instruction":"影像序列缺少协议编码时提示"},status=403)
+            predict.assert_not_called()
+        with patch.object(model,"predict",return_value={"error":"未响应"}):
+            self.assertEqual(self.generate()["source"],"本地模板")
+        checks = self.call("/qc/scan")["items"]
+        self.assertEqual(len([i for i in checks if not i.get("general")]), 9)
+        self.assertTrue(all(not i["aims"] for i in checks if i.get("general")))
+        self.start("影像规则复核",scope={"fields":{"images":["modalityCode"]}})
+        self.grant()
         for v in ({"check":"PACS-TYPE"},{"check":"STD-PACS","severity":"BLOCKER"},{"check":"HOLD"}):
             with patch.object(model,"predict",return_value={"value":v}):
                 self.assertNotIn("id",self.generate("影像序列缺少协议编码时提示"))
-        with patch.object(model,"predict",return_value={"error":"未响应"}):
-            self.assertEqual(self.generate()["source"],"本地模板")
-        self.assertEqual(len(self.call("/qc/scan")["items"]),9)
 
     def test_targeted_rule_is_a_real_reviewed_check_on_this_project_only(self):
         self.project()

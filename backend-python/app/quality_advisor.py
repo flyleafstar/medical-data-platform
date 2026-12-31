@@ -5,17 +5,17 @@ import json
 from app import mapping_model as model, quality_drafts
 from app.batch_index import fingerprint
 from app.governance import RequestError, positive_int, required_text, utc_now
-from app.quality_checks import ADVISORY, BUILTIN, CHECKS, IDENTIFIER, definition, evaluate, source_item, supported
+from app.quality_checks import (ADVISORY, BUILTIN, CHECKS, EDITION, GENERAL, IDENTIFIER, blocking_events,
+                                coverage, definition, enriched, evaluate, source_item, supported, templates)
 from app.standards import term_key
 
-EDITION = "QC-1"
 GUIDE = {
     "STD-DIAG": "回查主诊断原码和名称，在数据标准中核对 ICD 版本。",
     "STD-LAB": "从高频项目开始核对标本、单位和方法，证据不足的保留待复核。",
-    "LAB-UNIT": "回查检验系统的单位列及接口配置，保留原数值。",
+    "LAB-UNIT": "只把证实需要单位的空值列为缺失。无量纲项目无需补填，其余交检验科核对。",
     "LAB-UCUM": "向检验科确认原单位和大小写。本地对照未覆盖的单位也可能有效。",
     "LAB-VALUE": "区分来源脱敏、空结果和未上报，先核对来源，保留缺失状态。",
-    "LAB-RANGE": "检查上下限字段是否对调，核对源系统后重新接入。",
+    "LAB-RANGE": "仅比较上下限齐全的记录。缺少任意一端时证据不足，请核对来源。",
     "STD-PACS": "联系影像科核实协议字典，设备类型不足以推断检查协议。",
     "PACS-TYPE": "核对原始设备类型与本地 DICOM 对照，保留未收录值。",
     "EMR-TEXT": "核对原始文书是否为扫描件，检查正文抽取和脱敏结果。",
@@ -24,6 +24,9 @@ AIMS = {"ALL": set(CHECKS), "STANDARD": {"STD-DIAG", "STD-LAB", "STD-PACS", "PAC
         "SOURCE": {"LAB-UNIT", "LAB-RANGE", "LAB-VALUE", "EMR-TEXT"}}
 REASONS = {"hits": "涉及的记录最多", "events": "涉及的事件最多", "people": "涉及的患者最多",
            "rate": "在对应资料中命中比例最高"}
+TERM_FIELDS = {"LIS": ("localCode", "localItemName", "unitStd"),
+               "HIS": ("primaryIcd10Code", "primaryIcd10Name"),
+               "PACS": ("modalityCode", None)}
 
 
 def histories(ctl):
@@ -37,36 +40,81 @@ def histories(ctl):
     return result
 
 
-def measure(tid, code, episodes, published):
-    domain = definition(code)[0]
-    ids, samples, people, batches = [], [], set(), Counter()
-    groups = Counter()
-    total = hits = 0
-    for ep in episodes:
-        n, rows = evaluate(code, ep)
-        total += n
-        if not rows:
-            continue
-        hits += len(rows)
-        people.add(ep["personId"])
-        batches.update(r["batchId"] for r in rows)
-        if domain != "EMR":
-            groups.update(source_item(domain, r) for r in rows)
-        matched = [r[IDENTIFIER[domain]] for r in rows]
-        ids.append((ep["episodeId"], ep["personId"], n, matched))
-        samples.append({"episodeId": ep["episodeId"], "recordId": matched[0], "hits": len(rows)})
-    stats = dict(records=total, hits=hits, people=len(people), events=len(ids))
+def hit_details(tid, domain, matches, fields=None):
+    samples, batches, groups = [], Counter(), Counter()
+    show_sample = fields is None or "episodeId" in fields
+    for ep, rows in matches:
+        groups.update(t for r in rows if (t := source_item(domain, r)))
+        if show_sample:
+            batches.update(r["batchId"] for r in rows)
+            samples.append(dict(episodeId=ep["episodeId"], recordId=rows[0][IDENTIFIER[domain]], hits=len(rows)))
     samples.sort(key=lambda s: -s["hits"])
     terms = []
     for source, n in groups.most_common():
         _, batch, local, name, unit = source
         if key := term_key(tid, *source):
-            terms.append(dict(key=key, name=name or local, batchId=batch, local=local, unit=unit, hits=n))
-    affected = {s["episodeId"] for s in samples}
+            if fields is None:
+                name = name or local
+            else:
+                code_field, name_field = TERM_FIELDS[domain][:2]
+                local = local if code_field in fields else ""
+                name = name if name_field in fields else ""
+                unit = unit if "unitStd" in fields else ""
+                if not (local or name):
+                    continue
+            if not show_sample:
+                batches[batch] += n
+            terms.append(dict(key=key, name=name, batchId=batch, local=local, unit=unit, hits=n))
+    return dict(samples=samples[:3], batches=batches, top=terms[:5]), terms, groups
+
+
+def measure(tid, code, episodes, published, *, matches=None):
+    domain = definition(code)[0]
+    ids, people = [], set()
+    if matches is None:
+        matches = []
+    counts = coverage()
+    for ep in episodes:
+        n, rows = evaluate(code, ep, counts)
+        if not rows:
+            continue
+        if not ep.get("separate"):
+            people.add(ep["personId"])
+        matches.append((ep, rows))
+        ids.append((ep["episodeId"], ep["personId"], n, [r[IDENTIFIER[domain]] for r in rows]))
+    stats = dict(records=counts["checked"], hits=counts["hits"], people=len(people), events=len(ids))
+    details, terms, groups = hit_details(tid, domain, matches)
+    affected = {ep["episodeId"] for ep, _ in matches}
     overlap = [dict(label=label, events=len(affected & members)) for label, members in published
                if not affected.isdisjoint(members)]
-    measured = dict(stats=stats, samples=samples[:3], batches=batches, top=terms[:5], overlap=overlap)
+    measured = dict(stats=stats, coverage=counts, **details, overlap=overlap)
     return measured, fingerprint([ids, sorted(groups.items())]), terms
+
+
+def visible_hits(tid, code, domain, matches, scope):
+    from app.qc_origin import DOMAIN
+    from app.stage_fields import DOMAINS, _day, visit_in_scope
+    from app.stay_cohort import in_window
+
+    kind = DOMAIN[domain]
+    fields = scope.get("fields", {}).get(kind, ())
+    if not quality_drafts.domain_allowed(code, scope.get("fields", {})):
+        return dict(samples=[], batches={}, top=[]), []
+    limited = scope["department"] or scope["start"] or scope["end"]
+    if not limited and "episodeId" in fields and all(k in fields for k in TERM_FIELDS.get(domain, ())):
+        return None
+
+    def allowed():
+        for ep, rows in matches:
+            if not visit_in_scope(ep, scope):
+                continue
+            if kind not in ("visits", "slides") and (scope["start"] or scope["end"]):
+                day = DOMAINS[kind][1]
+                rows = [r for r in rows if in_window(_day(r.get(day)), scope)]
+            if rows:
+                yield ep, rows
+
+    return hit_details(tid, domain, allowed(), fields)[:2]
 
 
 def sources(rules, history):
@@ -83,14 +131,35 @@ def sources(rules, history):
     return result
 
 
+def visible_blockers(ctl, state, selected=None):
+    from app.project_access import clinical_view
+    from app.qc_origin import DOMAIN
+    from app.reports import scope_for
+
+    scope = scope_for(ctl)
+    fields = scope.get("fields", {})
+    issues = [i for i in state["qcIssues"]
+              if (selected is None or (i["episodeId"], i["episodeId"] if i.get("detached") else i["recordKey"]) in selected)
+              and all(DOMAIN.get(m) in fields for m in i["modalitiesInvolved"].split("+"))]
+    if issues and (scope["department"] or scope["start"] or scope["end"]):
+        # 与工单目录共用就诊和子记录的授权窗口。无窗口时不重复展开临床明细。
+        refs = {i["episodeId"] for i in issues}
+        episodes = (e for e in state["episodes"] if e["episodeId"] in refs)
+        issues = clinical_view(ctl, dict(state, episodes=episodes, qcIssues=issues))["qcIssues"]
+    return blocking_events(issues)
+
+
 def scan(ctl, single=None, *, expand=False):
+    from app.reports import scope_for
+
+    scope = scope_for(ctl)
     state = ctl.clinical_state()
-    episodes = state["episodes"]
+    blocked = visible_blockers(ctl, state)
+    episodes = enriched(ctl, state)
     rules = {r["rule_code"]: r for r in ctl.conn.execute("SELECT * FROM qc_rules WHERE tenant_id=?", (ctl.tid,))}
     if single in BUILTIN:
         if single not in rules:
             raise RequestError(404, "本项目未配置此内置规则")
-        episodes = [dict(e, qcContext=state["qcContext"][e["episodeId"]]) for e in episodes]
     history = histories(ctl)
     reusable = sources(rules, history)
     releases = list(ctl.conn.execute("""SELECT r.dataset_id,r.revision,d.name,d.version_tag,d.episode_ids_json
@@ -101,37 +170,71 @@ def scan(ctl, single=None, *, expand=False):
     items = []
     occupied = {k for k, r in rules.items() if r["enabled"]} | {k for k, h in history.items() if h[0]["status"]=="PENDING"}
     scoped = sorted(k for k in rules.keys() | history.keys() if "@" in k and supported(k))
-    for code in [single] if single else [*CHECKS, *scoped]:
+    hidden = quality_drafts.hidden_rules(ctl, [*scoped, single or ""], episodes)
+    if single in hidden:
+        raise RequestError(409, "请重新核对本项目当前可用的检验原码")
+    scoped = [k for k in scoped if k not in hidden]
+    reusable = [r for r in reusable if r["code"] not in hidden]
+    for code in [single] if single else [*templates(True), *scoped]:
         base, _, local_code = code.partition("@")
+        general = GENERAL.get(code)
         domain, name = definition(code)
-        overlap = base in occupied if local_code else any(k.startswith(code+"@") for k in occupied)
-        measured, digest, terms = measure(ctl.tid, code, episodes, published)
         rule = rules.get(code)
         enabled = bool(rule and rule["enabled"])
         severity = rule["severity"] if rule else None
-        quarantine = sum(i["ruleCode"] == code and i["status"] == "QUARANTINED" for i in state["qcIssues"])
         past = history[code]
         pending = past.pop(0) if past and past[0]["status"] == "PENDING" else None
+        # 词条明细在内部复算完整证明，校验后只返回当前有权查看的词条。
+        if not expand and not quality_drafts.domain_allowed(code, scope.get("fields", {})):
+            # 只返回公开定义和本人撤回所需的编号，不能复用原统计、历史或证明。
+            own = {k: pending[k] for k in ("id", "mine", "status")} if pending and pending["mine"] else None
+            items.append(dict(code=code, name=name, domain=domain, enabled=enabled, severity=severity,
+                              **(dict(general=True, category=general.category) if general else {}),
+                              restricted=True, restrictionReason=quality_drafts.RESTRICTED,
+                              guide=quality_drafts.RESTRICTED, pending=own, history=[], proof="",
+                              stats=dict(records=0, hits=0, people=0, events=0), coverage=coverage(),
+                              overlap=[], aims=[], top=[], samples=[], batches={}, termCount=0, local="",
+                              conflict=False, advisory=bool(general) or base in ADVISORY,
+                              stale=False, blockingEvents=0, quarantined=0))
+            continue
+        overlap = base in occupied if local_code else any(k.startswith(code+"@") for k in occupied)
+        matches = []
+        measured, digest, terms = measure(ctl.tid, code, episodes, published, matches=matches)
+        quarantine = sum(i["ruleCode"] == code and i["status"] == "QUARANTINED" for i in state["qcIssues"])
         # Bind to affected identities as well as counts. Independent rule reviews can coexist.
         basis = [EDITION, ctl.tid, code, enabled, severity, measured, digest, versions,
                  quarantine, past[0]["id"] if past else 0]
-        if code in BUILTIN:
-            basis.extend([BUILTIN[code], ctl.release["version"]])
+        if general or code in BUILTIN:
+            basis.extend([general or BUILTIN[code], ctl.release["version"]])
         proof = fingerprint(basis)
+        # 全项目证据先固化。展示明细在原始命中行上筛选后再排行，不修改临床缓存。
+        if matches and (projection := visible_hits(ctl.tid, code, domain, matches, scope)):
+            details, terms = projection
+            measured = dict(measured, **details)
+        stale = bool(pending and (proof != pending["proof"] or
+                     pending.get("origin") and pending["origin"] not in reusable))
+        for change in past + ([pending] if pending else []):
+            if change.get("origin") and change["origin"].get("code") not in scoped:
+                change.pop("origin")
         aims = [k for k, group in AIMS.items() if code in group and measured["stats"]["hits"]
                 and not enabled and not pending and not overlap and severity in (None, "WARNING")]
-        items.append(dict(code=code, name=name, domain=domain, guide=BUILTIN[code][2] if code in BUILTIN else GUIDE[base], aims=aims, **measured,
+        guide = general.condition + general.action if general else BUILTIN[code][2] if code in BUILTIN else GUIDE[base]
+        items.append(dict(code=code, name=name, domain=domain, guide=guide, aims=aims, **measured,
+                          **(dict(general=True, category=general.category) if general else {}),
                           termCount=len(terms), local=local_code, conflict=overlap and not enabled,
-                          advisory=bool(local_code) or base in ADVISORY, enabled=enabled, severity=severity,
-                          proof=proof, quarantined=quarantine,
-                          pending=pending, stale=bool(pending and (proof != pending["proof"] or
-                          pending.get("origin") and pending["origin"] not in reusable)), history=past))
+                          advisory=bool(local_code or general) or base in ADVISORY, enabled=enabled, severity=severity,
+                          proof=proof, quarantined=quarantine, blockingEvents=len(blocked.get(code, ())),
+                          pending=pending, stale=stale, history=past))
         if expand:
             items[-1]["terms"] = terms
     items.sort(key=lambda i: (not i["pending"], i["enabled"], -i["stats"]["hits"]))
-    local = model.status(ctl.tid)
     return dict(items=items, reusable=reusable, events=len(episodes), unlinked=len(state["orphanRecords"]), edition=EDITION,
-                version=ctl.release["version"], published=len(releases), model=local["model"] if local["mode"] == "local" else "")
+                version=ctl.release["version"], published=len(releases), model=local_model(ctl.tid))
+
+
+def local_model(tid):
+    local = model.status(tid)
+    return local["model"] if local["mode"] == "local" else ""
 
 
 def propose(ctl, body):
@@ -140,26 +243,28 @@ def propose(ctl, body):
     code = required_text(body, "code")
     if not (supported(code) or code in BUILTIN) or set(body) - {"code", "proof", "basis", "severity", "adviceId", "trialId"}:
         raise RequestError(400, "只支持预设检查、级别与核对依据")
-    if ("adviceId" in body and ("trialId" in body or code not in CHECKS)) or (code in BUILTIN and "trialId" in body):
+    if ("adviceId" in body and ("trialId" in body or code not in CHECKS)) or ("trialId" in body and code.partition("@")[0] not in CHECKS):
         raise RequestError(400, "请选择本次试跑或推荐其中一种依据")
     trial = scan(ctl, None if "adviceId" in body else code)
     item = next(i for i in trial["items"] if i["code"] == code)
+    if item.get("restricted"):
+        raise RequestError(403, quality_drafts.RESTRICTED)
     if item["pending"] or item["proof"] != body.get("proof"):
         raise RequestError(409, "已有待审变更或试跑结果已变化，请刷新")
     if item["conflict"]:
         raise RequestError(409, "全项目规则与原码规则范围重叠，请先核对已启用或待复核的规则")
     if item["local"] and not item["enabled"]:
         quality_drafts.local_code(ctl, code.partition("@")[0], item["local"])
-        if not item["stats"]["records"] or not item["history"] and "trialId" not in body:
+        if not quality_drafts.has_local_inputs(item) or not item["history"] and "trialId" not in body:
             raise RequestError(409, "请先试跑该原码的关联记录")
     if item["quarantined"]:
-        raise RequestError(409, "请先核对并重新打开本规则下的隔离工单")
+        raise RequestError(409, "请先独立复核本规则下的隔离工单")
     severity = body.get("severity", "WARNING")
     if severity not in ((item["severity"],) if item["severity"] else ("WARNING", "BLOCKER")):
         raise RequestError(400, "请选择提示或阻断，已有规则保留原级别")
     if severity == "BLOCKER" and item["advisory"] and not item["enabled"]:
-        raise RequestError(400, "原码规则和本地对照未收录项只能提示")
-    proposal = dict(proof=item["proof"], stats=item["stats"], overlap=item["overlap"],
+        raise RequestError(400, "通用规则、原码规则和本地对照未收录项只能提示")
+    proposal = dict(proof=item["proof"], stats=item["stats"], coverage=item["coverage"], overlap=item["overlap"],
                     enabled=not item["enabled"], severity=severity,
                     basis=required_text(body, "basis", 4, 300), edition=EDITION, version=trial["version"])
     if "trialId" in body:
@@ -186,6 +291,10 @@ def review(ctl, body, service):
     if not row:
         raise RequestError(409, "待审规则已变化，请刷新")
     user, code = ctl.actor, row["rule_code"]
+    if decision != "WITHDRAWN" and (supported(code) or code in BUILTIN):
+        quality_drafts.require_domain(ctl, code)
+    if quality_drafts.hidden_rules(ctl, [code]):
+        raise RequestError(409, "待审规则已变化，请刷新")
     mine = user.id == row["author"]
     if not (mine if decision == "WITHDRAWN" else user.reviewer and not mine):
         raise RequestError(403, "本人可撤回，审批须由另一名项目审核人完成")
@@ -268,6 +377,9 @@ def require_project(ctl):
 
 
 def handle(ctl, route, body, service):
+    if route == "POST /qc/review" and "issueId" in body:
+        from app.quality_review import review_issue
+        return review_issue(ctl, body, service)
     require_project(ctl)
     if route == "POST /qc/builtin":
         code = required_text(body, "code")
@@ -275,7 +387,12 @@ def handle(ctl, route, body, service):
             raise RequestError(400, "请选择内置规则")
         return scan(ctl, code)
     if route == "GET /qc/scan":
-        report = scan(ctl)
+        # Reuse the reader's authorized projection only. Proposals and reviews always rescan.
+        view = ctl.view
+        key = ("qc_scan", ctl.space["scope"])
+        if key not in view:
+            view[key] = scan(ctl)
+        report = dict(view[key], model=local_model(ctl.tid))
         row = ctl.conn.execute("""SELECT audit_id,diff_summary_json FROM audit_chain WHERE tenant_id=?
             AND action_code='QUALITY_ASSIST' AND json_extract(diff_summary_json,'$.actorId')=?
             ORDER BY audit_id DESC LIMIT 1""", (ctl.tid, ctl.actor.id)).fetchone()
@@ -285,7 +402,7 @@ def handle(ctl, route, body, service):
                 report["recent"] = {"id": row[0], **{k: advice[k] for k in ("model","code","proof","rationale")}}
         return report
     if route == "POST /qc/trial":
-        return quality_drafts.trial(ctl, body, scan)
+        return quality_drafts.trial(ctl, body, scan, show_restricted=True)
     if route == "POST /qc/terms":
         code = required_text(body, "code")
         if not (supported(code) or code in BUILTIN) or set(body) != {"code", "proof"}:

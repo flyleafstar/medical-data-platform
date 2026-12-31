@@ -1,8 +1,11 @@
 """把当前列表已经授权、筛选过的明细组织为检查、序列和帧。"""
 from collections import Counter
+import json
+import zlib
 
 from app.batch_index import fingerprint
 from app.batch_service import page_of
+from app.clinical_labels import image_name
 from app.fusion_service import compute_tenant_multimodal_state
 from app.governance import RequestError
 from app.oncology_service import imaging_series
@@ -15,6 +18,13 @@ def directory(conn, spaces):
         if w.get("projectId") and (not w["available"] or w["projectDuty"] not in ("OWNER", "GOVERN", "REVIEW")):
             continue
         arg = (w["tenantId"],)
+        if w.get("projectId"):
+            scope = json.loads(conn.execute("SELECT scope FROM project_spaces WHERE tenant_id=?", arg).fetchone()[0])
+            if any(scope.get(k) for k in ("department","start","end")):
+                continue
+            fields = scope["fields"]
+            if not ("images" in fields or "slides" in fields or "study" in fields):
+                continue
         if w.get("oncologyStudy") == "ispy":
             series, stored = conn.execute("""SELECT count(*),count(nullif(checksum,''))
                 FROM oncology_series WHERE tenant_id=?""", arg).fetchone()
@@ -24,6 +34,11 @@ def directory(conn, spaces):
                 FROM raw_pacs_series WHERE tenant_id=?""", arg).fetchone()
             slides, = conn.execute("""SELECT count(*) FROM pathology_slides
                 WHERE tenant_id=? AND storage_rel_path!=''""", arg).fetchone()
+        if w.get("projectId"):
+            if "images" not in fields and "study" not in fields:
+                series = stored = 0
+            if "slides" not in fields:
+                slides = 0
         if series or slides:
             w["imaging"] = dict(series=series, stored=stored, slides=slides)
 
@@ -45,19 +60,26 @@ def source_for(index, e, s):
 
 def clinical_groups(ctl, pairs, index=None):
     groups = {}
+    batches = None
     for e, s in pairs:
         eid = e["episodeId"]
         linked = e["visitTypeStd"] != "独立资料" and eid not in ctl.unlinked_events and not e.get("identityPending")
         info = dict(person=e["personId"] if linked else "独立资料", episode=eid,
                     journey=linked, split=e.get("split"), series=[])
         if "slideId" in s:
-            groups[("slide",s["slideId"])] = dict(info, date=e["anchorEventDate"], image=s)
+            if index is None and not ctl.space and ctl.actor.role != "VIEWER":
+                if batches is None:
+                    batches = {(episode, slide): batch for episode, slide, batch in ctl.conn.execute(
+                        "SELECT episode_id,slide_id,batch_id FROM pathology_slides WHERE tenant_id=?", (ctl.tid,))}
+                info["slideBatch"] = batches.get((eid, s["slideId"]))
+            groups[("slide",eid,s["slideId"])] = dict(info, date=e["anchorEventDate"], image=s)
             continue
         src = source_for(index,e,s)
         key = (eid, src.get("studyInstanceUid") or s["imageOccurrenceId"])
         exam = groups.setdefault(key, dict(info, date=s["studyDateShifted"]))
         exam["series"].append(dict(seriesKey=s["imageOccurrenceId"], modality=s["modalityCode"],
-            sequence=s["stdProtocolName"] or s["bodyPartStdName"], frames=s["instanceSliceCount"],
+            modalityLabel=image_name(s["modalityCode"]), sequence=image_name(s["stdProtocolName"] or s["bodyPartStdName"]),
+            frames=s["instanceSliceCount"],
             available=bool(src.get("hasPixels")), copy=bool(s.get("pixelCopyId"))))
     return identified(ctl.tid,groups)
 
@@ -70,6 +92,18 @@ def study_groups(conn, tid, refs=None, keys=None):
             continue
         e = groups.setdefault((ref,s["exam"]), dict(person=ref, date=s["phase"], series=[]))
         e["series"].append(s)
+    # 同一读取连接可能指向历史快照，长径仅归到已确认的患者和试验阶段。
+    refs = sorted({ref for ref, _ in groups})
+    for ref, payload in conn.execute("""SELECT ref,payload FROM oncology_patients
+            WHERE tenant_id=? AND ref IN (SELECT value FROM json_each(?))""", (tid, json.dumps(refs))):
+        events = json.loads(zlib.decompress(payload))["events"]
+        exams = events.get("mr", ())
+        phases = Counter(r[0] for r in exams)
+        for phase, exam, *_ in exams:
+            entry = groups.get((ref, exam))
+            if entry and phase in ("T1", "T2", "T3", "T4") and all(s["phase"] == phase for s in entry["series"]):
+                entry["stage"] = dict(exams=phases[phase],
+                                      values=[v for p, v in events.get("diameter", ()) if p == phase and v is not None])
     return identified(tid,groups)
 
 
@@ -115,7 +149,7 @@ def browse(ctl, body):
     if ctl.oncology:
         rows = study_groups(ctl.conn,ctl.tid)
     else:
-        episodes = compute_tenant_multimodal_state(ctl.conn,ctl.tid)["episodes"]
+        episodes = ctl.clinical_state()["episodes"]
         rows = clinical_groups(ctl, ((e,s) for e in episodes for key in ("pacsSeriesList","sourceImages")
                                      for s in e.get(key,())))
     if body.get("episodeId"):

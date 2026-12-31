@@ -187,6 +187,10 @@ def deidentify_clinical_text(
 
     working = re.sub(r"(患者|主管医师[：:]|主治医师[：:]|手术者[：:])([\u4e00-\u9fa5]{2,4})", _prefix_name_repl, working)
 
+    working = _sub(r"((?:姓名|报告医师|审核医师|检查医师|签名|签字)\s*[:：]\s*)[\u4e00-\u9fff·]{2,8}",
+                   lambda m: m[1] + "[NAME_REDACTED]", "姓名", working)
+    working = _sub(r"((?:患者编号|检查号|申请单号|报告号|病历号|住院号|门诊号|影像号)\s*[:：]\s*)[a-zA-Z0-9_.-]+",
+                   lambda m: m[1] + "[MRN_REDACTED]", "就诊编号", working)
     # 6. 高龄 >89 岁泛化为 90+岁（遵循 HIPAA / GB/T 39725 准标识符防重识别）
     def _age_repl(m: re.Match) -> str:
         val = int(m.group(1))

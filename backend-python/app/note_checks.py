@@ -64,6 +64,17 @@ def suggestions(lines):
     return hints
 
 
+def readable(scope, ep, note):
+    from app.stay_cohort import in_window
+    return scope is None or ("deidCleanText" in scope.get("fields", {}).get("notes", ())
+        and (not scope["department"] or scope["department"] == ep.get("deptName"))
+        and in_window(note.get("docDateShifted"), scope))
+
+
+def shows_status(ctl):
+    return ctl.actor.role != "VIEWER" and not (ctl.stage and ctl.stage["stage"] == "intake")
+
+
 def check(ctl, body, advice=None):
     if ctl.actor.role == "VIEWER":
         raise RequestError(403, "当前用户不能查看文书核验")
@@ -76,6 +87,10 @@ def check(ctl, body, advice=None):
     note = ep and next((n for n in ep["emrNotes"] if n["noteChunkId"] == doc), None)
     if not note:
         raise RequestError(404, "文书不在当前可见事件内")
+    if ctl.space:
+        from app.reports import scope_for
+        if not readable(scope_for(ctl), ep, note):
+            raise RequestError(403, "当前范围不含文书正文")
     binding = source(ep, note)
     lines = {str(i): v for i, v in enumerate(sentences(note["deidCleanText"]), 1)}
     history = ctl.conn.execute("""SELECT * FROM note_checks WHERE tenant_id=? AND doc_id=?

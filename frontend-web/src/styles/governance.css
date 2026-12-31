@@ -142,3 +142,17 @@
   .gd-plans>div+div{margin-top:8px}
   .gd-line select{max-width:100%}
 }
+
+.gd-balance{display:grid;gap:14px;font-size:13px;overflow-wrap:anywhere}
+.gd-balance h3{margin:0}
+.gd-balance section{display:grid;gap:10px;padding:14px;border:1px solid var(--border-default);border-radius:7px;min-width:0}
+.gd-balance small,.gd-balance summary{color:var(--text-secondary);font-size:12px}
+.gd-balance summary{cursor:pointer}
+.gd-balanced{color:#087467}
+.gd-allocations{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.gd-allocations>*{display:grid;gap:6px;align-content:start;padding:10px 12px;border-radius:5px;background:#f2f6fa;border:0;text-decoration:none;font:inherit;text-align:left}
+.gd-allocations b{font-size:18px;font-variant-numeric:tabular-nums}
+.gd-allocations :is(a,button:enabled){cursor:pointer;color:var(--primary);background:#edf4ff}
+.gd-allocations :is(a,button:enabled):hover{box-shadow:inset 0 0 0 1px var(--primary)}
+.gd-allocations button:disabled{color:var(--text-secondary)}
+@media(max-width:780px){.gd-allocations{grid-template-columns:repeat(2,minmax(0,1fr))}.gd-balance section{padding:10px}}

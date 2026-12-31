@@ -7,6 +7,7 @@ from app.crypto_utils import shift_date_str
 from app.fusion_service import compute_tenant_multimodal_state, lab_record
 from app.incremental import lab_context
 from app.lab_reference import valid_loinc
+from app.lab_revisions import history, project
 from app.standards import approved
 
 
@@ -31,12 +32,15 @@ def build(conn, tid):
         return None
     if conn.execute("""SELECT 1 FROM fusion_links WHERE tenant_id=? AND modality='LIS'
         UNION ALL SELECT 1 FROM qc_rules WHERE tenant_id=? AND enabled AND engine_expr_type='LOCAL'
-        UNION ALL SELECT 1 FROM intake_decisions WHERE tenant_id=? AND status='LINKED' LIMIT 1""",
-        (tid,tid,tid)).fetchone():
+        UNION ALL SELECT 1 FROM intake_decisions WHERE tenant_id=? AND status='LINKED'
+        UNION ALL SELECT 1 FROM raw_labs l JOIN raw_visits v USING(tenant_id,syxh)
+            WHERE l.tenant_id=? AND (l.pat_id_card IS NOT v.id_card OR v.channel='ASSET') LIMIT 1""",
+        (tid,tid,tid,tid)).fetchone():
         return None
-    counts, top = Counter(), Counter()
+    counts, top, local = Counter(), Counter(), set()
     mappings = approved(conn, tid)
-    for code,name,unit,batch,source,n in conn.execute("""SELECT local_code,local_name,unit,batch_id,loinc_code,count(*)
+    for code,name,unit,batch,source,n,mimic in conn.execute("""
+            SELECT local_code,local_name,unit,batch_id,loinc_code,count(*),min(coalesce(source_record_id,'') GLOB 'MIMIC_IV:*')
             FROM raw_labs WHERE tenant_id=? GROUP BY local_code,local_name,unit,batch_id,loinc_code""",(tid,)):
         if code in ("JY_FPG", "JY_HBA1C"):
             return None
@@ -48,19 +52,23 @@ def build(conn, tid):
         if change:
             counts["changed"] += n
         top[code,name,unit] += n
+        if not mimic:
+            local.add((code,name,unit))
     # Ties in the original top five follow the fully fused event order.
     ranked = top.most_common(6)
     if any(a[1] == b[1] for a,b in zip(ranked, ranked[1:])):
         return None
-    return LabPages(conn, tid, visits, counts, top, mappings)
+    return LabPages(conn, tid, visits, counts, top, mappings, local)
 
 
 class LabPages:
-    def __init__(self, conn, tid, visits, counts, top, mappings):
+    def __init__(self, conn, tid, visits, counts, top, mappings, local):
         self.tid, self.counts, self.top, self.mappings = tid, counts, top, mappings
+        self.local = local
         self.state = compute_tenant_multimodal_state(conn, tid, lab_counts=visits)
         self.offsets = {p["personId"]:p["dateShiftDays"] for p in self.state["empiRecords"]}
         self.context = lab_context(conn, tid)
+        self.versions = history(conn, tid)
         self.shift = lru_cache(4096)(shift_date_str)
         self.last_person, self.last_visits = None, None
 
@@ -76,7 +84,7 @@ class LabPages:
     def record(self, ep, row, source=None):
         if source is not None:
             source[row["lab_id"]] = row["loinc_code"]
-        return lab_record(row, self.offsets[ep["personId"]], "EXACT_APPLY_NO", self.mappings, self.context, self.shift)
+        return lab_record(project(row, self.versions), self.offsets[ep["personId"]], "EXACT_APPLY_NO", self.mappings, self.context, self.shift)
 
     def details(self, conn, ep, skip=0, size=-1, source=None):
         rows = conn.execute("""SELECT * FROM raw_labs WHERE tenant_id=? AND syxh=?

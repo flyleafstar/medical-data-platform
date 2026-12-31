@@ -4,8 +4,9 @@ import json
 import math
 import uuid
 
-from app import research_table, stay_cohort, variable_sources
+from app import project_labels, research_table, snapshots, stay_cohort, variable_sources
 from app.stay_cohort import in_window
+from app.lab_conditions import delivery, same_test, check_profile
 from app.batch_index import fingerprint
 from app.batch_service import conflict, option, page_of
 from app.crypto_utils import now_str
@@ -65,7 +66,7 @@ def limits(data):
 
 
 def rule(data, scope):
-    if not isinstance(data, dict) or set(data) - {"domain","code","unit","minimum","maximum","query","start","end","encounter"}:
+    if not isinstance(data, dict) or set(data) - {"domain","code","unit","minimum","maximum","query","start","end","encounter","profile"}:
         raise ValueError("请核对入组规则")
     domain = option(data, "domain", scope["fields"])
     start, end = dates(data)
@@ -93,6 +94,10 @@ def rule(data, scope):
         raise ValueError("下限不能超过上限")
     if "encounter" in data:
         q["encounter"] = stay_cohort.validate(data["encounter"], q, scope)
+        if "profile" in data:
+            q["profile"] = required_text(data, "profile", 20, 20)
+    elif "profile" in data:
+        raise ValueError("请按住院选择检测条件")
     return q
 
 
@@ -126,9 +131,9 @@ def records(idx, key, domain, scope, sources, selected=None):
         ep = {**ep, "lisDetails": []}
     elif selected is not None:
         ep = {**ep, "lisDetails": [r for r in ep["lisDetails"] if r["measurementId"] in selected]}
-    public = published_episode(ep)
+    public = published_episode(ep, lab_fields=scope["fields"].get("labs", ()))
     if domain == "visits":
-        items = [(key, public)] if ep.get("batchId") in sources else []
+        items = [(key, public)] if ep.get("batchId") in sources and ep.get("visitTypeStd") != "独立资料" else []
     else:
         group, ident = DETAIL[domain]
         if domain == "slides":
@@ -150,6 +155,11 @@ def population(ctl, members, indexed):
 
 def basic(ctl, plan, scope, criteria, preview):
     members, patients, count = [], set(), 0
+    if "minimum" in criteria or "maximum" in criteria:
+        pair = criteria["code"], criteria["unit"]
+        cases = (plan.idx.x.cases[k] for k in plan.target if not scope["department"]
+                 or plan.idx.x.cases[k].get("deptName")==scope["department"])
+        check_profile(stay_cohort.items_for(cases, scope, plan.gov["sources"], pair), *pair)
     for key in sorted(plan.target):
         hits = sum(matches(r, d, criteria) for _,d,r in records(
             plan.idx, key, criteria["domain"], scope, plan.gov["sources"]))
@@ -191,6 +201,8 @@ def find_cohort(ctl, plan, body, scope, preview):
 def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
     """Group projected rows by event. Row keys and linkage stay inside the protected manifest."""
     domain, fields, mode = spec["domain"], spec["fields"], spec["rows"]
+    if domain == "labs" and not set(fields).issubset(scope["fields"].get("labs", ())):
+        conflict("检验字段授权范围已变化，请按当前范围重新取数")
     screening = "encounter" in criteria
     if screening:
         stay_cohort.authorize(scope)
@@ -210,13 +222,14 @@ def project_rows(idx, members, scope, spec, criteria, sources, keep=None):
         ):
             conflict("原入组条件已不满足，请按最新资料重新入组")
         pairs = {}
+        same = {r["measurementId"] for r in ep["lisDetails"] if same_test(r, criteria)} if mode=="item" else set()
         selected = keep[key] if keep is not None else None
         for rid, date, row in records(idx, key, domain, scope, sources, selected):
             if selected is not None and rid not in selected:
                 continue
             if mode == "hit" and (rid not in hits if screening else not matches(row, date, criteria)):
                 continue
-            if mode == "item" and (row["localCode"],row["unitStd"]) != (criteria["code"],criteria["unit"]):
+            if mode == "item" and rid not in same:
                 continue
             if in_window(date, spec):
                 if "pixelCopyId" in fields and not row.get("pixelCopyId"):
@@ -316,6 +329,9 @@ def run(ctl, route, body):
                "cohort":plan.gov["cohort"], "criteria":criteria, "selection":spec, "sources":plan.gov["sources"]}
     if study:
         filters["reviewed"] = reviewed
+    review = delivery(selected, idx.x.cases, spec, scope) if spec["domain"]=="labs" else None
+    if review:
+        filters["delivery"] = {k:v for k,v in review.items() if k not in ("groups","blocked")}
     proof = fingerprint([plan.proof,filters,selected])
     if route == "POST /projects/preview-extract":
         ctl.audit("EXTRACT_PREVIEW",key,{"records":len(rows),"fields":spec["fields"]})
@@ -325,8 +341,15 @@ def run(ctl, route, body):
                 conflict("取值依据已变化，请重新预览")
             table = research_table.view(ctl,selected,spec,body,key,proof)
             return {**counts,**table,"proof":proof}
-        return {**counts, "total":len(rows),
-                "rows":rows[:10], "fields":spec["fields"], "proof":proof}
+        page = {**counts, "total":len(rows), "rows":rows[:10], "fields":spec["fields"], "proof":proof}
+        basis = {"batches": filters["sources"]}
+        if (spec["domain"] == "labs" and "localItemName" not in spec["fields"]
+                and project_labels.REVIEW_FIELDS.issubset(spec["fields"]) and any(e.get("_mappingRevisions") for e in selected[:10])):
+            basis["mappings"] = snapshots.basis(ctl.conn, ctl.tid, selected[:10], False, filters)["mappings"]
+        return {**page, **project_labels.page(spec, page, selected, basis),
+                **({"delivery":review} if review else {})}
+    if review and review.get("blocked"):
+        conflict(review["blocked"][0])
     if body.get("preview") != proof or body.get("confirm") is not True:
         conflict("请先预览当前清单并核对取数结果")
     name, tag = required_text(body,"name",1,80), required_text(body,"versionTag",1,32)

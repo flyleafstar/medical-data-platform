@@ -83,6 +83,7 @@ export function BatchDetail({row,catalog,open,save,busy,back}:{row:Batch;catalog
   const url="?"+new URLSearchParams({tenantId:tid,batchId:row.id});
   const nextActions = <>
     {row.step!=="dataset"&&<Link className="btn btn-primary" to={deskUrl(tid,row.id)}>规则与数据追溯</Link>}
+    {row.step!=="dataset"&&!study&&<Link className="btn" to={deskUrl(tid,row.id,"balance")}>治理对账</Link>}
     {row.projectJobs?.map(job=>
       <Link key={job.taskId} className="btn btn-primary" to={link("tasks",tid,job.projectId,{jobId:job.taskId})}>
         项目任务 · {job.project}

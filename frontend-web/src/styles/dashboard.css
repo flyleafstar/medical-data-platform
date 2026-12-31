@@ -1,6 +1,32 @@
-.sp-nav{display:contents}
-.sp-frame .nav-item.active .nav-icon{color:inherit}
 .sp-frame .dash-open{font-size:13px;margin-left:16px;white-space:nowrap}
+.sp-box.dash-stage{padding:15px 18px}
+.stage-controls{display:grid;grid-template-columns:minmax(230px,1fr) minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:14px}
+.stage-controls>a{align-self:end;line-height:37px;white-space:nowrap}
+.stage-label,.stage-controls label,.stage-note,.stage-controls>a{font-size:13px}
+.stage-label{margin-bottom:6px;font-weight:500}
+.stage-label small{margin-left:6px;color:var(--text-secondary)}
+.stage-switch{display:flex;background:#f1f5fa;border-radius:6px;padding:3px;gap:3px}
+.stage-switch button{flex:1;min-height:31px;border:0;border-radius:4px;background:transparent;color:#405977;cursor:pointer;font:inherit;font-size:14px}
+.stage-switch button:hover{background:#e1edff}
+.stage-switch [aria-pressed=true],.stage-switch [aria-pressed=true]:hover{background:#245fc5;color:white;font-weight:600}
+.stage-controls select{width:100%;text-overflow:ellipsis}
+.stage-note{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin-top:9px;color:var(--text-secondary)}
+.stage-note>a{margin-left:auto}
+.dash-stage .stage-note details{margin:0;max-width:100%}
+.dash-stage .stage-note summary{font-size:13px;font-weight:500}
+.dash-stage p[role=status]{margin-top:12px;padding:10px 12px;background:#fff7e9;border-radius:5px;color:#89510c}
+@media(max-width:1030px){
+ .stage-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 14px}
+ .stage-controls>a{grid-row:1;grid-column:2;justify-self:end}
+}
+@media(max-width:650px){
+ .sp-box.dash-stage{padding:12px}
+ .stage-controls{grid-template-columns:minmax(0,1fr)}
+ .stage-controls>a{grid-column:1;line-height:20px;align-self:start}
+ .stage-controls>div{grid-row:1;grid-column:1}
+ .stage-switch button{min-height:36px}
+ .stage-note>a{margin-left:0}
+}
 .dash-title label,.dash-meta>div{display:flex;align-items:center;gap:12px;max-width:100%;flex-wrap:wrap}
 .dash-title label{color:var(--text-secondary);font-size:13px}
 .sp-frame .dash-title select{max-width:min(60vw,550px);font-size:15px;font-weight:600}

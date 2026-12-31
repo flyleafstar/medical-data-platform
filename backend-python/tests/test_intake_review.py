@@ -6,7 +6,7 @@ import json
 import openpyxl
 import pydicom
 
-from test_project_spaces import ProjectCase, A, B, VIEW, ref
+from test_project_spaces import ProjectCase, A, B, FIELDS, VIEW, ref
 from test_public_formats import dicom
 
 ADMIT = "subject_id,hadm_id,admittime,dischtime\n"
@@ -14,6 +14,7 @@ STAY = "101,201,2160-03-04 04:00:00,2160-03-05 12:00:00\n"
 LABS = "labevent_id,subject_id,hadm_id,itemid,value,valuenum,charttime,valueuom\n"
 HIT = "1,101,,400,43,43,2160-03-04 04:00:00,mmol/L\n"
 PATH = "/ingestion/prepare"
+LINK_FIELDS = dict(labs=FIELDS+["alignmentSource"],visits=["episodeId","personId"])
 
 
 def request(files, **data):
@@ -38,7 +39,7 @@ def image(modality="CR", **kwargs):
 class Intake(ProjectCase):
     def setUp(self):
         super().setUp()
-        self.start()
+        self.start(scope={"fields":dict(LINK_FIELDS,images=["episodeId"])})
         self.grant()
 
     def add(self, files, **kwargs):

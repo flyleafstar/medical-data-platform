@@ -39,7 +39,7 @@ export function SlideReader({image}:{image:SourceImage}){
   </>;
 }
 
-function Paper({id,pages}:{id:string;pages:number}){
+export function Paper({id,pages}:{id:string;pages:number}){
   const [page,move]=useState(1);
   const [failed,error]=useState(false);
   return <>
@@ -54,7 +54,7 @@ function Paper({id,pages}:{id:string;pages:number}){
   </>;
 }
 
-export default function SourceViewer({episode,sourceId}:{episode:MultimodalEpisode;sourceId?:string}){
+export default function SourceViewer({episode,sourceId,onSelect}:{episode:MultimodalEpisode;sourceId?:string;onSelect?:(id:string)=>void}){
   const {release}=usePlatform();
   const scans=episode.pacsSeriesList.filter(s=>s.hasPixels);
   const items=[
@@ -71,7 +71,9 @@ export default function SourceViewer({episode,sourceId}:{episode:MultimodalEpiso
       view:<Paper id={n.noteChunkId} pages={n.pdfPages!}/>,
     })),
   ];
-  const [selected,setSelected]=useState(()=>Math.max(0,items.findIndex(i=>i.id===sourceId)));
+  const [local,pick]=useState(sourceId);
+  const selected=Math.max(0,items.findIndex(i=>i.id===(onSelect?sourceId:local)));
+  function setSelected(i:number){pick(items[i].id);onSelect?.(items[i].id);}
   const item=items[selected]||items[0];
   if(!item)return <p>没有可核对的原件。</p>;
   return <div className="src-preview">

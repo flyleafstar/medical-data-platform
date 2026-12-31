@@ -78,7 +78,11 @@ class IdentityTests(unittest.TestCase):
             conn.execute("""INSERT INTO raw_labs(lab_id,tenant_id,pat_id_card,exam_date,local_name,created_at)
                             VALUES('ambiguous',?,'T1','2025-01-02','合成记录','2025-01-02')""", (EMPTY,))
         link = {"episodeId": original["V1"][0], "recordId": "ambiguous", "modality": "LIS", "action": "LINK"}
-        self.api(OP, "/fusion/links", link, tid=EMPTY)
+        result = self.api(OP, "/fusion/links", dict(link,basis="来源系统已确认归属"), tid=EMPTY)
+        self.assertEqual(result["status"], "PENDING")
+        self.assertEqual(sum(e["lisMetricCount"] for e in self.api(OP,"/bootstrap",tid=EMPTY)["episodes"]),0)
+        pending, = self.api(A,"/fusion/links",tid=EMPTY)["pending"]
+        self.api(A,"/fusion/links",dict(action="APPROVE",id=pending["id"],proof=pending["proof"]),tid=EMPTY)
         first = self.api(OP, "/bootstrap", tid=EMPTY)
         self.assertEqual(sum(e["lisMetricCount"] for e in first["episodes"]), 1)
         approval = self.submit({"action": "SPLIT", "source": original["V1"][1], "episodeIds": [original["V2"][0]]})
@@ -86,7 +90,7 @@ class IdentityTests(unittest.TestCase):
         next_state = self.api(OP, "/bootstrap", tid=EMPTY)
         self.assertEqual(sum(e["lisMetricCount"] for e in next_state["episodes"]), 0)
         self.assertEqual(next_state["orphanRecords"][0]["candidateEpisodeIds"], [])
-        self.api(OP, "/fusion/links", link, tid=EMPTY, status=400)
+        self.api(OP, "/fusion/links", dict(link,basis="来源系统已确认归属"), tid=EMPTY, status=400)
 
     def test_nested_undo_and_new_visits(self):
         before = self.setup_visits()

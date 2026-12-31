@@ -4,7 +4,7 @@ import datetime as dt
 import sqlite3
 
 from app.governance import RequestError, required_text
-from app.lab_reference import FOLDER
+from app.lab_reference import FOLDER, valid_loinc
 
 DATABASE = FOLDER / "terminology.sqlite3"
 
@@ -76,6 +76,8 @@ def lookup(domain, entry):
         meta = edition(db, key)
         if not meta["available"] or meta["domain"] != domain or not domain:
             raise RequestError(400, "该版仅供查阅、已超出有效期或与源类型不符")
+        if meta["system"] == "LOINC" and not valid_loinc(raw):
+            raise RequestError(400, "LOINC 编码格式或校验位错误，请核对原码")
         row = db.execute("SELECT * FROM terms WHERE edition=? AND normalized=?", (key, code)).fetchone()
         if not row or row["status"] != "ACTIVE":
             raise RequestError(400, "编码不存在、已停用或仅供查阅，不能作为单码提交")

@@ -4,7 +4,8 @@ import { Members, StayCohort } from "./StayCohort";
 import { governanceClient as api } from "../api/governanceClient";
 import { count } from "../types/batches";
 import { useFlow } from "./Flow";
-import { DataTable } from "./DataTable";
+import { deskUrl } from "../governance/model";
+import { DataTable, LabCheck } from "./DataTable";
 import { VariableBuilder } from "./VariableBuilder";
 import { Fields } from "./Scope";
 import { canScreen, describe, domains, eventPeriod, path, population, rows, type Cohort, type Preview, type Selection } from "./model";
@@ -138,18 +139,21 @@ function SelectionForm({list}:{list:Cohort}){
     }}>
       <h2>3　核对并冻结版本</h2>
       <p>共 {population(preview)} · <strong>{count(preview.total)} 行</strong>，下方展示前 {preview.rows.length} 行。</p>
+      <LabCheck review={preview.delivery}/>
+      {!!preview.delivery?.blocked?.length&&schema.labs.includes("unitStd")&&!spec.fields.includes("unitStd")&&
+        <button type="button" className="btn" onClick={()=>change({fields:[...spec.fields,"unitStd"]})}>补选单位并返回取数清单</button>}
       <DataTable data={preview}/>
       <div className="sp-row">
         <label className="sp-grow">数据集名称<input required name="name" defaultValue={list.name} maxLength={80}/></label>
         <label>版本号<input required name="versionTag" maxLength={32} placeholder="如 v1.0"/></label>
-        <button className="btn btn-primary">确认并冻结版本</button>
+        <button className="btn btn-primary" disabled={!!preview.delivery?.blocked?.length}>确认并冻结版本</button>
       </div>
     </form>}
   </div>;
 }
 
 export function Extract(){
-  const {p,s}=useFlow();
+  const {p,s,tid}=useFlow();
   const [params,navigate]=useSearchParams();
   const [key,select]=useState(params.get("cohortId")||"");
   const enabled=canScreen(s.scope);
@@ -164,8 +168,10 @@ export function Extract(){
     if(mode==="variables"&&list?.valid)next.set("cohortId",list.id);
     select("");navigate(next,{replace:true});
   }
-  if(!p.ready)return <section className="sp-box">治理和融合统一复核通过后，才能保存名单并取数。</section>;
+  const account=s.duty==="OWNER"&&p.governanceId&&!s.scope?.fields.study&&<Link to={deskUrl(tid,p.governanceId,"balance")}>本批治理对账 →</Link>;
+  if(!p.ready)return <section className="sp-box">治理和融合统一复核通过后，才能保存名单并取数。{account}</section>;
   return <>
+    {account}
     {enabled&&<div className="st-modes" role="group" aria-label="科研筛选方式">
       <button aria-pressed={study} onClick={()=>switchTo("stay")}>按住院筛选</button>
       <button aria-pressed={!study&&!variables} onClick={()=>switchTo("general")}>通用筛选</button>

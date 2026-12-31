@@ -68,6 +68,8 @@ try {
   await op.locator('.dash-records tbody tr').first().waitFor();
   assert.equal(new URL(op.url()).searchParams.get('batchId'), result.targetBatchId);
   assert.equal(await op.locator('.dash-records tbody tr').count(), 3);
+  const quality = await op.getByRole('navigation', {name:'工作导航'}).getByRole('link', {name:'质量校验'}).getAttribute('href');
+  assert.equal(new URL(quality, baseURL).searchParams.has('batchId'), false, '接入预览的批次不能用作治理批次');
   await op.goBack();
   await btn(op, '合成验收 visits.csv').click();
   await btn(op, '选择科研库').click();
@@ -84,10 +86,18 @@ try {
   await op.locator('.modal-body input[type=text]').first().fill('合成科研验收');
   const dataset = await submit(op, '确认保存数据集', '/datasets');
   await op.getByText('合成科研验收', {exact:true}).first().waitFor();
+  const viewer = await login('analyst');
+  await viewer.goto(target('assets'));
+  await viewer.getByRole('heading', {name:'当前科研库尚未发布'}).waitFor();
+  const selected = viewer.locator('.sidebar-nav [aria-current=page]');
+  assert.deepEqual(await selected.allTextContents(), ['数据检索']);
+  await viewer.locator('.sidebar-nav').getByRole('link', {name:'发布与导出'}).click();
+  await viewer.getByRole('heading', {name:'发布与导出', exact:true}).waitFor();
+  assert.deepEqual(await selected.allTextContents(), ['发布与导出']);
+  ok('查询岗位在未发布库只能查看等待提示和发布状态，菜单与当前页面一致');
   const first = await login('reviewer_a');
   await review(first, '审核并发布', '确认审核并发布科研库', '/release/publish');
   ok('操作员保存数据集，审核员独立发布');
-  const viewer = await login('analyst');
   await viewer.goto(target('release'));
   await btn(viewer, '新建导出申请').click();
   await viewer.getByLabel('科研数据集').selectOption(dataset.datasetId);
@@ -118,7 +128,18 @@ try {
     await capture(page, route + '-mobile');
   }
   ok('390 像素宽度检查发布、检索、融合、上传、数据集');
-  await op.goto(target('ingestion'));
+  const menu = op.getByRole('navigation', {name:'工作导航'});
+  const items = await menu.locator('a').elementHandles();
+  for (const name of ['数据总览', '数据接入']) {
+    await menu.getByRole('link', {name, exact:true}).click();
+    await op.locator('main h1, .breadcrumb-current').filter({hasText:name}).first().waitFor({state:'attached'});
+    assert.deepEqual(await menu.locator('[aria-current=page]').allTextContents(), [name]);
+    assert.ok(await menu.evaluate((el, before) => {
+      const links = el.querySelectorAll('a');
+      return links.length === before.length && before.every((item, i) => links[i] === item);
+    }, items));
+  }
+  ok('手机端从科研数据集经总览到数据接入，菜单保留原位且仅选中一项');
   for (const [name, sample] of [['one.csv','合成,科室'], ['two.csv','样本"乙"']]) {
     const preview = op.waitForResponse(r => r.url().includes('/ingestion/preview-headers'));
     const csv = 'syxh,dept_name,admit_date\r\nV1,"' + sample.replaceAll('"','""') + '",2026-01-01\r\n';
@@ -146,6 +167,71 @@ try {
     assert.equal(await modal.count(), 0);
   }
   ok('手机端带逗号和引号的 CSV 预览对齐，清空后无残留');
+  for (const [page, query] of [['evidence',''], ['evidence','&batchId='], ['governance','&batchId=%20'],
+    ['quality','&batchId='], ['privacy','&batchId='], ['fusion','&batchId=one&batchId=two'],
+    ['Fusion','&batchId='], ['%46usion','&batchId=']]) {
+    await op.goto(target(page) + query);
+    await op.getByRole('alert').filter({hasText:'请重新选择批次'}).waitFor();
+    assert.deepEqual(await menu.locator('[aria-disabled=true]:not([href])').allTextContents(),
+      ['质量校验','标准映射','数据融合','隐私保护']);
+    assert.equal(await op.locator('main button').count(), 0);
+    assert.equal(await op.locator('main').getByRole('link', {name:'质量校验'}).count(), 0);
+  }
+  ok('缺失必填批次、显式空值及重复编号均不进入全库工具');
+  const catalog = op.waitForResponse('**/api/research/v1/batches');
+  await op.goto(target('batches') + '&step=govern');
+  const batch = (await (await catalog).json()).data.items.find(item => item.step === 'govern');
+  assert.ok(batch);
+  for (const [page, endpoint] of [['evidence','batches/evidence'], ['governance','standards/catalog']]) {
+    const hold = Promise.withResolvers();
+    await op.route('**/api/research/v1/' + endpoint, async route => {
+      await hold.promise;
+      await route.fulfill({json:{code:503, message:'批次暂不可用'}});
+    }, {times:1});
+    await op.goto(target(page) + '&batchId=' + encodeURIComponent(batch.id));
+    const blocked = menu.locator('a[aria-disabled=true]:not([href])');
+    const quality = op.locator('main').getByRole('link', {name:'质量校验', exact:true});
+    await blocked.first().waitFor();
+    const tools = ['质量校验', '数据融合', '隐私保护'];
+    assert.deepEqual(await blocked.allTextContents(), tools);
+    assert.equal(await quality.count(), 0);
+    hold.resolve();
+    await op.getByRole('alert').filter({hasText:'批次暂不可用'}).waitFor();
+    assert.deepEqual(await blocked.allTextContents(), tools);
+    assert.equal(await quality.count(), 0);
+    if (page === 'governance') {
+      await op.route('**/api/research/v1/batches', route =>
+        route.fulfill({json:{code:200, data:{items:[{...batch, step:undefined}]}}}), {times:1});
+      await btn(op, '重新读取').click();
+      await op.getByRole('alert').filter({hasText:'当前项目未找到该批次'}).waitFor();
+      assert.deepEqual(await blocked.allTextContents(), tools);
+      assert.equal(await quality.count(), 0);
+    }
+    await btn(op, '重新读取').click();
+    await blocked.first().waitFor({state:'detached'});
+    const links = [...tools, '标准映射'].map(name => menu.getByRole('link', {name, exact:true}));
+    if (page === 'governance') links.push(quality);
+    for (const link of links) {
+      const href = await link.getAttribute('href');
+      assert.equal(new URL(href, baseURL).searchParams.get('batchId'), batch.id);
+    }
+  }
+  ok('批次核验中、请求失败或类型缺失时锁定三个工具，重试成功后恢复原批次');
+  const resume = Promise.withResolvers();
+  const freeze = route => resume.promise.then(() => route.continue());
+  const qc = '**/api/research/v1/qc/catalog*';
+  const directory = '**/api/research/v1/catalog';
+  for (const path of [qc, directory]) await op.route(path, freeze, {times:1});
+  const leaving = op.waitForRequest(qc);
+  await menu.getByRole('link', {name:'质量校验', exact:true}).click();
+  await leaving;
+  const returning = op.waitForRequest(directory);
+  await op.goBack();
+  await returning;
+  assert.equal(await menu.locator('a[aria-disabled=true]:not([href])').count(), 3);
+  resume.resolve();
+  await op.locator('main').getByRole('link', {name:'质量校验', exact:true}).waitFor();
+  ok('工作区加载途中立即后退，需重新核对批次');
   await op.route('**/api/research/v1/bootstrap*', r => r.abort());
   await op.goto(target('fusion'));
   await btn(op,'重新连接').waitFor();

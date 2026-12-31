@@ -43,7 +43,7 @@ export function Learning({items,terms,close,inspect,trial}:Props){
       {!rows.length&&<p>没有匹配项。</p>}
       {rows.slice((page-1)*5,page*5).map(i=>{
         const t=terms.get(i.source)!;
-        const next=i.ready.map(k=>terms.get(k)!);
+        const next=i.ready.map(k=>terms.get(k)).filter((row):row is Term=>!!row&&!row.mixed&&!t.mixed);
         return <div className="rb-box sp-stack" key={i.key}>
           <div className="sp-between"><strong>{t.rawName} · {t.active?.stdCode}</strong>
             <span className={i.conflict||i.paused?"sp-warn":"sp-ok"}>{i.conflict?"依据冲突":i.paused?"已暂停":"已学习"}</span></div>

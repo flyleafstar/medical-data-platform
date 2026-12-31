@@ -295,7 +295,20 @@ def run(java,jar,output):
             viewer.study('GET', image_path, workspace=independent, expected=403)
             viewer.study('GET', slide_path, workspace=independent, expected=403)
             check('加密原件按帧解密读取，影像和病理与源文件逐字节一致，查询者不能获取原件')
-            assert len(op.study('GET', '/bootstrap', workspace=independent)['episodes']) == 1
+            current = op.study('GET', '/bootstrap', workspace=independent)
+            episodes = current['episodes']
+            visit, = (e for e in episodes if e['visitTypeStd'] != '独立资料')
+            assets = [e for e in episodes if e['visitTypeStd'] == '独立资料']
+            assert sorted(e['modalitiesBitmap'] for e in assets) == [['PACS'], ['PATHOLOGY']]
+            assert all(e['personId'] != visit['personId'] for e in assets)
+            assert set(visit['modalitiesBitmap']) == {'HIS','LIS'} and visit['lisMetricCount'] == 1
+            lab, = (o for o in current['orphanRecords'] if o['modality'] == 'LIS')
+            assert lab['candidateEpisodeIds'] == [visit['episodeId']]
+            proposal = dict(action='LINK', modality='LIS', recordId=lab['recordId'],
+                            episodeId=visit['episodeId'], basis='来源系统已确认归属')
+            assert op.study('POST','/fusion/links',proposal,workspace=independent)['status']=='PENDING'
+            viewer.study('GET','/fusion/links',workspace=independent,expected=403)
+            assert op.study('GET','/bootstrap',workspace=independent)['episodes'] == episodes
             assert not viewer.study('GET', '/bootstrap', workspace=independent)['episodes']
             check('通过统一入口新建空库并上传合成多模态 ZIP，不混入其他科研库')
 
@@ -340,12 +353,22 @@ def run(java,jar,output):
             assert any(x['id']==batch_id for x in recovered.call('GET','/batches'))
             recovered.study('GET', '/bootstrap', expected=409)
             restored_workspace = recovered.study('GET', '/bootstrap', workspace=independent)
-            assert len(restored_workspace['episodes']) == 1 and len(restored_workspace['importBatches']) == 1
+            assert restored_workspace['episodes'] == episodes and len(restored_workspace['importBatches']) == 1
             originals = [p for p in (restored/'research'/'uploads'/independent).rglob('*') if p.is_file()]
             assert originals and all(p.read_bytes().startswith(b'LSP-UPLOAD\x01') for p in originals)
             assert recovered.study('GET', image_path, workspace=independent) == frame
             assert recovered.study('GET', slide_path, workspace=independent) == slide
             check('科研库和上传文件随院内库一起恢复，撤回状态保留')
+            reviewer = Client(server.base)
+            reviewer.call('POST','/auth/login',{'username':'reviewer_a','password':password},schema='Session')
+            pending, = reviewer.study('GET','/fusion/links',workspace=independent)['pending']
+            assert pending['canReview'] and not pending['stale'] and pending['recordId']==lab['recordId']
+            decision = dict(action='APPROVE',id=pending['id'],proof=pending['proof'])
+            recovered.study('POST','/fusion/links',decision,workspace=independent,expected=403)
+            assert reviewer.study('POST','/fusion/links',decision,workspace=independent)['status']=='APPROVED'
+            linked = recovered.study('GET','/bootstrap',workspace=independent)['episodes']
+            assert next(e for e in linked if e['episodeId']==visit['episodeId'])['lisMetricCount'] == 2
+            check('历史库待核对原件恢复后仍需独立复核，批准后仅挂接指定检验')
             check('停服完整备份、摘要校验、新目录恢复、密钥与数据一致')
             output.parent.mkdir(parents=True,exist_ok=True)
             output.write_text(json.dumps({'success':True,'data':'synthetic_only','checks':results,'runtime':'LOCAL_H2_SQLITE','external_hospital_verified':False},ensure_ascii=False,indent=2)+'\n')

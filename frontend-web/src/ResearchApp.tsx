@@ -1,5 +1,8 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Frame, Sidebar } from "./spaces/Frame";
+import ProjectFlow from "./spaces/Flow";
+import { isProjectAlias, useResearchPage, type Navigation } from "./spaces/navigation";
 import { centers } from "./projects/model";
 import { Layout } from "./components/Layout";
 import { PlatformProvider, usePlatform, type ResearchProps } from "./context/PlatformContext";
@@ -12,7 +15,6 @@ import "./styles/batches.css";
 import "./styles/records.css";
 
 const ProjectHome = lazy(() => import("./spaces/Home"));
-const ProjectFlow = lazy(() => import("./spaces/Flow"));
 const EvidencePage = lazy(() => import("./governance/Desk"));
 const BatchesPage = lazy(() => import("./pages/BatchesPage"));
 const Center = lazy(() => import("./projects/Center"));
@@ -28,8 +30,9 @@ const SystemPage = lazy(() => import("./pages/SystemPage").then(module => ({ def
 function ResearchRoutes() {
   const { canEdit, session, activeTenant, board } = usePlatform();
   const study = activeTenant.oncologyStudy;
-  const studyKey = new URLSearchParams(useLocation().search).get("datasetId") || "timeline";
-  if(board?.space)return <Suspense fallback={<p role="status">正在打开项目…</p>}><ProjectFlow/></Suspense>;
+  const params = new URLSearchParams(useLocation().search);
+  const studyKey = [activeTenant.tenantId,params.get("datasetId"),params.get("projectId")].join("/");
+  if(board?.space)return <ProjectFlow/>;
   const home = session.user.role !== "VIEWER" ? "/projects" : study ? "/oncology" : "/search";
   return (
     <Layout>
@@ -49,12 +52,12 @@ function ResearchRoutes() {
           {canEdit && <>
             <Route path="/ingestion" element={<IngestionPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
-            <Route path="/quality" element={<QualityPage />} />
-            <Route path="/fusion" element={<FusionPage />} />
             <Route path="/archive" element={<ArchivePage />} />
           </>}
+          {session.user.role !== "VIEWER" && <Route path="/quality" element={<QualityPage />} />}
+          {session.user.role !== "VIEWER" && <Route path="/fusion" element={<FusionPage />} />}
           {session.user.role !== "VIEWER" && <Route path="/identity" element={<IdentityPage />} />}
-          {session.user.role !== "VIEWER" && <Route path="/governance" element={<GovernancePage />} />}
+          {session.user.role !== "VIEWER" && <Route path="/governance" element={<GovernancePage key={params.get("batchId")} />} />}
           {session.user.role !== "VIEWER" && <Route path="/system" element={<SystemPage />} />}
           <Route path="/datasets" element={<DatasetsPage />} />
           <Route path="/search" element={<SearchPage />} />
@@ -70,16 +73,33 @@ function ResearchRoutes() {
 }
 
 function ResearchWorkspace(props: ResearchProps) {
-  const { pathname, search } = useLocation();
-  const path = pathname.replace(/^\/|\/$/g, "");
-  if(!path || path==="home")return <Suspense fallback={<p role="status">正在读取项目…</p>}><ProjectHome {...props}/></Suspense>;
-  const directory = path==="flow" || props.session.user.role !== "VIEWER" && (!path || path.split("/")[0]==="annotation" || Object.keys(centers).includes(path));
+  const { search, key } = useLocation();
+  const path = useResearchPage();
+  const [scope,show]=useState<Navigation>({});
+  const [checked,setNavigationBatch]=useState<Navigation["checked"]>();
+  useEffect(()=>{
+    const clear=()=>show({});
+    window.addEventListener("research-access-lost",clear);
+    return ()=>window.removeEventListener("research-access-lost",clear);
+  },[]);
+  const alias = isProjectAlias(path);
+  const viewerAlias = alias && props.session.user.role === "VIEWER";
+  const directory = path==="flow" || alias;
   const params = new URLSearchParams(search);
   const mode = path==="flow" && ["versions","delivery"].includes(params.get("step")||"") ? "versions" : directory ? "directory" : path==="quality" ? "quality" : ["search","datasets","governance","identity","evidence"].includes(path) ? "catalog" : "tools";
   const tenant = params.get("tenantId");
-  return <PlatformProvider {...props} key={(path === "release" ? path : mode) + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
-    <ResearchRoutes />
-  </PlatformProvider>;
+  const source=tenant&&tenant!==scope.source?.tenantId?undefined:scope.source;
+  const message=<p role="status">正在读取工作区…</p>;
+  const pending=source?.projectId?<Frame {...props} source={source} title={source.hospitalName}>{message}</Frame>:message;
+  const workspace={...props,onNavigation:show,pending};
+  return <div className="app-shell sp-console">
+    <Sidebar scope={{...scope,source,checked:checked?.key===key?checked:undefined}} role={props.session.user.role}/>
+    {!path||path==="home"||viewerAlias?
+      <Suspense fallback={pending}><ProjectHome {...workspace} viewerAlias={viewerAlias}/></Suspense>:
+      <PlatformProvider {...workspace} setNavigationBatch={setNavigationBatch} key={(path === "release" ? path : mode) + (tenant ?? "HOSP_FIRST_AFFILIATED")} mode={mode}>
+        <ResearchRoutes />
+      </PlatformProvider>}
+  </div>;
 }
 
 export default function ResearchApp(props: ResearchProps) {

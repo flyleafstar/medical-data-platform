@@ -30,7 +30,7 @@ def identity(headers) -> Actor:
 
 # These routes read clinical data and only record access. Mutations use a separate
 # transaction and never reuse a projection, including release and export checks.
-BROWSE = {"POST /dashboard", "POST /records", "POST /records/episode", "POST /records/journey",
+BROWSE = {"POST /dashboard", "POST /intake/inspect", "POST /records", "POST /records/episode", "POST /records/journey", "POST /records/reports",
           "GET /bootstrap", "GET /qc/catalog", "GET /qc/scan", "POST /qc/builtin", "POST /batches/evidence", "GET /qc/preview", "POST /qc/effects",
           "GET /catalog", "GET /projects", "GET /projects/home", "GET /release", "GET /datasets", "POST /projects/content",
           "POST /projects/preview-cohort", "POST /projects/participants", "POST /projects/preview-extract"}
@@ -166,13 +166,55 @@ class ResearchRoutes:
             return
         raise RequestError(403, "查询账号只能查看已发布且通过质控的记录")
 
-    def _bootstrap(self, result, state=None):
+    def _send_receipt(self, result):
+        from app.intake_gate import limited_receipt, replay_limited
+        from app.unlinked_labs import row_limited
+        if replay_limited(self.control):
+            result = limited_receipt(result, rows=row_limited(self.control))
+        self._send_envelope(result)
+
+    def _read_state(self, *, quality=False, compact=False):
+        from app.intake_gate import limited_receipt, replay_limited
+        from app.lab_pages import overview
+        from app.unlinked_labs import row_limited
+        ctl = self.control
+        limited = row_limited(ctl)
+        pages = overview(ctl) if compact and not limited else None
+        state = pages.state if pages else ctl.clinical_state()
+        original = None if pages else state["episodes"]
+        state = project_access.quality_view(ctl, state, deferred=bool(pages))
+        data = self.service.get_bootstrap_state(self.tid, quality_only=quality, computed_state=state)
+        if ctl.space:
+            from app.quality_drafts import hidden_rules
+            hidden = hidden_rules(ctl, (r["ruleCode"] for r in data["qcRules"]), original)
+            data["qcRules"] = [r for r in data["qcRules"] if r["ruleCode"] not in hidden]
+        from app.quality_review import review_states
+        reviews = review_states(ctl, data["qcIssues"], state.get("_issueKeys", {}))
+        if reviews:
+            data["qcIssues"] = [dict(i, canReview=reviews[i["issueId"]] == "READY", reviewState=reviews[i["issueId"]])
+                                if i["issueId"] in reviews else i for i in data["qcIssues"]]
+        if compact:
+            data["releaseDetails"] = ctl.summary(computed_state=state)
+        if replay_limited(ctl):
+            data["importBatches"] = [limited_receipt(b, rows=limited) for b in data["importBatches"]]
+        if ctl.space and not quality:
+            data["vaultApprovals"] = []
+            data["auditLogs"] = [dict(a, diffSummary="{}", targetBizId="") for a in data["auditLogs"]]
+        return data
+
+    def _bootstrap(self, result):
         if parse_qs(urlparse(self.path).query).get("compact") == ["1"]:
-            result["releaseDetails"] = self.control.summary(computed_state=state)
+            if "releaseDetails" not in result:
+                result["releaseDetails"] = self.control.summary()
             if "episodes" in result:
+                from app.clinical_labels import visit_labels
+                from app.quality_checks import source_diagnoses
+                original = source_diagnoses(self.control) if not self.control.space and self.control.actor.role!="VIEWER" else {}
                 result["episodes"] = [
-                    {k: v for k, v in ep.items() if k != "lisDetails"} | {"labsDeferred": True}
-                    if ep.get("lisMetricCount") else ep for ep in result["episodes"]
+                    {**({k:v for k,v in ep.items() if k!="lisDetails"} | {"labsDeferred": True}
+                         if ep.get("lisMetricCount") else ep), **visit_labels(ep),
+                     **({"sourceIcd": original[ep["episodeId"]]} if ep["episodeId"] in original else {})}
+                    for ep in result["episodes"]
                 ]
         self._send_envelope(result)
 
@@ -290,6 +332,10 @@ class ResearchRoutes:
                 self._send_envelope([self._viewer_dataset(d) for d in result] if self.actor.role=="VIEWER" else result)
                 return
             raise RequestError(403, "请通过全病程专题库处理数据，禁止混入其他来源")
+        if route == "POST /records/reports":
+            from app.reports import handle
+            self._send_envelope(handle(ctl, self._read_json()))
+            return
         if route == "POST /records/check":
             from app.note_checks import check
             result = check(ctl, self._read_json(), getattr(self, "advice", None))
@@ -297,7 +343,8 @@ class ResearchRoutes:
                 return result
             self._send_envelope(result)
             return
-        if route in ("GET /catalog", "POST /records", "POST /records/episode", "POST /records/journey"):
+        if route in ("GET /catalog", "POST /records", "POST /records/episode", "POST /records/journey") or (
+                ctl.space and route == "POST /cdr/multimodal-search"):
             from app.records import handle
             result = handle(ctl, route, self._read_json())
             if route == "GET /catalog":
@@ -310,6 +357,24 @@ class ResearchRoutes:
             self._viewer_route(route)
             if route == "POST /cdr/multimodal-search":
                 ctl.audit("SEARCH", tid, {"version": ctl.release["version"]})
+            return
+        if ctl.space and route == "POST /intake/backlog":
+            from app.backlog import handle
+            self._send_envelope(handle(ctl,body))
+            return
+        if ctl.space and route == "POST /intake/manifest":
+            from app.collection import handle
+            self._send_envelope(handle(ctl, body))
+            return
+        if ctl.space and route == "POST /fusion/associations":
+            from app.associations import handle
+            self._send_envelope(handle(ctl, body))
+            return
+        if route in ("GET /fusion/links","POST /fusion/links"):
+            if ctl.space:
+                raise RequestError(409,"项目资料请在数据融合中核对患者和就诊，由另一位审核人确认")
+            from app.link_review import handle
+            self._send_envelope(handle(ctl, self._read_json() if self.command=="POST" else None))
             return
         if self.endpoint.split("/")[1] == "feeds":
             from app.incremental import handle
@@ -338,7 +403,7 @@ class ResearchRoutes:
             else:
                 meta = self._read_json()
                 files = meta.pop("files", [])
-            self._send_envelope(prepare(ctl, files, meta))
+            self._send_receipt(prepare(ctl, files, meta))
             return
         if ctl.space and route in ("GET /intake/issues","POST /intake/inspect","POST /intake/propose","POST /intake/review"):
             from app.intake_review import handle
@@ -382,25 +447,37 @@ class ResearchRoutes:
             from app.standards import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
             return
+        if route == "GET /fusion/state" and ctl.space:
+            state = project_access.clinical_view(ctl, ctl.clinical_state())
+            self._bootstrap({k:state[k] for k in ("episodes","orphanRecords","fusionPolicies")})
+            return
         if route in ("GET /bootstrap", "GET /qc/catalog"):
-            from app.lab_pages import overview
-            pages = overview(ctl) if parse_qs(urlparse(self.path).query).get("compact") == ["1"] else None
-            state = pages.state if pages else ctl.clinical_state()
-            result = service.get_bootstrap_state(tid, quality_only=route == "GET /qc/catalog", computed_state=state)
+            compact = parse_qs(urlparse(self.path).query).get("compact") == ["1"]
+            result = self._read_state(quality=route == "GET /qc/catalog", compact=compact)
             result["workspaces"] = self._workspaces()
             if route == "GET /bootstrap" and not self.actor.reviewer:
                 result.update(auditLogs=[], vaultApprovals=[])
-            self._bootstrap(result, state)
+            self._bootstrap(result)
             return
         if self.endpoint.startswith(("/audit/", "/vault/")) and not self.actor.reviewer:
             raise RequestError(403, "需要审核权限")
         if route == "GET /qc/preview":
-            from app.quality_checks import preview, supported
-            state = ctl.clinical_state()
+            from app.quality_checks import BUILTIN, EDITION, enriched, preview, supported, templates
+            from app.quality_drafts import domain_allowed, hidden_rules
+            from app.reports import scope_for
+            episodes = enriched(ctl, ctl.clinical_state())
             scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=?", (tid,))
                       if ctl.space and "@" in code and supported(code)]
-            self._send_envelope({"version":ctl.release["version"],
-                                 "checks":preview(state["episodes"], project=bool(ctl.space), scoped=scoped)})
+            hidden = hidden_rules(ctl, scoped, episodes)
+            fields = scope_for(ctl).get("fields", {}) if ctl.space else None
+
+            def visible(codes):
+                return [c for c in codes if c not in hidden and (fields is None or domain_allowed(c, fields))]
+
+            checks = visible([*templates(bool(ctl.space)), *scoped])
+            self._send_envelope({"version": ctl.release["version"], "edition": EDITION,
+                                 "checks": preview(episodes, project=bool(ctl.space), codes=checks),
+                                 "builtins": preview(episodes, codes=visible(BUILTIN))})
             return
         if self.command == "GET":
             self._route_GET()
@@ -433,8 +510,12 @@ class ResearchRoutes:
             from app.field_advisor import save
             self._send_envelope(save(ctl, self._read_json(), service))
             return
-        getattr(self, "_route_" + self.command)()
-        ctl.changed(self.endpoint)
+        # 仅重算或原样保存仍记审计，不重开版本、不撤销下载。
+        if getattr(self, "_route_" + self.command)() is not False:
+            ctl.changed(self.endpoint)
+            if route == "POST /ingestion/upload" and ctl.space:
+                from app.stage_views import capture
+                capture(ctl, "intake", self.result["batchId"])
 
     def _dispatch(self):
         parsed = urlparse(self.path)

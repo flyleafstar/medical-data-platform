@@ -13,14 +13,15 @@ const groups={included:"符合",excluded:"不符合",unknown:"证据不足"};
 type Group=keyof typeof groups;
 const reasons:Record<string,string>={
   meets:"取值符合条件",noneMet:"有效值均不符合",otherMet:"所取值不符合，另有符合值",
-  noLabs:"无检验记录",noItem:"未见该项目",unit:"单位不符",noValue:"无有效数值",noTime:"时间依据不足",
+  noLabs:"无检验记录",noItem:"未见该项目",unit:"单位不符",condition:"检测条件不符",noValue:"无有效数值",noTime:"时间依据不足",
   outside:"仅在住院期外有值",window:"住院期间有值，时段内无值",tie:"取值并列，无法唯一选定",
 };
 const evidence:Record<string,string>={
-  chosen:"用于判断",unused:"其余有效值",below:"不符合条件",unit:"单位不符",noValue:"无有效数值",
+  chosen:"用于判断",unused:"其余有效值",below:"不符合条件",unit:"单位不符",condition:"检测条件不符",noValue:"无有效数值",
   noTime:"时间依据不足",outside:"住院期外",window:"指定时段外",tie:"并列待核",
 };
-export type Item={code:string;unit:string;name:string;loinc:string;count:number};
+export type Item={code:string;unit:string;name:string;displayName?:string;loinc:string;count:number;profile?:string;specimen?:string;method?:string};
+export type StayOptions={items:Item[];stays:number;missingVisitType?:number};
 type PickMethod=Encounter["pick"];
 type Side="current"|"other"|"both"|"neither";
 type Observation={compared?:boolean;clock?:string;seconds:number|null;value:number|null;unit:string;loinc?:string;date:string;why:string;meets?:boolean};
@@ -41,9 +42,24 @@ function relative(n:number|null){
   return (n<0?"−":"+")+Math.floor(s/3600)+":"+pad(Math.floor(s/60)%60)+":"+pad(s%60);
 }
 
+export const standardLabel=(code?:string)=>code==="LOINC-UNMAPPED"?"LOINC 未映射":code?"LOINC "+code:"";
+
 export function label(i:Item){
   const name=i.name||({"2345-7":"葡萄糖","2160-0":"肌酐"} as Record<string,string>)[i.loinc];
-  return [name,i.code,i.unit].filter(Boolean).join(" · ");
+  return [i.displayName||name,i.code,i.unit,i.specimen,i.method,i.profile&&"条件 "+i.profile.slice(0,6)].filter(Boolean).join(" · ");
+}
+
+export function StayNotice({options}:{options:StayOptions}){
+  const {missingVisitType:n,stays,items}=options;
+  const notice=n?<div className="sp-strip" role="status"><div>
+    <strong className="sp-warn">就诊类型未明确 · 当前授权及复核范围内有 {count(n)} 次就诊无法按住院取数。</strong>
+    <p>可先用「通用筛选」查询。请联系接入人员核对 HIS 就诊类型。确认住院后，院内增量接入可用「住院时点模板」补录入出院及 LIS 采样时刻，再提交复核。</p>
+  </div></div>:null;
+  if(items.length)return notice;
+  return <section className="sp-box sp-stack">
+    {notice}
+    {(!n||!!stays)&&<p>当前复核和授权范围内没有可筛选的住院数值检验。可改用通用筛选。</p>}
+  </section>;
 }
 
 function explanation(r:Decision,pick:PickMethod){
@@ -80,12 +96,13 @@ function StayDetail({criteria,detail,go,close,same}:{criteria:Criteria;detail:De
       <div>{detail.rows.map((x,i)=><div className={"st-observation "+x.why} key={i}>
         <div><strong>{timed?relative(x.seconds):x.date}</strong>
           <small>{timed&&x.date+" · "}研究日期</small></div>
-        <div><b>{x.value??"—"} {x.unit}</b><small>{x.loinc&&"LOINC "+x.loinc}</small></div>
+        <div><b>{x.value??"—"} {x.unit}</b><small>{standardLabel(x.loinc)}</small></div>
         <div>{x.why==="chosen"&&alt?"当前采用":evidence[x.why]}{x.compared&&<b className="st-compared">对照采用</b>}{x.meets!=null&&<small>{x.meets?"符合数值条件":"不符合数值条件"}</small>}</div>
       </div>)}</div>
       <Pager {...detail} go={go}/>
       {timed&&<p>{detail.rows.some(r=>r.clock==="labevents")&&"MIMIC-IV 按原表 admittime、dischtime 和 charttime 核对。"}
         {detail.rows.some(r=>r.clock==="LIS")&&"按已核对的 HIS 入出院时间与 LIS 检验时间计算。"}
+        {detail.rows.some(r=>r.clock==="增量")&&"按增量回执核对入出院和采样时刻。"}
         仅有日期或无法对回原件的检验不推算时间。</p>}
       {same&&<button className="btn" onClick={same}>查看这位患者的全部候选住院</button>}
     </div>
@@ -184,7 +201,7 @@ function Decisions({result,filter,query,inspect}:{result:Trial;filter:Filter;que
 
 export function StayCohort({select}:{select:(id:string)=>void}){
   const {p,s,run}=useFlow();
-  const [catalog,load]=useState<{items:Item[];stays:number}>();
+  const [catalog,load]=useState<StayOptions>();
   const [error,warn]=useState("");
   const [retry,refresh]=useState(0);
   const [code,choose]=useState("");
@@ -201,16 +218,16 @@ export function StayCohort({select}:{select:(id:string)=>void}){
   useEffect(()=>{
     let active=true;
     warn("");
-    api.projects<{items:Item[];stays:number}>("preview-cohort",{projectId:p.id,token:p.token,view:"items"})
+    api.projects<StayOptions>("preview-cohort",{projectId:p.id,token:p.token,view:"items"})
       .then(v=>{if(active)load(v);}).catch(e=>{if(active)warn(errorMessage(e));});
     return ()=>{active=false;};
   },[p.id,p.token,retry]);
   const options=catalog?.items||[];
-  const id=(i:Item)=>JSON.stringify([i.code,i.unit]);
+  const id=(i:Item)=>i.profile||JSON.stringify([i.code,i.unit]);
   const item=options.find(i=>id(i)===code);
-  const sample=options.find(i=>i.code==="50931"&&i.unit==="mg/dL"&&i.loinc==="2345-7");
+  const sample=options.find(i=>!i.profile&&i.code==="50931"&&i.unit==="mg/dL"&&i.loinc==="2345-7");
   const lists=s.cohorts.filter(c=>c.valid&&c.criteria.encounter);
-  const criteria:Criteria={domain:"labs",...dates,code:item?.code,unit:item?.unit,encounter:spec,
+  const criteria:Criteria={domain:"labs",...dates,code:item?.code,unit:item?.unit,profile:item?.profile,encounter:spec,
     ...from!==""&&{minimum:Number(from)},...to!==""&&{maximum:Number(to)}};
   function reset(){show(undefined);narrow({});remember("");}
   function query(next:Filter,page=1,rule=criteria){
@@ -221,9 +238,9 @@ export function StayCohort({select}:{select:(id:string)=>void}){
   }
   function apply(c:Criteria){
     if(!c.encounter)return;
-    const next={domain:"labs",start:c.start,end:c.end,code:c.code,unit:c.unit,minimum:c.minimum,maximum:c.maximum,encounter:c.encounter};
+    const next={domain:"labs",start:c.start,end:c.end,code:c.code,unit:c.unit,profile:c.profile,minimum:c.minimum,maximum:c.maximum,encounter:c.encounter};
     limit({start:c.start,end:c.end});
-    reset();find("");choose(JSON.stringify([c.code,c.unit]));configure(c.encounter);
+    reset();find("");choose(c.profile||JSON.stringify([c.code,c.unit]));configure(c.encounter);
     min(String(c.minimum??""));max(String(c.maximum??""));
     void run(async()=>show(await api.projects<Trial>("preview-cohort",{...base,criteria:next,size:8})));
   }
@@ -235,13 +252,14 @@ export function StayCohort({select}:{select:(id:string)=>void}){
   }
   if(!catalog)return <section className="sp-box">{error?<div role="alert">{error} <button className="btn" onClick={()=>refresh(retry+1)}>重试</button></div>:
     <span role="status">正在读取获批检验项目…</span>}</section>;
-  if(!catalog.stays||!options.length)return <section className="sp-box">当前复核和授权范围内没有可筛选的住院数值检验。可改用通用筛选。</section>;
+  const notice=<StayNotice options={catalog}/>;
+  if(!catalog.stays||!options.length)return notice;
   const valid=item&&(from!==""||to!=="")&&(from===""||to===""||Number(from)<=Number(to));
   const hours=spec.window==="hours";
   const dateOnly=spec.window==="linked"&&spec.pick==="any";
   return <section className="sp-box sp-stack st" aria-label="按住院筛选">
     <div className="sp-between"><div><h2>1　按住院筛选研究队列</h2>
-      <p>当前可评估 {count(catalog.stays)} 次住院 · {count(options.length)} 组检验编码与单位</p></div>
+      <p>当前可评估 {count(catalog.stays)} 次住院 · {count(options.length)} 组检验条件。不同单位、标本、方法和来源分开取值。</p></div>
       <div className="sp-row">
         {lists.length>0&&<select aria-label="复用已保存的住院条件" value="" onChange={e=>{
           const choice=lists.find(c=>c.id===e.target.value);if(choice)apply(choice.criteria);
@@ -249,12 +267,13 @@ export function StayCohort({select}:{select:(id:string)=>void}){
         {sample&&<button className="btn btn-sm" onClick={()=>apply({domain:"labs",start:"",end:"",code:sample.code,unit:sample.unit,minimum:120,encounter:initial})}>试算葡萄糖示例</button>}
       </div>
     </div>
+    {notice}
     <form className="sp-stack" onChange={reset} onSubmit={e=>{e.preventDefault();if(valid)query({});}}>
       <div className="st-form">
         <label>检验项目<input type="search" placeholder="编码、名称或 LOINC" value={search} maxLength={80} onChange={e=>{find(e.target.value);choose("");}}/></label>
         <label>来源编码与单位<select required value={code} onChange={e=>choose(e.target.value)}>
           <option value="">请选择项目</option>
-          {options.filter(i=>(label(i)+" "+i.loinc).toLowerCase().includes(search.trim().toLowerCase()))
+          {options.filter(i=>(label(i)+" "+i.name+" "+i.loinc).toLowerCase().includes(search.trim().toLowerCase()))
             .map(i=><option key={id(i)} value={id(i)}>{label(i)} · {count(i.count)} 条</option>)}
         </select></label>
         <label>下限（含）<input type="number" step="any" value={from} onChange={e=>min(e.target.value)} placeholder="≥"/></label>

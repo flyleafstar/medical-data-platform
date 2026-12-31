@@ -44,7 +44,7 @@ export function MappingRun({terms,rows,history,local,close,submitted}:{
   const visible=items.filter(filters[filter]);
   const write=local&&run?.mine&&!run.stale&&!run.submitted;
   const sent=items.filter(i=>i.review);
-  const agreed=items.filter(i=>ready(i)&&i.status==="AGREE");
+  const agreed=items.filter(i=>ready(i)&&!terms.get(i.key)?.mixed&&i.status==="AGREE");
   const chosen=items.filter(i=>i.key in choices);
   const missing=chosen.some(i=>i.status==="SUGGEST"&&choices[i.key].trim().length<8);
   const summaries=new Map([...history,...recent].map(h=>[h.id,h]));
@@ -73,6 +73,7 @@ export function MappingRun({terms,rows,history,local,close,submitted}:{
           if(value.paused)break;
         }
       } else if(run){
+        if(chosen.some(i=>terms.get(i.key)?.mixed))throw new Error("检测条件混合，请拆分后再映射。");
         const batch={id:run.id,selected:chosen.map(i=>i.suggestion?{key:i.key,basis:choices[i.key].trim()}:{key:i.key})};
         if(action==="preview")inspect(await api.data<Preview>("standards/preview",{batch}));
         else {
@@ -141,7 +142,7 @@ export function MappingRun({terms,rows,history,local,close,submitted}:{
         const term=i.term, val=i.suggestion||i.reference;
         const checked=i.key in choices;
         return <div key={i.key} className="rb-history">
-          <label>{write&&!run.waiting&&ready(i)&&<input type="checkbox" disabled={!!busy} checked={checked}
+          <label>{write&&!run.waiting&&ready(i)&&!terms.get(i.key)?.mixed&&<input type="checkbox" disabled={!!busy} checked={checked}
             onChange={()=>{const next={...choices};if(checked)delete next[i.key];else next[i.key]="";choose(next);}}/>}
             <strong>{name(term)} · {count(i.count)} 条</strong></label>
           <p>{labels[i.status]}{i.readonly&&" · 仅比对"}{i.review&&" · "+reviews[i.review]}{i.code&&" · LOINC "+i.code+" "+(val?.stdCode===i.code?val.stdName:"")}</p>

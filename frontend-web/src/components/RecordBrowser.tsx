@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { governanceClient as api } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import { errorMessage } from "../pilot/api";
 import { ImageMode, ImagePanel } from "../spaces/ImageBrowser";
+import { scopedReport, type SearchStage } from "./searchStage";
+import { stageBody } from "../spaces/StageScope";
+import { withStage } from "../spaces/StagePicker";
 import { overview } from "../spaces/model";
+import { canInspect, imageTitle, LabFlag, labValue, noteTitle, RecordId, reference, sourceName } from "./RecordEvidence";
+import "./episodeEvidence.css";
 import type { MultimodalEpisode, ResearchDatasetRecord } from "../types/cdm";
 import type { RecordPage, RecordSummary, View } from "../types/records";
 
@@ -15,25 +20,24 @@ const hints = {
   notes:"文书类型或已去标识正文", series:"模态、部位、协议或报告关键词", slides:"图像编号或主索引",
 };
 const splits = { TRAIN:"训练集", VAL:"验证集", TEST:"测试集" };
-const flags = { HIGH:"偏高", LOW:"偏低", NORMAL:"正常", ABNORMAL:"异常", CRITICAL_PANIC:"危急值", UNKNOWN:"未标记" };
 const count = (n: number) => n.toLocaleString("zh-CN");
 
 function describe(row: RecordSummary) {
   const r = row.detail;
   if (r && "measurementId" in r) return {
     tab:"lis", id:r.measurementId, date:r.measureTimeShifted,
-    title:r.localItemName, source:[r.localCode, r.unitStd, r.specimen, r.method].filter(Boolean).join(" · "),
-    value:<><b>{r.resultTextWithheld ? "文本已隐藏" : r.valueAsConcept || (r.valueAsNumber ?? "未提供")} {r.unitStd}</b>
-      <small>{flags[r.abnormalFlag] || r.abnormalFlag} {r.refRange || (r.rangeLow != null && r.rangeHigh != null && r.rangeLow+" – "+r.rangeHigh)}</small></>,
-    standard:r.loincCode === "LOINC-UNMAPPED" ? "未映射" :
-      <>{r.loincCode}<small>{r.loincStdName} · {r.mappingRevision ? "已复核 "+(r.standardEdition||r.standardVersion) : "来源声明"}</small></>,
+    title:r.displayName||r.localItemName, source:[r.localCode, r.displayName&&r.localItemName, r.specimen, r.method].filter(Boolean).join(" · "),
+    value:<><b>{labValue(r)} {r.unitStd}</b>
+      <small><LabFlag flag={r.abnormalFlag}/> {reference(r)}</small></>,
+    standard:!r.loincCode ? r.loincStdName||"当前范围未提供" : r.loincCode === "LOINC-UNMAPPED" ? "未映射" :
+      <>{r.loincCode}<small>{r.loincStdName===r.localItemName&&r.displayName||r.loincStdName} · {r.mappingRevision ? "已复核 "+(r.standardEdition||r.standardVersion) : "来源声明"}</small></>,
   } as const;
   if (r && "noteChunkId" in r) return {
-    tab:"emr", id:r.noteChunkId, date:r.docDateShifted, title:r.noteDomain, source:r.pdfPages ? r.pdfPages+" 页" : "去标识正文",
+    tab:"emr", id:r.noteChunkId, date:r.docDateShifted, title:noteTitle(r), source:r.pdfPages ? r.pdfPages+" 页" : "去标识正文",
     value:r.deidCleanText || "无可见正文", standard:r.pdfPages ? "扫描件" : "文书",
   } as const;
   if (r && "imageOccurrenceId" in r) return {
-    tab:"pacs", id:r.imageOccurrenceId, date:r.studyDateShifted, title:r.modalityCode+" · "+r.bodyPartStdName,
+    tab:"pacs", id:r.imageOccurrenceId, date:r.studyDateShifted, title:imageTitle(r),
     source:r.rawSeriesDesc, value:<>{r.instanceSliceCount} 帧<small>{r.sliceThicknessMm != null && r.sliceThicknessMm+" mm"}</small></>,
     standard:<>{r.stdProtocolName}<small>{r.stdProtocolCode}</small></>,
   } as const;
@@ -42,8 +46,12 @@ function describe(row: RecordSummary) {
     value:r.widthPx+" × "+r.heightPx+" px", standard:"第 "+r.pageNumber+" / "+r.pageCount+" 页",
   } as const;
   return {
-    tab:"overview", id:row.episodeId, date:row.anchorEventDate, title:row.primaryIcd10Name,
-    source:[row.primaryIcd10Code, row.primaryProcName, row.deptName].filter(Boolean).join(" · "),
+    tab:"overview", id:row.episodeId, date:row.anchorEventDate, title:row.diagnosisLabel||row.primaryIcd10Name,
+    source:[row.primaryIcd10Code, row.diagnosisLabel&&row.primaryIcd10Name,
+      row.localDiagCode&&row.localDiagCode!==row.primaryIcd10Code&&"原码 "+row.localDiagCode,
+      row.localDiagName!==row.primaryIcd10Name&&row.localDiagName,row.primaryProcName&&"手术 / 操作 "+row.primaryProcName,
+      row.primaryProcIcd9,row.localProcCode&&row.localProcCode!==row.primaryProcIcd9&&"操作原码 "+row.localProcCode,
+      sourceName(row.deptLabel,row.deptName)].filter(Boolean).join(" · "),
     value:row.evidence, standard:<>{row.modalitiesBitmap.join(" · ")}<small>{[
       row.lisMetricCount && count(row.lisMetricCount)+" 项检验", row.emrDocumentCount && row.emrDocumentCount+" 份文书",
       row.seriesCount && row.seriesCount+" 个序列", row.pathologySlideCount && row.pathologySlideCount+" 张图像",
@@ -70,24 +78,26 @@ function fields(form: HTMLFormElement): Filters {
     requireModalities:data.getAll("requireModalities").map(String)};
 }
 
-export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
+export function RecordBrowser({dataset,searchStage}: {dataset?:ResearchDatasetRecord;searchStage?:SearchStage}) {
   const {activeTenant,session,release,reload,canEdit,openEpisodeDrawer,reportError,notify} = usePlatform();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const form = useRef<HTMLFormElement>(null);
-  const staff = session.user.role !== "VIEWER";
+  const staff = canInspect(session.user.role,activeTenant.projectDuty);
+  const scope=searchStage?.scope;
+  const intake=scope?.stage==="intake";
   const originals = staff && !dataset?.stats.snapshot;
   const allowed = staff || release.status === "PUBLISHED";
   const tenantId = activeTenant.tenantId;
-  const termKey = staff && !dataset ? params.get("term") || undefined : undefined;
+  const termKey = staff && !dataset && !scope ? params.get("term") || undefined : undefined;
+  const batchId = termKey ? params.get("batchId") ?? undefined : undefined;
   const {state} = useLocation();
   const target = !dataset && !termKey && state?.tenantId===tenantId ? state : null;
   const initial = params.get("view");
   const [view, setView] = useState<View>(initial && Object.keys(tabs).includes(initial) && (originals || initial!=="slides") ? initial as View : "events");
   const [table, setTable] = useState(!dataset || params.get("mode")==="table");
   const [kind, setKind] = useState(params.get("kind") || "");
-  const duty = activeTenant.projectDuty;
-  const canRead = staff && !activeTenant.isSample && (!duty || ["OWNER","GOVERN","REVIEW"].includes(duty));
+  const canRead = staff && !activeTenant.isSample && !scope;
   const imaging = canRead && !termKey && (view==="series" || view==="slides");
   const preview = imaging && !table;
   const [filters, setFilters] = useState<Filters>({query:target?.person||"",includeBlocked:staff, mode:"LEXICAL_ONLY", excludeNegatedAndFamilyHistory:true});
@@ -99,51 +109,64 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
   const [selected, select] = useState<string[]>([]);
   const [save, setSave] = useState(false);
   const [busy, setBusy] = useState(false);
-  const version = release.version;
+  const version = searchStage?.version??release.version;
   const datasetId = dataset?.datasetId;
-  const selectable = canEdit && !dataset && !activeTenant.projectId;
+  const selectable = canEdit && !scope && !dataset && !activeTenant.projectId;
+  const browse=withStage(overview(tenantId,"browse"),scope);
   const focus = useRef(0);
-  useEffect(()=>{
-    let active = true;
+  useLayoutEffect(()=>{
+    const request=new AbortController();
     setResult(undefined);
     setError("");
-    if (allowed) void api.data<RecordPage>("records", {...filters, view, page, size, datasetId, split, version, termKey,
-      ...(preview ? {layout:"preview", modality:view==="slides"?"slides":kind} : {})})
-      .then(r=>{if (active) setResult(r);}).catch(e=>{if (active) setError(errorMessage(e));});
-    return ()=>{active=false; focus.current++;};
-  }, [allowed, view, page, size, version, filters, datasetId, split, termKey, preview, kind]);
+    if (allowed) void api.data<RecordPage>("records", {...filters, view, page, size, version,
+      ...(scope?stageBody(scope):termKey?{termKey,batchId}:{datasetId,split}),
+      ...(preview ? {layout:"preview", modality:view==="slides"?"slides":kind} : {})},request.signal)
+      .then(r=>{
+        if(request.signal.aborted||api.getTenantId()!==tenantId)return;
+        const origin = r.term?.batchId;
+        if(termKey && (!origin || batchId && origin!==batchId || r.rows.some(row=>row.batchId!==origin)))
+          throw new Error("来源批次已变化，请重新选择词条。");
+        setResult(r);
+      })
+      .catch(e=>{if (!request.signal.aborted) setError(errorMessage(e));});
+    return ()=>{request.abort();focus.current++;};
+  }, [allowed, view, page, size, version, filters, datasetId, split, termKey, batchId, preview, kind,scope,tenantId]);
 
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     if(!target?.episode||!allowed)return;
-    let active=true;
-    api.data<MultimodalEpisode>("records/episode",{episodeId:target.episode,version})
-      .then(ep=>{if(active)openEpisodeDrawer({...ep,focus:{tab:target.tab||"overview",id:target.item||ep.episodeId}});})
-      .catch(e=>{if(active)reportError(e);});
-    return ()=>{active=false;};
-  },[target,allowed,version]);
+    const request=new AbortController();
+    void inspect(target.episode,target.tab||"overview",target.item||target.episode,false,request.signal);
+    return ()=>request.abort();
+  },[target,allowed,version,scope]);
 
   function search(next:Filters) {
     setFilters(next); setPage(1); select([]); setSave(false);
   }
-  function open(row:RecordSummary, dest?:"sources"|"pacs") {
+  function open(row:RecordSummary, dest?:"sources"|"pacs"|"lis"|"emr") {
     const {id,tab} = describe(row);
-    return inspect(row.episodeId,dest||tab,id);
+    return inspect(row.episodeId,dest||tab,id,!!row.seriesCount);
   }
-  async function inspect(episodeId:string,tab:"overview"|"lis"|"emr"|"pacs"|"sources",id:string) {
+  async function inspect(episodeId:string,tab:"overview"|"lis"|"emr"|"pacs"|"sources",id:string,hasSeries=true,signal?:AbortSignal) {
     const current = ++focus.current;
-    const source = canRead && !!dataset?.stats.snapshot;
+    const source = hasSeries && canRead && !!dataset?.stats.snapshot;
     try {
-      const ep = await api.data<MultimodalEpisode>("records/episode",{episodeId, datasetId, split, version, source});
-      if (current !== focus.current) return;
-      if (tab==="sources" && source && !ep.pacsSeriesList.some(s=>s.hasPixels && (id===episodeId || s.imageOccurrenceId===id))) {
-        notify("快照保留了序列信息，当前来源原片不可用","warning");
+      const ep = await api.data<MultimodalEpisode>("records/episode",{episodeId,version,evidence:true,
+        ...(scope?stageBody(scope):termKey?{termKey,batchId:result?.term?.batchId}:signal?{}:{datasetId,split,source})},signal);
+      if (signal?.aborted||current!==focus.current||api.getTenantId()!==tenantId) return;
+      if(ep.episodeId!==episodeId)throw new Error("返回的就诊与所选记录不一致，请重新选择。");
+      if(termKey && (!ep.batchId || ep.batchId!==result?.term?.batchId || ep.labsDeferred))
+        throw new Error("无法核对本批明细，请重新选择词条。");
+      if(scope&&tab==="sources")tab=ep.pacsSeriesList.length?"pacs":"overview";
+      if (tab==="sources" && (source||id===episodeId) && !ep.pacsSeriesList.some(s=>s.hasPixels && (id===episodeId || s.imageOccurrenceId===id))) {
+        notify(source?"快照保留了序列信息，当前来源原片不可用":"当前事件仅有影像索引，原片不可用","warning");
         tab="pacs";
       }
-      openEpisodeDrawer({...ep, focus:{tab,id,sourceDataset:dataset?.stats.snapshot?datasetId:undefined}});
-    } catch (e) { reportError(e); }
+      const destination={tab,id,searchStage,sourceDataset:dataset?.stats.snapshot?datasetId:undefined};
+      openEpisodeDrawer({...ep,focus:destination});
+    } catch (e) { if(!signal?.aborted&&current===focus.current) reportError(e); }
   }
   async function create(data:FormData) {
-    if (!selected.length || busy) return;
+    if (scope || !selected.length || busy) return;
     setBusy(true);
     try {
       const {data: ds} = await api.createDataset({
@@ -158,7 +181,7 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
   }
 
   if (!allowed) return <p className="panel empty-state">科研库尚未发布或已撤回，没有可浏览数据。</p>;
-  return <section className="panel rb" aria-label={dataset?"数据集明细":"检索明细"}>
+  return <section className="panel rb rb-records" aria-label={dataset?"数据集明细":"检索明细"}>
     <div className="rb-line rb-tabs">
       {Object.entries(tabs).map(([k,label])=>(originals || k!=="slides") && <button key={k} aria-pressed={view===k}
         disabled={!!termKey && k!==view} onClick={()=>{setKind(""); setView(k as View); search(fields(form.current!));}}>{label}</button>)}
@@ -167,6 +190,9 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
       </select>}
       {termKey && <Link to={"/governance?"+new URLSearchParams({tenantId})}>返回标准映射</Link>}
     </div>
+    {dataset&&<p className="rb-note">{dataset.stats.snapshot ?
+      "冻结快照 · 明细按保存时的可发布字段展示，不补入当前库的报告或其他记录。" :
+      "历史成员名单 · 未冻结明细，以下内容来自当前库。"}</p>}
     {result?.term && <p className="rb-note">限定来源　{result.term.rawName} · {result.term.localCode} {result.term.unit} · {result.term.batchId} · 共 {count(result.term.count)} 条源记录，仅展示已关联部分</p>}
     <form ref={form} onSubmit={e=>{e.preventDefault();search(fields(e.currentTarget));}}>
       <div className="rb-line rb-search">
@@ -198,10 +224,10 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
           {["HIS","LIS","EMR","PACS","PATHOLOGY"].map(m=><label key={m}><input type="checkbox" name="requireModalities" value={m}/>{m}</label>)}
         </div>
         <div className="rb-line">
-          {originals && <label><input name="includeBlocked" type="checkbox" defaultChecked/>含质控阻断</label>}
+          {originals && !intake && <label><input name="includeBlocked" type="checkbox" defaultChecked/>含质控阻断</label>}
           <label><input name="abnormalOnly" type="checkbox"/>异常检验</label>
-          <label><input name="mappedOnly" type="checkbox"/>已复核检验</label>
-          <label><input name="archivedOnly" type="checkbox"/>已归档事件</label>
+          {!intake&&<label><input name="mappedOnly" type="checkbox"/>已复核检验</label>}
+          {!scope&&<label><input name="archivedOnly" type="checkbox"/>已归档事件</label>}
           <label><input name="excludeNegatedAndFamilyHistory" type="checkbox" defaultChecked/>排除否定语境</label>
           <button className="btn btn-sm">应用筛选</button>
         </div>
@@ -247,9 +273,12 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
         <div className="rb-line"><button className="btn btn-primary" disabled={busy}>确认保存数据集</button>
           <button className="btn-link" type="button" onClick={()=>setSave(false)}>取消</button></div>
       </form>}
-      {result.gallery ? <ImagePanel data={result.gallery} kind={view==="slides"?"slides":kind}
-        change={(k,n)=>{setKind(k);setPage(n);}} action={(e,id)=>e.episode&&<button className="btn-link"
-          onClick={()=>void inspect(e.episode!,id?"pacs":"overview",id||e.episode!)}>查看事件明细 →</button>}/> :
+      {!scope&&result.gallery ? <ImagePanel data={result.gallery} kind={view==="slides"?"slides":kind}
+        report={!dataset&&result.reportDomains?.includes("images")?{tenantId,version}:undefined}
+        change={(k,n)=>{setKind(k);setPage(n);}} action={(e,id)=>e.episode&&<>
+          {id&&!dataset&&result.reportDomains?.includes("images")&&<Link {...scopedReport(scope,tenantId,"images",{item:id})}>报告列表 →</Link>}
+          <button className="btn-link"
+          onClick={()=>void inspect(e.episode!,id?"pacs":e.image?"sources":"overview",id||e.image?.slideId||e.episode!)}>查看事件明细 →</button></>}/> :
       result.total===0 ? <div className="empty-state">当前范围没有匹配记录。可重置筛选或切换数据类型。</div> :
         <div className="table-wrap"><table className="data-table rb-table"><thead><tr>
           <th>{dataset?"分组":selectable?"选事件":"状态"}</th><th>事件 / 主索引</th><th>{view==="events"?"诊断或资料":"项目与来源"}</th>
@@ -260,30 +289,42 @@ export function RecordBrowser({dataset}: {dataset?:ResearchDatasetRecord}) {
             const item = describe(row);
             const id = row.episodeId;
             const record = row.detail;
+            const hit = row.evidenceFocus;
+            const report = !dataset && staff && record && "reportAvailable" in record && record.reportAvailable;
+            const study = !dataset && staff && record && "imageSheetAvailable" in record && record.imageSheetAvailable;
             const original = record && (("hasPixels" in record && record.hasPixels) || ("pdfPages" in record && record.pdfPages));
             return <tr key={id+"-"+item.id}>
               <td data-field={dataset?"分组":selectable?"选择":"状态"}>
                 {row.split && splits[row.split]}
                 {selectable && row.crossModalQcStatus==="PASS" && <input type="checkbox" aria-label={"选择事件 "+id}
                   checked={selected.includes(id)} onChange={e=>select(e.target.checked?[...selected,id]:selected.filter(x=>x!==id))}/>}
-                {row.crossModalQcStatus!=="PASS" ? <small className="rb-warn">已阻断</small> : !selectable && !dataset && "通过"}
+                {intake?"已接入":row.crossModalQcStatus!=="PASS" ? <small className="rb-warn">已阻断</small> : !selectable && !dataset && "通过"}
               </td>
               <td data-field="事件"><button className="btn-link mono" onClick={()=>void open(row)}>{id}</button>
-                {row.independent?<small>独立资料</small>:<><small className="mono">{row.personId}</small><small>{row.patientGender} · {row.patientAgeBand}</small></>}</td>
-              <td data-field="项目"><strong>{item.title}</strong><small>{item.source}</small></td>
-              <td data-field="内容"><div className="rb-excerpt">{item.value}</div></td>
+                {row.independent?<small>独立资料</small>:<><small className="mono">{row.personId}</small><small>{[row.patientGender,row.patientAgeBand].filter(Boolean).join(" · ")}</small></>}</td>
+              <td data-field="项目"><strong>{item.title}</strong><small>{item.source}</small>
+                {record&&!("slideId" in record)&&<RecordId id={item.id}/>}</td>
+              <td data-field="内容"><div className="rb-excerpt">{item.value}</div>
+                {hit&&<button className="btn-link" onClick={()=>void inspect(id,hit.tab,hit.id,!!row.seriesCount)}>
+                  定位{hit.tab==="lis"?"检验":hit.tab==="emr"?"文书":"影像"} →</button>}</td>
               <td data-field="标准或类型">{item.standard}</td>
               <td data-field="日期">{"date" in item ? item.date || "未提供" : row.anchorEventDate}</td>
               <td data-field="查看"><div className="rb-links">
-                <button className="btn-link" onClick={()=>void open(row)}>{view==="slides"?"查看图像":"查看明细"}</button>
-                {!dataset&&!row.independent&&!row.identityPending&&<Link to={overview(tenantId,"browse")}
-                  state={{tenantId,episode:id,patient:true,measurement:view==="labs"?item.id:undefined}}>患者 360°</Link>}
-                {!dataset&&staff&&view==="notes"&&<Link to={overview(tenantId,"browse")}
+                <button className="btn-link" onClick={()=>void open(row)}>{view==="slides"&&!scope?"查看图像":"查看明细"}</button>
+                {report&&view==="labs"&&<Link {...scopedReport(scope,tenantId,"labs",{item:item.id})}>看整单</Link>}
+                {((view==="series"&&study)||(row.radiology&&report))&&
+                  <Link {...scopedReport(scope,tenantId,"images",{item:item.id})}>{view!=="series"?"影像报告":report?"影像与报告":"查看检查"}</Link>}
+                {!dataset&&!termKey&&!row.independent&&!row.identityPending&&<Link to={browse}
+                  state={{tenantId,episode:id,patient:true,measurement:view==="labs"?item.id:undefined,
+                    series:view==="series"||view==="slides"?item.id:undefined,doc:view==="notes"?item.id:undefined}}>患者 360°</Link>}
+                {!dataset&&!scope&&staff&&view==="notes"&&<Link to={browse}
                   state={{tenantId,episode:id,doc:item.id,patient:!row.independent&&!row.identityPending}}>核验证据</Link>}
+                {view==="events"&&!!row.lisMetricCount&&<button className="btn-link" onClick={()=>void open(row,"lis")}>查看检验</button>}
+                {view==="events"&&!!row.emrDocumentCount&&<button className="btn-link" onClick={()=>void open(row,"emr")}>查看文书</button>}
                 {view==="events"&&!!row.seriesCount&&<button className="btn-link" onClick={()=>void open(row,"pacs")}>查看 {row.seriesCount} 个序列</button>}
                 {canRead&&!!row.seriesCount&&(view==="events"||(view==="series"&&!!dataset?.stats.snapshot))&&
                   <button className="btn-link" onClick={()=>void open(row,"sources")}>{dataset?.stats.snapshot?"核对来源原片":"查看原片"}</button>}
-                {originals && !!original && <button className="btn-link" onClick={()=>void open(row,"sources")}>查看原件</button>}
+                {!scope&&originals && !!original && <button className="btn-link" onClick={()=>void open(row,"sources")}>查看原件</button>}
               </div></td>
             </tr>;
           })}

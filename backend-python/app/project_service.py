@@ -240,6 +240,9 @@ class Projects:
             reason = required_text(self.b, "comment", 2, 300)
             if self.b.get("replace") is not True:
                 conflict("更换范围将关闭当前任务并保留历史，请确认")
+            if self.ctl.space and self.conn.execute("""SELECT 1 FROM asset_decisions
+                    WHERE tenant_id=? AND status='PENDING' LIMIT 1""",(self.tid,)).fetchone():
+                conflict("有独立资料归属待复核，请先完成复核或退回，再更换治理范围")
             self.conn.execute("""UPDATE project_tasks SET state='CANCELLED',updated_at=?,revision=revision+1
                 WHERE tenant_id=? AND project_id=? AND state<>'CANCELLED'""", (self.now, self.tid, self.pid))
         self.conn.execute("""UPDATE research_projects SET governance_id=?,reference_id=?,mode=?,kinds_json=?
@@ -263,13 +266,35 @@ class Projects:
         x = self.idx.x
         if task["state"] == "CANCELLED":
             conflict("该范围已关闭，请从原批次查看历史")
-        rows = ({"ref": key, "pass": key in self.plan.valid, "inScope": key in self.plan.target,
-                 "flagged": key in x.flagged} for key in sorted(self.plan.total))
-        if "member" in self.b:
-            ref = required_text(self.b, "member")
-            if self.ctl.oncology or ref not in x.cases or not any(r["ref"] == ref for r in rows):
-                raise RequestError(404, "当前任务未找到该事件")
+        ref = required_text(self.b, "member") if "member" in self.b else None
+        if ref is not None and (self.ctl.oncology or ref not in self.plan.total or ref not in x.cases):
+            raise RequestError(404, "当前任务未找到该事件")
+        if self.ctl.space and not self.ctl.oncology:
+            from app.project_access import active_sources, inventory_view, scoped_events
+            from app.reports import scope_for
+            gov = self.plan.gov
+            if not gov or task["batchId"] != gov["id"] or gov["inactive"]:
+                conflict("当前任务范围已变化，请刷新后核对")
+            scope = scope_for(self.ctl)
+            allow(scope, "当前项目没有可查看范围")
+            selected = active_sources(self.idx,gov["sources"])
+            if ref is not None:
+                from app.lab_conditions import project_episode
+                from app.records import clean_detail
+                from app.stage_fields import project
+                fused = self.plan.ready and ref in self.plan.target
+                rows = scoped_events(self.idx,selected & x.sources[ref],{ref},scope,fused=fused)
+                details = project(self.ctl,rows,scope,"fusion" if fused else "govern")
+                if not details:
+                    raise RequestError(404, "当前任务未找到该事件")
+                for name in ("alignmentMethod","alignmentConfidence"):
+                    details[0][name] = rows[0][name]
+                return clean_detail(project_episode(details[0],scope))
+            x = inventory_view(self.idx,selected,self.plan.total,scope,ready=self.plan.ready)
+        if ref is not None:
             return x.cases[ref]
+        rows = ({"ref": key, "pass": key in self.plan.valid, "inScope": key in self.plan.target,
+                 "flagged": key in x.flagged} for key in sorted(self.plan.total) if key in x.cases)
 
         def matches(row):
             if mode == "flagged" and not row["flagged"]:
@@ -344,6 +369,9 @@ class Projects:
         assignments = ",".join(f"{field}=?" for field in values)
         self.conn.execute(f"""UPDATE project_tasks SET {assignments},revision=revision+1
             WHERE tenant_id=? AND project_id=? AND task_id=?""", (*values.values(), self.tid, self.pid, key))
+        if action in ("govern","approve"):
+            from app.stage_views import capture
+            capture(self.ctl,"fusion" if action=="approve" else "govern",task["batchId"],self.plan)
         return self.record(action.upper(), f"{verb} · {task['title']}", taskId=key, batchId=task["batchId"],
                            previous=state, comment=comment, due=values.get("due", task["due"]),
                            assigneeId=values.get("assignee_id", task["assigneeId"]),

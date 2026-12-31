@@ -4,37 +4,52 @@ import { Pager } from "../components/RecordBrowser";
 import { WorkDrawer } from "../components/WorkDrawer";
 import { errorMessage } from "../pilot/api";
 import { count } from "../types/batches";
+import { department, relativeTime, serviceText, type LabService, type ServiceSource, type SourceRef } from "../types/course";
 import { useFlow } from "./Flow";
 import type { Column, Table } from "./model";
 import "../styles/research-table.css";
 
 export type Grid=Table & {page:number; size:number; people:number; count:number; complete:number; missing:Record<string,number>;
   dictionary:Record<string,Column>};
-type Source={table:string; line:number; source:string; batch:string; kind?:string; value?:string|number; code?:string; unit?:string; seconds?:number};
+type Source=SourceRef&LabService&{kind?:string;value?:string|number;code?:string;unit?:string;seconds?:number;serviceSource?:ServiceSource};
 type Cell={episodeId:string; personId:string; field:string; column:Column; value:string|number|null;
   reason:string; traceId:string; anchor?:Source; sources:Source[]; alternatives:Source[];candidateCount:number};
-const kinds:Record<string,string>={lab:"检验结果",treatment:"治疗执行",diagnosis:"出院主诊断",readmission:"再次入院",followup:"随访登记"};
+const kinds:Record<string,string>={lab:"检验结果",treatment:"治疗执行",diagnosis:"出院主诊断",readmission:"再次入院",followup:"随访登记",service:"科室开始"};
 const types:Record<string,string>={number:"数值",string:"文本",integer:"整数"};
 
+function Location({item:r}:{item:SourceRef}){
+  return <><p>{r.table==="增量"?"增量 · 变更序号 "+r.line+" · 回执标记":r.table+" · 第 "+count(r.line)+" 行 · 文件标记"} {r.source}</p>
+    <small>接入批次　{r.batch}</small></>;
+}
+
 function Evidence({cell:c,close}:{cell:Cell;close:()=>void}){
-  const refs=[...(c.anchor?[c.anchor]:[]),...c.sources.filter(r=>r.kind),...c.alternatives];
+  const service=!!useFlow().s.scope?.variables?.includes("service");
+  const refs=[...(c.anchor?[c.anchor]:[]),...c.sources.filter(r=>r.kind),...c.alternatives].filter(r=>service||r.kind!=="service");
   const [before,after]=c.sources.filter(r=>r.kind==="lab");
   const change=before&&after&&c.value!=null?String(after.value)+" − ("+before.value+")":"";
   return <WorkDrawer title="变量取值依据" close={close}>
     <div className="sp-stack vr-evidence">
       <div><h2>{c.column.label} · {c.field}</h2><p>{c.personId}　{c.episodeId}</p></div>
       <div className="sp-strip"><strong>{c.value===null?"缺失":String(c.value)+" "+c.column.unit}</strong>
-        {c.reason&&<span className="sp-warn">{c.reason}</span>}</div>
+        {(c.reason||c.value===null)&&<span className="sp-warn">{c.value===null&&"缺失原因 · "}{c.reason||"来源未提供原因"}</span>}</div>
       <div><strong>取值规则</strong><p>{c.column.rule}</p>
         {change&&<p>{c.field.endsWith("_pct")?"("+change+") ÷ ("+before.value+") × 100%":change} = {c.value} {c.column.unit}</p>}
       </div>
-      <strong>原始记录 · 按源表顺序定位，表头计入序号</strong>
+      <strong>原始记录 · 文件行号含表头，增量按来源变更序号定位</strong>
       {refs.map((r,i)=><div key={i} className="vr-source">
         {c.alternatives.includes(r)&&<p className="sp-warn">待核对的候选记录 · 未采用</p>}
         <div className="sp-between"><strong>{r.kind?kinds[r.kind]:"本次住院"}　{r.code}</strong>
           {r.value!=null&&<b>{r.value} {r.unit}</b>}</div>
-        {r.seconds!=null&&<p>{r.kind==="readmission"||r.kind==="followup"?"出院":"入院"}后 {Math.floor(r.seconds/3600)} 小时 {Math.floor(r.seconds%3600/60)} 分 {r.seconds%60} 秒</p>}
-        <p>{r.table} · 第 {count(r.line)} 条 · 文件标记 {r.source}</p><small>接入批次　{r.batch}</small>
+        {r.seconds!=null&&<p>{relativeTime(r.seconds,r.kind==="readmission"||r.kind==="followup"?"出院":"入院")}</p>}
+        <Location item={r}/>
+        {service&&r.kind==="lab"&&r.serviceStatus&&<div className="sp-divider">
+          <strong>采样时科室 · {serviceText(r)}</strong>
+          {r.serviceStatus==="matched"&&r.serviceSource&&r.serviceSource.code===r.service&&<>
+            <p>转科依据 · {department(r.serviceSource.code)} 自{relativeTime(r.serviceSource.seconds)}开始</p>
+            <Location item={r.serviceSource}/>
+          </>}
+          {r.serviceStatus==="matched"&&(!r.serviceSource||r.serviceSource.code!==r.service)&&<p>未返回可核对的科室开始记录。</p>}
+        </div>}
       </div>)}
       {c.candidateCount>c.alternatives.length&&<p>候选共 {count(c.candidateCount)} 条，列出前 {c.alternatives.length} 条。</p>}
       <small>追溯编号　{c.traceId} · 时间按住院相对位置展示</small>

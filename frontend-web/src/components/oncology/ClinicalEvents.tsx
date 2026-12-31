@@ -1,40 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Patient, Source, Value } from "../../types/oncology";
+import { display, eventTitle, fieldLabel, phaseName, termName } from "./terms";
+export { descriptions, display, eventTitle, fieldLabel, phaseName, termName } from "./terms";
 
-const fields: Record<string, string> = {
-  DX_DESCRIPTION: "诊断", AJCC: "AJCC", CLINICAL_GROUP: "临床分组", PATH_GROUP: "病理分组",
-  STAGE_CDM_DERIVED: "登记分期", SUMMARY: "摘要", SAMPLE_ID: "样本", SEQ_DATE: "测序相对日",
-  STOP_DATE: "结束日", SUBTYPE: "类型", AGENT: "药物", RX_INVESTIGATIVE: "研究用药",
-  FLAG_OROTOPICAL: "口服或外用", PRIOR_MED_TO_MSK: "既往用药", Treatment_TYPE: "治疗类型",
-  INFERRED_TX_PROB: "模型概率", ECOG: "ECOG", PDL1_POSITIVE: "阳性", SOURCE: "来源",
-  MMR_ABSENT: "MMR 缺失", GLEASON_SCORE: "Gleason", RESULT: "结果", LR_UNIT_MEASURE: "单位",
-  HAS_CANCER: "是否提示肿瘤", PROCEDURE_TYPE: "检查", NLP_HAS_CANCER_PROBABILITY: "模型概率",
-  TUMOR_SITE: "部位", SOURCE_SPECIFIC: "检查", PROGRESSION: "是否进展", NLP_PROGRESSION_PROBABILITY: "模型概率",
-  EXAM: "检查号", SERIES: "序列", INSTANCES: "实例", MM: "长径（mm）", PCR: "病理完全缓解",
-  RCB_CLASS: "RCB 等级", RFS_DAYS: "无复发生存天数", RFS_EVENT: "复发、进展或死亡事件",
-  SURVIVAL_DAYS: "生存随访天数", STATUS: "随访状态",
-};
-export const descriptions: Record<string, string> = {
-  Female: "女", Male: "男", Unknown: "未知", UNKNOWN: "未知", LIVING: "随访时存活", DECEASED: "死亡", LOST: "失访",
-  "Stage 1-3": "I–III 期", "Stage 4": "IV 期", Indeterminate: "无法确定",
-  Yes: "是", No: "否", Y: "是", N: "否", SAMPLE: "取样", PROCEDURE: "手术操作",
-  Chemo: "化疗", Targeted: "靶向治疗", Immuno: "免疫治疗", Investigational: "研究性治疗",
-  Never: "从不吸烟", "Former/Current Smoker": "既往或目前吸烟", "Radiation Therapy": "放射治疗",
-  "Lung Adenocarcinoma": "肺腺癌", "Lung Squamous Cell Carcinoma": "肺鳞癌",
-  "Non-Small Cell Lung Cancer": "非小细胞肺癌", "Lung Adenosquamous Carcinoma": "肺腺鳞癌",
-  "Large Cell Neuroendocrine Carcinoma": "大细胞神经内分泌癌", TripleNeg: "三阴性",
-  "Adrenal Glands": "肾上腺", Bone: "骨", "CNS/Brain": "中枢神经系统 / 脑", "Intra-Abdominal": "腹腔内",
-  Liver: "肝", Lung: "肺", "Lymph Nodes": "淋巴结", Other: "其他", Pleura: "胸膜", "Reproductive Organs": "生殖器官",
-  HRposHER2neg: "HR 阳性 / HER2 阴性", HER2pos: "HER2 阳性", Primary: "原发", Metastasis: "转移",
-};
-export const phaseName: Record<string, string> = {
-  T1: "治疗前", T2: "治疗早期", T3: "治疗中期", T4: "术前", POST: "术后", FOLLOW: "随访", NA: "阶段不明",
-};
-export function display(value: Value | undefined, field = "") {
-  if (value === undefined || value === null || value === "") return "未提供";
-  if (field === "PCR" || field === "RFS_EVENT") return value === 1 ? "是" : value === 0 ? "否" : "未确定";
-  return descriptions[String(value)] ?? String(value);
-}
 export const number = (n?: number) => n === undefined ? "—" : n.toLocaleString("zh-CN");
 
 export interface PatientProps {
@@ -45,31 +13,53 @@ export function PatientProfile({ patient: p, source }: {patient: Patient; source
   const a = p.profile;
   const breast = source.study === "ispy";
   const data = breast
-    ? [["受体分型", display(a.receptor)], ["病理完全缓解", display(a.pcr, "PCR")],
-       ["无复发生存", a.rfsDays == null ? "未提供" : a.rfsDays + " 天"], ["结局事件", display(a.rfsEvent, "RFS_EVENT")]]
-    : [["最高登记分期", display(p.stage)], ["吸烟史 · NLP", display(a.smoking)],
-       ["PD-L1 阳性史", display(a.pdL1)], ["总生存随访", a.osMonths == null ? "未提供" : Number(a.osMonths).toFixed(1) + " 个月"]];
+    ? [["受体分型", display(a.receptor, "receptor")], [fieldLabel("PCR"), display(a.pcr, "PCR")],
+       ["无复发生存时间", a.rfsDays == null ? "未提供" : a.rfsDays + " 天"], [fieldLabel("RFS_EVENT"), display(a.rfsEvent, "RFS_EVENT")]]
+    : [["最高登记分期", termName(p.stage)], ["吸烟史推断 · NLP", termName(a.smoking)],
+       ["PD-L1 阳性史", display(a.pdL1)], ["总生存随访", a.osMonths == null ? "未提供" : Number(a.osMonths).toLocaleString("zh-CN",{maximumFractionDigits:1}) + " 个月"]];
   return <>
-    <div className="onc-person-head"><strong>{p.ref}</strong><span>{display(p.sex)} · {p.ageBand} 岁</span>
-      <span>{display(p.outcome)}</span><span>{number(p.eventCount)} 条事件</span></div>
+    <div className="onc-person-head"><strong>{p.ref}</strong><span title={display(p.sex)}>{termName(p.sex)} · {p.ageBand === "未提供" ? "年龄未提供" : p.ageBand + " 岁"}</span>
+      <span title={display(p.outcome)}>{termName(p.outcome)}</span><span>{number(p.eventCount)} 条事件</span></div>
     <dl className="onc-facts">{data.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
-    {p.issues.length > 0 && <div className="onc-flags">{p.issues.map(k => <span key={k}>{source.issues[k]}</span>)}</div>}
+    {!breast&&<details className="onc-caption"><summary>基本资料依据</summary>
+      原始分期 {display(p.stage)}　吸烟史 {display(a.smoking)}　生存状态 {display(p.outcome)}　随访月数 {display(a.osMonths)}
+    </details>}
+    {breast && !p.issues.includes("NO_CLINICAL") && <p className="onc-caption">
+      {["er", "pr", "her2"].map(k => <span key={k}>{fieldLabel(k)} {display(a[k], k)}　</span>)}
+      {fieldLabel("rcb")} {display(a.rcb, "rcb")}
+    </p>}
+    {p.issues.length > 0 && <div className="onc-flags">{p.issues.map(k => <span key={k} title={k}>{source.issues[k] || k}</span>)}</div>}
     {p.issues.includes("MULTIPLE_PRIMARIES") && <p className="onc-warning">此人有多个癌种的标本。个别检查与治疗缺少癌种归属，以下按患者汇总。</p>}
     {p.issues.includes("NO_CLINICAL") && <p className="onc-warning">该影像患者没有对应临床与结局记录，不计入疗效队列。</p>}
   </>;
 }
 
-function Molecular({patient, source}: Pick<PatientProps, "patient" | "source">) {
-  return <>{patient.samples.map(s => <details key={s.id} className="onc-molecular">
-    <summary>{s.id} · {source.cohorts[s.cohort]} · {display(s.subtype)}　<span>{s.panel} · {s.mutations.length} 条变异</span></summary>
-    <p>样本类型 {display(s.type)}　原发部位 {display(s.primarySite)}　OncoTree {display(s.oncotree)}</p>
-    <p>TMB {display(s.tmb)}　MSI {display(s.msi)}　PD-L1 阳性 {display(s.pdL1)}　肿瘤纯度 {display(s.purity)}</p>
-    <div className="onc-variants">{s.mutations.map((m, i) => <span key={i}>{m[0]} {m[1]} · {m[2]}</span>)}</div>
-    <p>结构变异 {s.structural.length} 条　{s.structural.map(v => v.join(" / ")).join("、")}</p>
+type Sample = Patient["samples"][number];
+
+function sampleMatches(s: Sample, term: string) {
+  const profile = [s.id, s.panel, s.oncotree, display(s.cohort, "cohort"), display(s.subtype, "subtype"),
+    display(s.type, "type"), display(s.primarySite, "primarySite"), display(s.msi, "msi"), s.tmb, s.purity, s.pdL1];
+  if (profile.join(" ").toLowerCase().includes(term)) return true;
+  return s.mutations.some(([gene, v, kind]) => (gene+" "+v+" "+display(kind, "mutations")).toLowerCase().includes(term)) ||
+    s.structural.some(([a, b, kind]) => (a+" "+b+" "+display(kind, "structural")).toLowerCase().includes(term)) ||
+    s.copyNumber?.changes.some(([gene, code]) => (gene+" "+display(code, "copyNumber")).toLowerCase().includes(term));
+}
+
+function Molecular({samples, source}: {samples:Sample[];source:Source}) {
+  return <>{samples.map(s => <details key={s.id} className="onc-molecular">
+    <summary>样本 {s.id} · {source.cohorts[s.cohort]} · {display(s.subtype, "subtype")}　<span>测序面板 {s.panel} · {s.mutations.length} 条变异</span></summary>
+    <p>样本类型 {display(s.type, "type")}　原发部位 {display(s.primarySite, "primarySite")}　肿瘤分类代码（OncoTree）{s.oncotree}</p>
+    <p>{fieldLabel("tmb")} {display(s.tmb, "tmb")}　{fieldLabel("msi")} {display(s.msi, "msi")}
+      PD-L1 是否阳性 {display(s.pdL1)}　肿瘤纯度 {display(s.purity, "purity")}</p>
+    <div className="onc-variants">{s.mutations.map(([gene, variant, kind], i) =>
+      <span key={i}>{gene} {variant} · {display(kind, "mutations")}</span>)}</div>
+    <p>结构变异 {s.structural.length} 条</p>
+    <div className="onc-variants">{s.structural.map(([first, second, kind], i) =>
+      <span key={i}>{first} / {second} · {display(kind, "structural")}</span>)}</div>
     <p>基因区间 {number(s.segments)} 条。{s.copyNumber ?
-      <>拷贝数变化 {s.copyNumber.changes.length} 项，中性 {s.copyNumber.neutral} 项，未提供 {s.copyNumber.unavailable} 项。</> : "无拷贝数矩阵记录。"}</p>
-    {s.copyNumber?.changes.length ? <div className="onc-variants">{s.copyNumber.changes.map((pair, i) =>
-      <span key={i}>{pair.join(" × ")}</span>)}</div> : null}
+      <>拷贝数改变 {s.copyNumber.changes.length} 项，中性 {s.copyNumber.neutral} 项，未提供 {s.copyNumber.unavailable} 项。</> : "无拷贝数矩阵记录。"}</p>
+    {s.copyNumber?.changes.length ? <div className="onc-variants">{s.copyNumber.changes.map(([gene, code], i) =>
+      <span key={i}>{gene} · {display(code, "copyNumber")}</span>)}</div> : null}
   </details>)}</>;
 }
 
@@ -92,7 +82,7 @@ function Milestones({course:c, change}:{course:NonNullable<Patient["course"]>;ch
   return <section className="onc-milestones" aria-label="病程关键节点">
     <div>{steps.map(([label,day,key])=><button type="button" key={label} onClick={()=>change(key)} disabled={day===null}>
       <span>{label}</span><strong>{day===null ? "无匹配记录" : compactDay(day)}</strong></button>)}</div>
-    <p>以首份样本测序为第 0 天，负数表示更早。{c.drugsOnDay.length>0 && "首次记录用药 " + c.drugsOnDay.join("、") + "。"}
+    <p>以首份样本测序为第 0 天，负数表示更早。{c.drugsOnDay.length>0 && "首次记录用药 " + c.drugsOnDay.map(v => display(v, "AGENT")).join("、") + "。"}
       用药后共 {c.definiteDays} 个日期有明确评估。
       {c.firstProgressionDay!==null && "首次自动提示进展为 " + compactDay(c.firstProgressionDay) + "。"}</p>
   </section>;
@@ -128,18 +118,34 @@ export function ClinicalEvents(props: PatientProps & {children?: ReactNode;focus
   const anchor = useRef<HTMLElement>(null);
   const msk = source.study === "msk";
   const rows = useMemo(() => {
+    const phases = Object.keys(phaseName);
     const items = Object.entries(patient.events).flatMap(([group, vals]) => vals.map((v, idx) => ({
-      group, vals:v, target:group+"."+idx, title:source.schema[group].title,
-      at: msk ? Number(v[0]) : Object.keys(phaseName).indexOf(String(v[0])),
+      group, vals:v, target:group+"."+idx, title:eventTitle(group, source.schema[group].title),
+      at: msk ? Number(v[0]) : phases.indexOf(String(v[0])),
     })));
     return items.sort((a,b) => a.at-b.at);
   }, [patient, source, msk]);
-  const [limit, setLimit] = useState(()=>Math.max(25,rows.findIndex(r=>r.target===props.focus)+1));
-  useEffect(()=>{anchor.current?.scrollIntoView({block:"center"});},[props.focus]);
+  const targetLimit = Math.max(25, rows.findIndex(r => r.target === props.focus) + 1);
+  const [limit, setLimit] = useState(targetLimit);
+  useLayoutEffect(() => {
+    setFilter("");
+    search("");
+    setLimit(targetLimit);
+    if (!props.focus) return;
+    const frame = requestAnimationFrame(() => anchor.current?.scrollIntoView({block:"center"}));
+    return () => cancelAnimationFrame(frame);
+  }, [patient.ref, props.focus, targetLimit]);
   const change = (value: string) => { setFilter(value); setLimit(25); };
   const term=query.trim().toLowerCase();
-  const filtered = rows.filter(r => (!filter || filter === r.group) &&
-    (!term || [r.title,...r.vals.map((v,i)=>display(v,source.schema[r.group].fields[i]))].join(" ").toLowerCase().includes(term)));
+  const searchSamples = msk && !!term && !filter;
+  const matched = searchSamples ? patient.samples.filter(s => sampleMatches(s, term)) : [];
+  const filtered = rows.filter(r => {
+    if (filter && filter !== r.group) return false;
+    if (!term) return true;
+    const { fields, title } = source.schema[r.group];
+    return [r.title, title, r.target, ...r.vals.map((v, i) =>
+      [fields[i], fieldLabel(fields[i]), display(v, fields[i]), v].join(" "))].join(" ").toLowerCase().includes(term);
+  });
   return <>
     <div className="onc-row onc-360"><h2>患者 360° · 全病程</h2>
       <small>{msk&&rows.length?compactDay(rows[0].at)+" 至 "+compactDay(rows[rows.length-1].at):source.clock}</small>
@@ -147,28 +153,31 @@ export function ClinicalEvents(props: PatientProps & {children?: ReactNode;focus
     <PatientProfile patient={patient} source={source} />
     {props.children}
     {msk && <>{patient.course && <Milestones course={patient.course} change={change}/>}
-      <Molecular patient={patient} source={source} /><EventStrip rows={rows} filter={filter} change={change}/></>}
+      {!searchSamples && <Molecular samples={patient.samples} source={source} />}<EventStrip rows={rows} filter={filter} change={change}/></>}
     <div className="onc-events">
       <div className="onc-row"><h3>病程事件 <span>{number(filtered.length)}</span></h3>
-        <input type="search" aria-label="筛选本患者病程" placeholder="筛选本患者病程" maxLength={128} value={query} onChange={e=>{search(e.target.value);setLimit(25);}}/>
+        <input type="search" aria-label="筛选本患者病程" placeholder={msk ? "中文、原文、基因或编码" : "中文、原文或编码"} maxLength={128} value={query} onChange={e=>{search(e.target.value);setLimit(25);}}/>
         <select aria-label="事件类别" value={filter} onChange={e => change(e.target.value)}>
           <option value="">全部事件</option>
-          {Object.keys(patient.events).map(k => <option key={k} value={k}>{source.schema[k].title} ({patient.events[k].length})</option>)}
+          {Object.keys(patient.events).map(k => <option key={k} value={k}>{eventTitle(k, source.schema[k].title)} ({patient.events[k].length})</option>)}
         </select>
       </div>
-      <p className="onc-caption">{source.clock} {msk ? "NLP 项为原研究从报告中提取的标签。" : "无对应原片的长径记录单列保留。"}</p>
+      {matched.length > 0 && <>
+        <p className="onc-caption">另有 {matched.length} 份样本符合检索条件，展开可核对变异和原始标识。</p>
+        <Molecular samples={matched} source={source}/>
+      </>}
+      <p className="onc-caption">{source.clock} {msk ? "自然语言处理（NLP）标签由原研究从报告中提取。" : "长径按试验阶段展示。术后与随访为研究分组，未提供实际日期。"}</p>
       {filtered.slice(0,limit).map(r => {
         const keys = source.schema[r.group].fields;
-        return <article key={r.target} className="onc-event" ref={r.target===props.focus?anchor:null} aria-current={r.target===props.focus?true:undefined}>
-          <div className="onc-date" style={{borderColor:colors[r.group]}}>{msk ? compactDay(r.at) :
-            (String(r.vals[0]).startsWith("T") ? r.vals[0] + " · " : "") + phaseName[String(r.vals[0])]}</div>
-          <div className="onc-event-data"><strong>{r.title}</strong>
-            <div>{r.vals.slice(1).map((value, i) => value != null && <span key={i}>
-              <small>{fields[keys[i+1]] || keys[i+1]}</small> {display(value,keys[i+1])}</span>)}</div>
+        return <article key={r.target} data-target={r.target} className="onc-event" ref={r.target===props.focus?anchor:null} aria-current={r.target===props.focus?true:undefined}>
+          <div className="onc-date" style={{borderColor:colors[r.group]}}>{msk ? compactDay(r.at) : display(r.vals[0], "PHASE")}</div>
+          <div className="onc-event-data"><strong title={r.target}>{r.title}</strong>
+            <div>{r.vals.slice(1).map((value, i) => <span key={i}>
+              <small title={keys[i+1]}>{fieldLabel(keys[i+1])}</small> {display(value,keys[i+1])}</span>)}</div>
           </div>
         </article>;
       })}
-      {!filtered.length && <p className="onc-caption">当前筛选下没有事件。</p>}
+      {!filtered.length && !matched.length && <p className="onc-caption">当前筛选下没有事件。</p>}
       {filtered.length > limit && <button type="button" className="btn btn-sm" onClick={() => setLimit(limit+50)}>继续查看剩余 {filtered.length-limit} 条</button>}
     </div>
   </>;

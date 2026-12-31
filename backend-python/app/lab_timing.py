@@ -9,6 +9,7 @@ from pathlib import Path
 from app import file_inputs, mimic_import
 from app.batch_index import fingerprint
 from app.governance import RequestError
+from app.lab_replay import source_key
 
 
 def instant(text):
@@ -37,16 +38,67 @@ def table_for(item, extra=()):
         return "LIS"
 
 
-def originals(ctl, sources, extra=()):
+def feed_times(conn, tid, batch, source, start, end):
+    changes = conn.execute("""SELECT seq, record_key, payload FROM feed_events
+        WHERE tenant_id=? AND feed=? AND run_id=? AND seq>? AND seq<=? ORDER BY seq""",
+        (tid, source, batch, start, end))
+    # Include every change in the receipt. Only the last version of each key supplies a clock.
+    current = {}
+    digest = hashlib.sha256()
+    for seq, key, raw in changes:
+        data = json.loads(raw)
+        if key != data["record_key"]:
+            raise ValueError("增量记录主键不符")
+        digest.update(f"{seq}:{raw}\n".encode())
+        current[key] = dict(data, seq=seq)
+    return digest.hexdigest(), [r for r in current.values() if r["operation"] == "UPSERT"]
+
+
+def current_events(conn, tid, batch, source, records):
+    """原回执含已更正、撤回的旧值。只允许当前落地批次提供事件证据。"""
+    events = {r["record_key"]: r for r in records if r["domain"] == "EVENT"}
+    if not events:
+        return records
+    fields = ("visit_key", "patient_key", "event_kind", "event_code", "event_time", "event_value")
+    live = set()
+    for key, *values in conn.execute("""SELECT id,syxh,pat_id_card,kind,code,event_time,value
+            FROM raw_care_events WHERE tenant_id=? AND batch_id=?""", (tid, batch)):
+        if key not in events or values != [events[key][f] for f in fields]:
+            raise ValueError("当前科研事件与增量原件不一致")
+        live.add(key)
+    if missing := events.keys() - live:
+        latest = dict(conn.execute("""SELECT record_key,max(seq) FROM feed_events
+            WHERE tenant_id=? AND feed=? AND record_key IN (SELECT value FROM json_each(?))
+            GROUP BY record_key""", (tid, source, json.dumps(list(missing)))))
+        if any(latest.get(key, 0) <= events[key]["seq"] for key in missing):
+            raise ValueError("科研事件缺失，请核对增量来源清单")
+    return [r for r in records if r["domain"] != "EVENT" or r["record_key"] in live]
+
+
+def originals(ctl, sources, extra=(), *, only=None):
     store = ctl.db.upload_store
-    for batch, manifest in ctl.conn.execute(
-        "SELECT batch_id,manifest_json FROM import_batches WHERE tenant_id=? ORDER BY batch_id", (ctl.tid,)
+    for batch, manifest, summary in ctl.conn.execute(
+        """SELECT b.batch_id, b.manifest_json, f.summary FROM import_batches b
+        LEFT JOIN feed_runs f ON f.tenant_id=b.tenant_id AND f.run_id=b.batch_id
+        WHERE b.tenant_id=? ORDER BY b.batch_id""", (ctl.tid,)
     ):
         if batch not in sources:
             continue
+        if summary and only is None:
+            run = json.loads(summary)
+            if run.get("clockHash"):
+                digest, records = feed_times(ctl.conn, ctl.tid, batch, run["source"], run["start"], run["end"])
+                if digest != run["clockHash"]:
+                    raise ValueError("增量时刻来源与接入回执不符")
+                if "events" in extra:
+                    records = current_events(ctl.conn, ctl.tid, batch, run["source"], records)
+                else:
+                    records = [r for r in records if r["domain"] != "EVENT"]
+                yield batch, "增量", {"relativePath": digest}, json.dumps(records, ensure_ascii=False).encode()
+            continue
         for item in json.loads(manifest):
             table = table_for(item, extra)
-            if not table:
+            if not table or (only is not None and table not in only):
                 continue
             folder = store.root / ctl.tid / batch
             path = folder / item["relativePath"]
@@ -56,19 +108,22 @@ def originals(ctl, sources, extra=()):
             yield batch, table, item, store.read(path)
 
 
-def rows(table, meta, data):
+def rows(table, meta, data, line_numbers=None):
+    if table == "增量":
+        yield from json.loads(data)
+        return
     item = {"relative_path": meta["relativePath"], "size": len(data), "bytes": data}
     file_inputs.expand_tables([item])
     if table not in ("HIS", "LIS", "events"):
         yield from mimic_import._reader(item)
     else:
-        _, records = file_inputs.parse_csv(item["bytes"], meta["ext"].removesuffix(".gz"), meta["headerRow"])
+        _, records = file_inputs.parse_csv(item["bytes"], meta["ext"].removesuffix(".gz"), meta["headerRow"], line_numbers)
         for r in records:
             yield r if table=="events" else {k: r[v] for k, v in meta["fieldMapping"].items()}
 
 
 def location(batch, table, meta, i):
-    return dict(batch=batch, table=table, line=meta.get("headerRow", 1)+i+1,
+    return dict(batch=batch, table=table, line=i if table == "增量" else meta.get("headerRow", 1)+i+1,
                 source=fingerprint([batch, meta["relativePath"]])[:12])
 
 
@@ -78,10 +133,15 @@ def stay_times(ctl, files, locations=None):
            WHERE tenant_id=? AND visit_type='INPATIENT'""", (ctl.tid,))}
     stays = {}
     for batch, table, meta, data in files:
-        if table not in ("admissions", "HIS"):
+        if table not in ("admissions", "HIS", "增量"):
             continue
         for i, r in enumerate(rows(table, meta, data)):
-            if table == "admissions":
+            if table == "增量":
+                if r["domain"] != "HIS" or r["visit_type"] != "INPATIENT":
+                    continue
+                key, patient, i = r["visit_key"], r["patient_key"], r["seq"]
+                start, end = instant(r["admitted_at"]), instant(r["discharged_at"])
+            elif table == "admissions":
                 key, patient = "MIMIC_H_" + r["hadm_id"].strip(), "MIMIC_P_" + r["subject_id"].strip()
                 start, end = instant(r["admittime"]), instant(r["dischtime"])
             else:
@@ -102,35 +162,48 @@ def offsets(ctl, files, codes, stays=None, locations=None):
     if stays is None:
         stays = stay_times(ctl, files)
     labs = {r["lab_id"]: r for r in ctl.conn.execute(
-        """SELECT lab_id,source_record_id,syxh,pat_id_card,exam_date,local_code,unit,val FROM raw_labs
-           WHERE tenant_id=? AND local_code IN (SELECT value FROM json_each(?)) AND val IS NOT NULL""",
+        """SELECT lab_id,batch_id,source_record_id,syxh,pat_id_card,exam_date,local_code,unit,val,val_text FROM raw_labs
+           WHERE tenant_id=? AND local_code IN (SELECT value FROM json_each(?))""",
         (ctl.tid, json.dumps(sorted(codes))))}
     result = {}
     for batch, table, meta, data in files:
-        if table not in ("labevents", "LIS"):
+        if table not in ("labevents", "LIS", "增量"):
             continue
-        for i, r in enumerate(rows(table, meta, data)):
-            if table == "labevents":
+        lines = []
+        for i, r in enumerate(rows(table, meta, data, lines)):
+            if table == "增量":
+                code = r["item_code"]
+                if r["domain"] != "LIS" or code not in codes:
+                    continue
+                key, patient, i = r["visit_key"], r["patient_key"], r["seq"]
+                rid = source = r["record_key"]
+                when, unit, value = instant(r["sampled_at"]), r["unit"], r["result_value"]
+                text = "___" if r.get("result_kind") == "WITHHELD" else r.get("result_text") or value
+            elif table == "labevents":
                 code = r["itemid"].strip()
                 if code not in codes:
                     continue
                 key, patient = "MIMIC_H_" + r["hadm_id"].strip(), "MIMIC_P_" + r["subject_id"].strip()
                 rid, source = f"{batch}_ML{i}", "MIMIC_IV:" + r["labevent_id"].strip()
                 when, unit, value = instant(r["charttime"]), r["valueuom"], r["valuenum"]
+                text = r["value"]
             else:
                 code = r["local_code"]
                 if code not in codes:
                     continue
                 key, patient = r["syxh"], r["pat_id_card"]
-                rid, source = f"{batch}_L{meta['tableIndex']}_{i+1:03d}", ""
+                rid, source = f"{batch}_L{meta['tableIndex']}_{i+1:03d}", source_key(ctl.tid, r)
                 when, unit, value = instant(r["exam_date"]), r["unit"], r["val"]
+                text = value
             lab = labs.get(rid)
-            if (not lab or not patient or lab["local_code"] != code or lab["syxh"] != key
+            if (not lab or not patient or lab["batch_id"] != batch or lab["local_code"] != code or lab["syxh"] != key
                     or lab["source_record_id"] != source or lab["pat_id_card"] != patient
-                    or lab["unit"] != unit or lab["val"] != float(value)):
+                    or lab["unit"] != unit or (lab["val_text"] != text if lab["val"] is None else lab["val"] != float(value))):
                 continue
             if locations is not None:
                 locations[rid] = location(batch, table, meta, i)
+                if lines:
+                    locations[rid]["line"] = lines[i]
             if not when or key not in stays or patient != stays[key][0] or lab["exam_date"] != str(when.date()):
                 continue
             _, start, duration = stays[key]

@@ -4,8 +4,10 @@ import { governanceClient as api, type ResearchExport } from "../api/governanceC
 import { exportNames, releaseNames } from "../projects/model";
 import { count } from "../types/batches";
 import { useFlow } from "./Flow";
+import { deskUrl } from "../governance/model";
 import { VariableGrid } from "./VariableGrid";
-import { Contents } from "./DataTable";
+import { department } from "../types/course";
+import { Contents, LabCheck } from "./DataTable";
 import { describe, domains, eventPeriod, fields, path, population, rows, type Version } from "./model";
 
 function VersionDetails({v}:{v:Version}){
@@ -26,9 +28,12 @@ function VersionDetails({v}:{v:Version}){
     </div>
     <div>
       {v.criteria&&<p>入组　{v.cohortName} · {describe(v.criteria)}</p>}
-      {table?<p>科研变量表 · 每次住院一行 · {spec.fields.length-2} 个变量{spec.plan?.treatment&&" · 首次执行 "+spec.plan.treatment}</p>:
+      {table?<p>科研变量表 · 每次住院一行 · {spec.fields.length-2} 个变量{spec.plan?.treatment&&" · 首次执行 "+spec.plan.treatment}
+        {spec.plan?.service?(s.scope?.variables?.includes("service")?" · 采样时科室 "+department(spec.plan.service):" · 已限定采样科室"):" · 全住院检验"}</p>:
         <p>记录　{domains[spec.domain]} · {rows[spec.rows]} · {spec.period==="event"?(eventPeriod(v.criteria,spec.rows)):spec.start+" 至 "+spec.end}</p>}
       <p>字段　{spec.fields.map(k=>spec.dictionary?.[k]?.label||fields[k]||k).join("、")}</p>
+      <LabCheck review={v.delivery}/>
+      {v.batchId&&["OWNER","REVIEW"].includes(s.duty)&&spec.domain!=="study"&&<Link to={deskUrl(tid,v.batchId,"balance")}>来源批次治理对账 →</Link>}
       {v.reviewer&&<p>处理记录　{v.reviewer} · {v.comment}</p>}
       {v.sha256&&<details><summary>版本依据</summary>
         <p>批次　{v.batchId}</p><p>快照　{v.sha256}</p><p>映射依据　{v.mappings||0} 条 · 发布修订号 {v.revision}</p>
@@ -133,6 +138,7 @@ export function Delivery(){
       </select></label>
       {v&&<>
         <p>{v.selection.fields.map(f=>v.selection.dictionary?.[f]?.label||fields[f]||f).join("、")}</p>
+        <LabCheck review={v.delivery}/>
         {v.selection.domain==="analysis"&&<p>建议选择 ZIP，内含 CSV、JSONL、变量字典和逐格追溯编号。缺失值留空，诊断编码按文本读取。</p>}
         <div className="sp-grid">
           <label>格式<select name="format"><option value="zip">ZIP · 数据与清单</option>

@@ -36,6 +36,18 @@ def original(store, tid, batch):
     return True
 
 
+def isolated(conn, tid, batch):
+    # The pinned review counts include rows with a stay but no result. Never map those rows.
+    return {(code, name, unit): n for code, name, unit, n in conn.execute("""
+        SELECT json_extract(h.payload,'$.local_code'),json_extract(h.payload,'$.local_name'),
+               json_extract(h.payload,'$.unit'),count(*)
+        FROM intake_holds h JOIN raw_visits v ON v.tenant_id=h.tenant_id
+          AND v.syxh=json_extract(h.payload,'$.syxh') AND v.id_card=h.patient AND v.channel='MIMIC_IV'
+        WHERE h.tenant_id=? AND h.batch_id=? AND h.origin='RESULT' AND h.record_id GLOB 'MIMIC_IV:*'
+          AND json_extract(h.payload,'$.val') IS NULL AND json_extract(h.payload,'$.val_text')=''
+        GROUP BY 1,2,3""", (tid, batch))}
+
+
 def annotate(ctl, batches):
     """Attach the decision only to the exact, authenticated source. Never promote an old hint."""
     if not batches:
@@ -51,15 +63,19 @@ def annotate(ctl, batches):
                 continue
         except (OSError, ValueError):
             continue
+        held = isolated(ctl.conn, ctl.tid, batch)
         for rank, r in enumerate(plan, 1):
-            t = items.get((r["itemid"], r["label"], r["unit"]))
-            if not t or t["count"] != int(r["count"]) or t.get("native"):
+            key = r["itemid"], r["label"], r["unit"]
+            t = items.get(key)
+            if not t or t["count"] + held.get(key, 0) != int(r["count"]) or t.get("native"):
                 continue
             ref, code = r["reference"], r["target"]
             prior = refs.get(ref, {})
             t.pop("candidate", None)
             t["assessment"] = dict(rank=rank, category=r["category"], reason=r["reason"], reference=ref,
                                    refName=prior.get("LONG_COMMON_NAME", ""), refStatus=prior.get("STATUS", ""))
+            if key in held:
+                t["assessment"]["isolated"] = held[key]
             if code and (row := refs[code])["STATUS"] == "ACTIVE":
                 t["candidate"] = dict(editionId=EDITION, sha256=TERMS, reviewHash=DECISIONS, issuer="Regenstrief · NLM 选编",
                                       system="LOINC", version="2.83", stdCode=code, stdName=row["LONG_COMMON_NAME"],

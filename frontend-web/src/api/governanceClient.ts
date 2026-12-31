@@ -219,10 +219,10 @@ export class GovernanceApiClient {
   }
 
   async data<T>(path: "dashboard" | "intake/issues" | "intake/inspect" | "intake/propose" | "intake/review" |
-    "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/check" | "standards/catalog" | "standards/preview" |
+    "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/reports" | "records/check" | "standards/catalog" | "standards/preview" |
     "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" | "standards/assist" | "standards/trial" |
     "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
-    "feeds" | "feeds/preview" | "feeds/run" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
+    "fusion/links" | "fusion/associations" | "intake/manifest" | "intake/backlog" | "feeds" | "feeds/preview" | "feeds/run" | "feeds/reconcile" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
     "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview" | "qc/scan" | "qc/draft" | "qc/trial" | "qc/effects" | "qc/baseline" |
     "qc/builtin" | "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object, signal?: AbortSignal) {
     return (await this.requestOnlineOnly<T>("/" + path, {
@@ -359,6 +359,7 @@ export class GovernanceApiClient {
         tenantCode: String(w.tenantCode ?? ""),
         projectId: w.projectId ? String(w.projectId) : undefined,
         projectDuty: w.projectDuty ? String(w.projectDuty) : undefined,
+        available: w.available === true,
         sourceUnavailable: w.sourceUnavailable === true,
         isSample: w.isSample === true,
         oncologyStudy: w.oncologyStudy === "msk" || w.oncologyStudy === "ispy" ? w.oncologyStudy : undefined,
@@ -558,22 +559,6 @@ export class GovernanceApiClient {
     return res;
   }
 
-  async manualFusionLink(
-    episodeId: string,
-    modality: "LIS" | "EMR" | "PACS",
-    recordId: string,
-    action: "LINK" | "UNLINK",
-    note = ""
-  ): Promise<ApiEnvelope<{ episodes: MultimodalEpisode[]; orphanRecords: OrphanModalityRecord[] }>> {
-    const res = await this.requestOnlineOnly<{ episodes: MultimodalEpisode[]; orphanRecords: OrphanModalityRecord[] }>("/fusion/links", {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ episodeId, modality, recordId, action, note }),
-      });
-    await this.bootstrapFromBackend();
-    return res;
-  }
-
   async verifyOcr(payload:{episodeId:string;docId:string;text:string;revision:number;confirmed:boolean}) {
     await this.requestOnlineOnly("/qc/verify-ocr", {
       method:"POST",headers:this.headers(),body:JSON.stringify(payload),
@@ -582,12 +567,12 @@ export class GovernanceApiClient {
   }
 
   getSeriesDicomUrl(pacsId: string, sliceIndex: number): string {
-    return `${this.baseUrl}/pacs/series/${encodeURIComponent(pacsId)}/dicom?slice=${sliceIndex}&tenantId=${encodeURIComponent(this.tenantId)}`;
+    return `${this.baseUrl}/pacs/series/${encodeURIComponent(pacsId)}/preview?slice=${sliceIndex}&tenantId=${encodeURIComponent(this.tenantId)}`;
   }
 
   async getPacsSeriesViewerMetadata(pacsId: string): Promise<ApiEnvelope<PacsSeriesViewerMetadata>> {
     return this.requestOnlineOnly<PacsSeriesViewerMetadata>(
-      `/pacs/series/${encodeURIComponent(pacsId)}/metadata?tenantId=${encodeURIComponent(this.tenantId)}`,
+      `/pacs/series/${encodeURIComponent(pacsId)}/metadata?preview=1&tenantId=${encodeURIComponent(this.tenantId)}`,
       { method: "GET", headers: this.headers(false) }
     );
   }

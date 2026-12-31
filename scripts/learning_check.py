@@ -27,7 +27,7 @@ def tables(folder):
         def table(name):
             return csv.DictReader(io.StringIO(gzip.decompress(z.read(f"hosp/{name}.csv.gz")).decode()))
         names = {r["itemid"]:r["label"] for r in table("d_labitems")}
-        patients, events = {}, []
+        patients, events, keys = {}, [], set()
         with (folder/"visits.csv").open("w",newline="") as f:
             w = csv.writer(f)
             w.writerow(["syxh","patient_id","admit_date","discharge_date"])
@@ -39,13 +39,15 @@ def tables(folder):
             w.writerow(HEADERS)
             for r in table("labevents"):
                 code = r["itemid"]
-                if not r["hadm_id"] or code not in ("50912","50931","51266","50920"):
+                if not r["hadm_id"] or code not in ("50912","50931","51266","50920","50955","50873"):
                     continue
                 assert patients[r["hadm_id"]] == r["subject_id"]
-                w.writerow([r["hadm_id"],r["subject_id"],r["charttime"][:10],code,names[code],r["valuenum"],r["valueuom"]])
+                assert r["labevent_id"] and r["labevent_id"] not in keys
+                keys.add(r["labevent_id"])
+                w.writerow([r["hadm_id"],r["subject_id"],r["charttime"][:10],code,names[code],r["valuenum"] or r["value"],r["valueuom"]])
                 events.append((r["hadm_id"],code,r["valueuom"],float(r["valuenum"]) if r["valuenum"] else None))
-    assert len(patients)==275 and len(events)==5197
-    return events
+    assert len(patients)==275 and len(events)==5221
+    return [r for r in events if r[1] not in ("51266","50920")]
 
 
 def project(a, name):
@@ -101,13 +103,40 @@ class Learning(ChromeCheck):
         expect(d.get_by_text("原模板 AI 核对",exact=False)).to_have_count(4 if LOCAL else 0)
         button(d,"关闭").click()
         expect(p.locator("#intake-template")).to_have_value(template["templateId"])
-        with p.expect_response("**/ingestion/upload",timeout=50000) as res:
+        with p.expect_response("**/ingestion/prepare",timeout=50000) as res:
+            button(p,"预览接入").click()
+        preview=res.value.json()["data"]
+        with (folder/"labs.tsv").open(newline="") as file:
+            first, positions = {}, []
+            for line,row in enumerate(csv.reader(file,delimiter="\t"),1):
+                prior=first.setdefault(tuple(row),line)
+                if prior!=line:
+                    positions.append([1,line,0,1,prior])
+        assert (preview["records"],preview["held"],len(positions))==(4694,527,257)
+        assert {v["code"]:v["count"] for v in preview["gate"]["issues"] if v["level"]=="hold"}=={"RESULT":527}
+        assert preview["labReplay"]["positions"]==positions
+        group=p.get_by_role("group",name="疑似重传位置")
+        page=group.get_by_label("跳转页码")
+        expect(group.locator("p")).to_have_count(20)
+        page.fill("13")
+        page.press("Enter")
+        expect(group.locator("p")).to_have_count(17)
+        expect(group.locator("p").last).to_contain_text(f"第 {positions[-1][1]} 行")
+        p.set_viewport_size({"width":390,"height":844})
+        group.scroll_into_view_if_needed()
+        self.screen(p,"03-mobile-replay")
+        p.set_viewport_size({"width":1450,"height":960})
+        assert q("GET","/projects")["version"]==version
+        expect(button(p,"提交上传")).to_be_disabled()
+        p.get_by_label("我已核对原件，确认疑似重传的检验均为独立记录").check()
+        with p.expect_response("**/ingestion/prepare",timeout=50000) as res:
             button(p,"提交上传").click()
-        batch=res.value.json()["data"]
-        assert batch["parsedRecordCnt"]==5197 and batch["manifest"][0]["fieldMapping"]==dict(zip(TARGETS,HEADERS))
+        assert res.value.ok,res.value.status
+        batch=q("GET","/ingestion/batches/"+res.value.json()["data"]["batchId"])
+        assert batch["parsedRecordCnt"]==4694 and batch["manifest"][0]["fieldMapping"]==dict(zip(TARGETS,HEADERS))
         assert batch["manifest"][0]["templateId"]==template["templateId"]
         receipt=p.locator(".inline-banner").filter(has_text=batch["batchId"])
-        expect(receipt).to_contain_text("检验 5197",timeout=30000)
+        expect(receipt).to_contain_text("检验 4694",timeout=30000)
         receipt.scroll_into_view_if_needed()
         self.screen(p,"04-upload")
         self.go(p,"ingestion")
@@ -117,7 +146,7 @@ class Learning(ChromeCheck):
         expect(d.get_by_text("本项目已有 1 份表使用此映射",exact=True)).to_have_count(4)
         self.screen(p,"05-history")
         button(d,"关闭").click()
-        self.audit.ok("公开衍生表字段、表头请求、模板、二次识别", columns=7, suggested=4 if LOCAL else 0,
+        self.audit.ok("公开衍生表字段、表头请求、模板、二次识别", columns=7, suggested=4 if LOCAL else 0, suspected=preview["labReplay"]["suspected"],
                       rows=batch["parsedRecordCnt"],history=4,model=call.value.json()["data"]["model"])
 
 
@@ -176,21 +205,34 @@ class Learning(ChromeCheck):
 
     def reuse(self,p,review):
         q=self.audit.query
-        source=q("POST","/qc/trial",dict(base="LAB-VALUE",local="51266"))
+        source=q("POST","/qc/trial",dict(base="LAB-VALUE",local="50955"))
         item=source["item"]
-        assert item["stats"]["hits"]==264
+        assert item["stats"]["hits"]==17
         sent=q("POST","/qc/propose",dict(code=item["code"],trialId=source["trialId"],proof=item["proof"],basis=PURPOSE))
         q("POST","/qc/review",dict(**sent,decision="APPROVED",reason=PURPOSE),client=self.audit.review_b)
         url=self.base+"/research/flow?tenantId="+self.tid+"&step=govern"
         self.go(p,url)
+        button(p,"起草质控规则").click()
+        d=p.get_by_role("dialog",name="起草质控规则")
+        d.get_by_label("搜索已有规则").fill("LAB-VALUE@50955")
+        d.locator(".qd-options button").click()
+        button(d,"复用至其他原码").click()
+        d.get_by_label("新的检验原码").fill("50955")
+        expect(button(d,"试跑并核对影响")).to_be_disabled()
+        d.get_by_label("新的检验原码").fill("50873")
+        button(d,"试跑并核对影响").click()
+        trial=p.get_by_role("dialog",name="质控规则试跑")
+        expect(trial).to_contain_text("原规则 LAB-VALUE@50955")
+        expect(trial).to_contain_text("7 / 7")
+        button(trial,"关闭").click()
         button(p,"复用质控规则 · 1").click()
         d=p.get_by_role("dialog")
-        d.get_by_label("新的检验原码").fill("50920")
+        d.get_by_label("新的检验原码").fill("50873")
         self.screen(p,"06-reuse")
         button(d,"试跑新原码").click()
-        d.get_by_label("送审依据").fill("已核对空结果，按新检验原码独立试跑")
-        expect(d).to_contain_text("263 / 263")
-        expect(d).to_contain_text("LAB-VALUE@51266")
+        d.get_by_label("送审依据").fill("已核对来源遮蔽标志，按新检验原码独立试跑")
+        expect(d).to_contain_text("7 / 7")
+        expect(d).to_contain_text("LAB-VALUE@50955")
         p.set_viewport_size({"width":390,"height":844})
         self.screen(p,"07-mobile-reuse")
         button(d,"申请启用提示").click()
@@ -199,13 +241,13 @@ class Learning(ChromeCheck):
         self.go(review,url)
         review.locator(".qa-check").filter(has_text="待复核").click()
         d=review.get_by_role("dialog")
-        expect(d).to_contain_text("原规则 LAB-VALUE@51266")
+        expect(d).to_contain_text("原规则 LAB-VALUE@50955")
         d.get_by_label("审核意见").fill("已核对来源、范围与试跑命中数")
         self.screen(review,"08-approval")
         button(d,"通过并启用提示").click()
         d.wait_for(state="hidden")
         rules={t["code"]:t for t in q("GET","/qc/scan")["items"]}
-        applied=rules["LAB-VALUE@50920"]
+        applied=rules["LAB-VALUE@50873"]
         assert applied["enabled"] and applied["history"][0]["origin"]["id"]==sent["id"]
         self.audit.ok("限定原码的规则只复制条件，复核后分别生效", before=item["stats"],after=applied["stats"])
 
@@ -362,6 +404,7 @@ def main():
             try:
                 owner=ui.login("operator")
                 ui.fields(owner,folder)
+                flow.exclude(a,{"RESULT":527})
                 reviewer=ui.login("review_b")
                 ui.reuse(owner,reviewer)
                 request=ui.delivery(expected)

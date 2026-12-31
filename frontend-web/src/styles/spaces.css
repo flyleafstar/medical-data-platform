@@ -1,7 +1,4 @@
 .sp-frame {font-size:14px;color:var(--text-primary);font-variant-numeric:tabular-nums}
-.sp-frame .sidebar-brand {text-decoration:none}
-.sp-frame .nav-icon {font:12px ui-monospace,monospace;color:#98c5ca}
-.sp-frame .sp-back {margin-bottom:6px}
 .sp-frame .app-topbar {gap:12px;justify-content:space-between}
 .sp-crumb,.sp-row,.sp-between,.sp-strip {display:flex;align-items:center;gap:12px;min-width:0}
 .sp-row,.sp-between,.sp-strip {flex-wrap:wrap}
@@ -52,6 +49,9 @@
 .sp-metrics strong {font-size:23px;font-weight:600}
 .sp-frame .sp-ok {color:#16705f}
 .sp-frame .sp-warn {color:#975817}
+.sp-lab-check {margin:8px 0;overflow-wrap:anywhere;font-size:13px}
+.sp-lab-check summary {cursor:pointer;color:var(--primary)}
+.sp-lab-check details>div {max-height:244px;overflow:auto}
 .sp-frame [role=alert] {background:#fff1e8;color:#8f3615;border-radius:5px;padding:10px 14px}
 .sp-body>[role=alert] {position:sticky;top:6px;z-index:5;border:1px solid #eccab6}
 .sp-scroll {overflow:auto;max-width:100%;border:1px solid var(--border-default);border-radius:5px;max-height:480px}
@@ -68,7 +68,6 @@
 @media(max-width:820px){
   .sp-frame .app-topbar {align-items:center;flex-wrap:wrap}
   .sp-crumb {min-width:130px}
-  .sp-frame .sp-back {margin-bottom:0}
   .sp-frame .sp-body {padding-top:16px;gap:13px}
   .sp-frame .app-topbar .sp-row {align-items:center;font-size:12px}
   .sp-box {padding:16px}

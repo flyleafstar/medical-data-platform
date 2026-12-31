@@ -4,9 +4,9 @@ import { usePlatform } from "../context/PlatformContext";
 import { governanceClient as api } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import type { Filters, Overview, Patient, Source } from "../types/oncology";
-import { ClinicalEvents, display, number as fmt } from "../components/oncology/ClinicalEvents";
+import { display, termName, number as fmt } from "../components/oncology/ClinicalEvents";
 import { ImagePanel, type Gallery } from "../spaces/ImageBrowser";
-import { Imaging } from "../components/oncology/Imaging";
+import { PatientRecord } from "../components/oncology/PatientRecord";
 import { NewWorkspaceButton } from "../components/NewWorkspaceButton";
 import { SnapshotTools } from "../components/SnapshotTools";
 import { SaveCohort, StudyDatasets, StudySource } from "../components/oncology/StudyViews";
@@ -46,7 +46,7 @@ function StudyFilters({source, result, change, filters: f, busy, scoped}: {
         {Object.entries(source.stats.cohorts).map(([k,v])=><option key={k} value={k}>{source.cohorts[k]} · {fmt(v)} 人</option>)}
       </select>}
       <select value={f.subtype||""} aria-label="亚型" onChange={e => update({subtype:e.target.value})}>
-        <option value="">全部亚型</option>{result?.subtypes.map(v=><option key={v.subtype} value={v.subtype}>{display(v.subtype)} ({fmt(v.n)})</option>)}
+        <option value="">全部亚型</option>{result?.subtypes.map(v=><option key={v.subtype} value={v.subtype}>{display(v.subtype,"subtype")} ({fmt(v.n)})</option>)}
       </select>
       {isLung && <select aria-label="最高分期" value={f.stage||""} onChange={e=>update({stage:e.target.value})}>
         <option value="">全部分期</option>{["Stage 1-3","Stage 4","Unknown"].map(x=><option key={x} value={x}>{display(x)}</option>)}
@@ -72,11 +72,11 @@ function StudyFilters({source, result, change, filters: f, busy, scoped}: {
         {isLung ? <>
           <select aria-label="用药记录" value={f.agent||""} onChange={e => update({agent:e.target.value})}>
             <option value="">全部用药</option>{result?.facets.agent?.map(v=>
-              <option key={v.value} value={v.value}>{v.value} ({fmt(v.n)})</option>)}
+              <option key={v.value} value={v.value}>{display(v.value,"AGENT")} ({fmt(v.n)})</option>)}
           </select>
           <select aria-label="报告提示肿瘤部位" value={f.site||""} onChange={e => update({site:e.target.value})}>
             <option value="">全部肿瘤部位</option>{result?.facets.site?.map(v=>
-              <option key={v.value} value={v.value}>{display(v.value)} ({fmt(v.n)})</option>)}
+              <option key={v.value} value={v.value}>{display(v.value,"TUMOR_SITE")} ({fmt(v.n)})</option>)}
           </select>
           <select aria-label="性别" value={f.sex||""} onChange={e=>update({sex:e.target.value})}>
             <option value="">全部性别</option>{["Female","Male","Unknown"].map(x=><option key={x} value={x}>{display(x)}</option>)}
@@ -86,7 +86,7 @@ function StudyFilters({source, result, change, filters: f, busy, scoped}: {
             <option value="">全部病理结果</option><option value="1">病理完全缓解</option><option value="0">未达病理完全缓解</option>
           </select>
           <select aria-label="复发进展或死亡事件" value={f.rfsEvent||""} onChange={e=>update({rfsEvent:e.target.value})}>
-            <option value="">全部随访事件</option><option value="1">复发、进展或死亡</option><option value="0">随访截止无记录事件</option>
+            <option value="">全部随访事件</option><option value="1">复发、进展或死亡</option><option value="0">截至末次随访删失</option>
           </select>
         </>}
       </div>
@@ -166,7 +166,11 @@ export function OncologyPage({view}: {view:View}) {
   useEffect(()=>{
     if (!ref) {setPatient(undefined);return;}
     let active=true;
-    void read(ref).then(p=>{if(active)setPatient(p);}).catch(e=>{if(active)setError(errorMessage(e));});
+    setPatient(undefined);
+    void read(ref).then(p=>{
+      if(p.ref!==ref)throw new Error("患者范围已变化，请重新选择。");
+      if(active)setPatient(p);
+    }).catch(e=>{if(active)setError(errorMessage(e));});
     return ()=>{active=false;};
   },[read,ref]);
 
@@ -187,11 +191,13 @@ export function OncologyPage({view}: {view:View}) {
     [["total","匹配患者"],["phases","四期原片齐全"],["path","四期测量与结局"],["matched","四期原片、测量与结局"]];
   const timeline = view==="timeline";
   const pages = result ? Math.max(1,Math.ceil(result.stats.total/result.pageSize)):1;
+  const event=ref===params.get("ref")?params.get("event"):null;
+  const seriesKey=preview?sequence:ref===params.get("ref")?params.get("series")||undefined:undefined;
   const patientProps = patient && source ? {source,patient,busy} : null;
   const history=<div className="panel onc-detail" ref={detail}>
-          {patientProps && patient?.ref===ref ? <ClinicalEvents key={ref} {...patientProps} focus={ref===params.get("ref")?params.get("event"):null}>
-            {!msk && <Imaging {...patientProps} seriesKey={preview?sequence:params.get("series")||undefined} allowPixels={session.user.role!=="VIEWER"}/>}
-          </ClinicalEvents> : !error && <p role="status">正在读取患者病程…</p>}
+          {patientProps && patient?.ref===ref ? <PatientRecord key={[datasetId,split,ref,event,seriesKey].join("/")} {...patientProps}
+            focus={event} frozen={!!current?.stats.snapshot}
+            seriesKey={seriesKey} allowPixels={session.user.role!=="VIEWER"}/> : !error && <p role="status">正在读取患者病程…</p>}
         </div>;
   return <div className="onc">
     <div className="page-header">
@@ -259,9 +265,9 @@ export function OncologyPage({view}: {view:View}) {
                 if(window.matchMedia("(max-width: 1020px)").matches)detail.current?.scrollIntoView({block:"start"});
               }}>
               <span className="onc-row"><b>{p.ref}</b><small>{p.split && ({TRAIN:"训练",VAL:"验证",TEST:"测试"})[p.split]} {p.eventCount} 条</small></span>
-              <span>{display(p.subtype)} · {display(p.sex)} · {p.ageBand} 岁</span>
+              <span title={display(p.subtype,"subtype")}>{termName(p.subtype,"subtype")} · {termName(p.sex)} · {p.ageBand==="未提供"?"年龄未提供":p.ageBand+" 岁"}</span>
               <span className="onc-row">
-                {msk ? <small>{display(p.stage)}</small> : <small>{p.phases?"四期原片":"部分阶段"}</small>}
+                {msk ? <small title={display(p.stage)}>{termName(p.stage)}</small> : <small>{p.phases?"四期原片":"部分阶段"}</small>}
                 {p.path ? <em>{msk ? "用药后评估" : "测量及结局"}</em> : <small>部分记录</small>}
               </span>
             </button>)}

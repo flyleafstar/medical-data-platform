@@ -11,7 +11,7 @@ export function Fields({allowed,value,onChange}:{allowed:string[]; value:string[
   </label>)}</div>;
 }
 
-const sources:Record<string,string>={treatment:"治疗执行",diagnosis:"出院主诊断",followup:"随访与再住院"};
+const sources:Record<string,string>={treatment:"治疗执行",diagnosis:"出院主诊断",followup:"随访与再住院",service:"在科与转科记录"};
 export const empty:Scope={fields:{},start:"",end:"",department:""};
 
 export function ScopeEditor({schema,value,onChange}:{schema:Schema; value:Scope; onChange:(v:Scope)=>void}){
@@ -50,7 +50,7 @@ export function ScopeEditor({schema,value,onChange}:{schema:Schema; value:Scope;
           const next=toggle(value.variables||[],k);
           onChange({...value,variables:next.length?next:undefined});
         }}/>{label}</label>)}</div>
-      <p>仅用于按住院构建研究表。未勾选的来源不纳入，勾选后仍须审批和资料核验。</p>
+      <p>各来源分别审批和核验，供就诊详情和住院研究表使用。在科与转科记录获批后，可按采样时所在科室筛选检验。下方科室条件限定项目范围。</p>
     </>}
     {domain==="images"&&<p>如需交付脱敏 PNG，须单独勾选副本字段。原始 DICOM 不随科研版本导出。</p>}
     {study?<p>全病程专题单独立项，按研究队列取数。切换数据类型前请清空已选字段。</p>:

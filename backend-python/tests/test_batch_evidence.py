@@ -3,11 +3,12 @@ import zlib
 
 from test_incremental import VISIT, LAB
 from test_project_spaces import ProjectCase, A, VIEW, SCIENTIST
+from test_quality_coverage import QC_SCOPE
 
 
 class BatchEvidence(ProjectCase):
     def batch(self):
-        self.start()
+        self.start(scope=QC_SCOPE)
         self.grant()
         self.apply(VISIT, LAB.replace("S1", "JY_FPG"),
                    LAB.replace("2,LIS", "3,LIS").replace("L1,", "L2,").replace("S1", "S2"))
@@ -55,6 +56,69 @@ class BatchEvidence(ProjectCase):
             self.assertEqual(page["rows"][0]["current"]["value"], 0)
         self.assertEqual(self.read(key, view="rows", query="JY_FPG")["total"], 1)
         self.assertEqual(self.read(key, view="rows", query="不存在")["total"], 0)
+
+    def test_narrowing_scope_keeps_full_receipt_but_rechecks_rows_before_paging(self):
+        import json
+        from app.extraction import limits
+        from test_intake_review import request
+        from test_lab_conditions import HEAD, HIS, result
+        scope = dict(fields={"visits":["episodeId","deptName"],"labs":["localCode","valueAsNumber"]})
+        self.start(scope=scope)
+        self.grant()
+        his = HIS+"V2,P2,住院,2025-01-03,2025-01-04,外科\n"
+        outside = result(2,"11:22:00",489621).replace("V1,P1","V2,P2").replace(",S1,",",PRIVATE,")
+        held = result(3,"10:12:00",798654).replace("V1,P1","V2,P1")
+        key = self.call("/ingestion/upload",request({"his.csv":his,"lis.csv":HEAD+result(1,"09:00:00",0)+outside+held}))["batchId"]
+        report = self.read(key)
+        saved = self.save(key, report["proof"])["runId"]
+        old = self.read(key, view="rows",domain="LIS")["rows"]
+        hidden, = [r for r in old if r["current"]["value"]==489621]
+        self.assertEqual(len(old),2)
+        for guard,count in (({"department":"内科"},1),({"start":"2070-02-01"},0)):
+            with self.svc.db.session() as db:
+                db.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",(json.dumps(limits(dict(scope,**guard))),self.tid))
+            for params in ({},{"runId":saved}):
+                summary = self.read(key, **params)
+                self.assertEqual(summary["totals"]["events"],2)
+                rows = self.read(key,view="rows",domain="LIS",size=1,**params)
+                self.assertEqual(rows["total"],count)
+                self.assertNotIn(hidden["ref"],str(self.read(key,view="rows",**params)))
+                self.assertEqual(self.read(key,view="rows",query=hidden["ref"],**params)["total"],0)
+                self.assertEqual(self.read(key,view="rows",domain="HOLD",**params)["total"],0)
+                self.assertNotIn("PRIVATE",str(self.read(key,view="terms",**params)))
+                if count:
+                    current = rows["rows"][0]["current"]
+                    if params:
+                        self.assertIsNone(current)
+                    else:
+                        self.assertEqual(current["value"],0)
+                        self.assertNotIn("date",current)
+                self.read(key,view="origin",row=hidden["id"],proof=summary["proof"],status=409,**params)
+        with self.svc.db.session() as db:
+            db.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",(json.dumps(limits(dict(fields={"labs":["localCode"]}))),self.tid))
+        for row in self.read(key,view="rows",domain="LIS")["rows"]:
+            self.assertTrue({"value","date","alignment"}.isdisjoint(row["current"]))
+        self.assertEqual(self.read(key,runId=saved)["proof"],report["proof"])
+
+    def test_revoked_domain_cannot_open_live_or_retained_lab_details(self):
+        import json
+        from app.extraction import limits
+        key = self.batch()
+        proof = self.read(key)["proof"]
+        run = self.save(key,proof)["runId"]
+        row = self.read(key,view="rows",domain="LIS")["rows"][0]
+        with self.svc.db.session() as db:
+            scope = limits({"fields":{"visits":["episodeId"]}})
+            db.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",(json.dumps(scope),self.tid))
+        for params in ({},{"runId":run}):
+            self.assertEqual(self.read(key,domain="LIS",view="rows",**params)["total"],0)
+            self.assertEqual(self.read(key,domain="MEASUREMENT_LIS",view="terms",**params)["total"],0)
+            rule = next(r for r in self.read(key,**params)["rules"] if r["code"]=="STD-LAB")
+            self.assertTrue(rule["restricted"])
+            self.assertFalse(rule["inputs"] or rule["hits"] or rule["reasons"])
+            self.assertEqual(self.read(key,domain="HIS",view="rows",**params)["total"],1)
+        self.read(key,view="usage",row=row["id"],proof=self.read(key)["proof"],status=409)
+        self.assertEqual(self.read(key,runId=run)["proof"],proof)
 
     def test_scope_excludes_other_batches_in_the_same_visit(self):
         key = self.batch()
@@ -105,6 +169,53 @@ class BatchEvidence(ProjectCase):
         self.assertTrue(all(r["issues"]["STD-LAB"]["status"]=="OPEN" for r in rows))
         self.assertEqual(self.read(key)["totals"]["formal"], 2)
 
+    def test_disable_restore_builtin_preserves_grade_and_active_state_until_review(self):
+        key = self.batch()
+        code = "WS445-TIME-001"
+        for active in (True, False):
+            item, = self.call("/qc/builtin", {"code": code})["items"]
+            self.assertEqual((item["enabled"], item["severity"]), (active, "CRITICAL"))
+            change = dict(code=code, proof=item["proof"], severity="CRITICAL", basis="保留原级别核对当前批次")
+            self.call("/qc/propose", {**change, "severity": "WARNING"}, status=400)
+            request = self.call("/qc/propose", change)
+            self.call("/qc/propose", change, status=409)
+            rule = next(r for r in self.read(key)["rules"] if r["code"] == code)
+            self.assertEqual((rule["pending"], rule["kind"], rule["configured"]),
+                             (True, "正式" if active else "试跑", True))
+            self.assertEqual(rule["history"][0]["enabled"], not active)
+            self.call("/qc/review", dict(id=request["id"], decision="APPROVED", reason="已复核影响"), A)
+        current, = self.call("/qc/builtin", {"code": code})["items"]
+        self.assertEqual((current["enabled"], current["severity"], current["pending"]), (True, "CRITICAL", None))
+        self.assertEqual([r["enabled"] for r in current["history"]], [True, False])
+
+    def test_mandatory_rules_cannot_be_proposed_or_drafted(self):
+        key = self.batch()
+        locked = {r["code"] for r in self.read(key)["rules"] if r["kind"] == "强制"}
+        self.assertEqual(locked, {"IDENTITY-SPLIT", "EMR-OCR-REVIEW"})
+        for code in locked:
+            self.call("/qc/builtin", dict(code=code), status=400)
+            self.call("/qc/trial", dict(base=code), status=400)
+            self.call("/qc/propose", dict(code=code, basis="测试强制检查", proof="invalid"), status=400)
+
+    def test_quarantined_rows_prevent_disabling_their_rule(self):
+        key = self.batch()
+        code = "LOINC-UNIT-008"
+        issue = next(i for i in self.call("/qc/catalog")["qcIssues"] if i["ruleCode"] == code)
+        self.call("/qc/issues/"+issue["issueId"]+"/resolve", {"status":"QUARANTINED"})
+        item, = self.call("/qc/builtin", dict(code=code))["items"]
+        self.assertEqual(item["quarantined"], 1)
+        self.assertEqual(item["blockingEvents"], 1)
+        def blocks(batch):
+            return next(r["blockingEvents"] for r in self.read(batch)["rules"] if r["code"] == code)
+        self.assertEqual(blocks(key), 1)
+        self.call("/qc/propose", dict(code=code, proof=item["proof"], basis="隔离期间禁止停用"), status=409)
+        self.apply(LAB.replace("2,LIS", "4,LIS").replace("L1,", "L3,").replace("S1", "S3"))
+        other = next(a["id"] for a in self.board()["assets"] if a["step"] == "ingest" and a["id"] != key)
+        self.assertEqual((blocks(other), blocks(key)), (0, 1))
+        for path in ("/qc/catalog", "/bootstrap"):
+            held, = [i for i in self.call(path)["qcIssues"] if i["ruleCode"] == code]
+            self.assertEqual(held["batchId"], key)
+
     def test_history_bound_to_actor_scope_and_batch(self):
         key = self.batch()
         self.member(SCIENTIST, "RESEARCH")
@@ -128,7 +239,7 @@ class BatchEvidence(ProjectCase):
         self.read(key, runId=num, status=404)
 
     def test_workflow_records_execution_and_independent_approval(self):
-        self.prepare()
+        self.prepare(scope=QC_SCOPE)
         gid = self.board()["projects"][0]["governanceId"]
         history = self.read(gid)["history"]
         self.assertEqual([r["action"] for r in history], ["复核通过","完成治理，进入融合"])
@@ -137,8 +248,19 @@ class BatchEvidence(ProjectCase):
             self.assertEqual(self.read(gid, runId=run["id"], view="rows")["total"], 3)
 
 
-    def test_trial_approval_and_clear_keep_the_original_record(self):
+    def test_missing_conditions_cannot_be_mapped_by_code_alone(self):
         key = self.batch()
+        term = self.read(key, view="terms", domain="MEASUREMENT_LIS")["rows"][0]
+        entry = dict(key=term["key"], revision=0, basis="仅凭项目编码", stdCode="2345-7",
+                     stdName="合成检验", version="测试版")
+        self.call("/standards/submit", {"entries":[entry]}, status=409)
+        self.assertEqual(self.read(key, view="terms", group="pending")["total"], 0)
+
+    def test_trial_approval_and_clear_keep_the_original_record(self):
+        self.start()
+        self.grant()
+        second = LAB.replace("2,LIS", "3,LIS").replace("L1,", "L2,").replace("S1", "S2")
+        key = self.apply_glucose(VISIT, LAB, second)["batchId"]
         terms = self.read(key, view="terms", domain="MEASUREMENT_LIS")
         term = terms["rows"][0]["key"]
         rule = dict(action="MAP", concept="", unit="", specimen="", editionId="")
@@ -149,16 +271,15 @@ class BatchEvidence(ProjectCase):
         self.assertEqual((match["key"], match["trialRows"]), (term, 1))
         self.read(key, view="terms", trialId=trial["id"]+1, status=404)
 
-        def submit(**params):
+        def submit(clear=False):
             item = next(t for t in self.call("/standards/catalog")["items"] if t["key"] == term)
-            entry = dict(key=term, revision=item["revision"], basis="合成检验核对", **params)
-            self.call("/standards/submit", {"entries": [entry]})
+            self.submit_glucose(item, clear)
             pending, = self.read(key, view="terms", group="pending")["rows"]
             self.assertEqual(pending["key"], term)
             self.call("/standards/review", dict(entries=[dict(key=term, revision=pending["history"][-1]["id"])],
                         decision="APPROVED", reason="复核合成资料"), A)
 
-        submit(stdCode="2345-7", stdName="合成检验", version="测试版")
+        submit()
         now = self.read(key)
         applied, = now["applied"]
         self.assertEqual((applied["terms"], applied["rows"]), (1, 1))
@@ -171,7 +292,7 @@ class BatchEvidence(ProjectCase):
         self.assertEqual(self.read(key, view="rows", rule="STD-LAB", group="before")["total"], 2)
         self.read(key, view="rows", rule="LAB-UNIT", group="before", status=400)
         num = self.save(key, now["proof"])["runId"]
-        submit(action="CLEAR")
+        submit(clear=True)
         self.assertEqual(self.read(key, view="rows", group="mapped")["total"], 0)
         old, = self.read(key, runId=num, view="rows", group="mapped")["rows"]
         self.assertEqual(old["id"], row["id"])

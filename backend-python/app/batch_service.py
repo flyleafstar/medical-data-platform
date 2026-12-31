@@ -60,8 +60,9 @@ class Catalog:
                 detail = json.loads(r[4])
                 self.logs[r[0]].append({"action": r[1], "operator": r[2], "date": r[3], "detail": detail.get("detail", "")})
         # Derive defaults from actual records. Never insert synthetic imports or approvals on a read.
-        linked = dict(index.rows("""SELECT batch_id,sum(count) FROM intake_decisions
-            WHERE tenant_id=? AND status='LINKED' GROUP BY batch_id"""))
+        linked = dict(index.rows("""SELECT h.batch_id,count(*) FROM intake_holds h
+            JOIN intake_decisions d ON h.tenant_id=d.tenant_id AND h.decision=d.id
+            WHERE h.tenant_id=? AND d.status='LINKED' GROUP BY h.batch_id"""))
         for key, r in index.imports.items():
             raw = {"files": r["file_count"], "records": r["parsed_record_cnt"], **index.metrics[key]}
             raw["records"] += linked.get(key,0)
@@ -206,7 +207,7 @@ class Catalog:
             row["archived"] = action == "archive"
             detail = "保留来源和历史版本" if row["archived"] else "恢复目录项"
         result = self.save(row, spec, action.upper(), detail)
-        if self.ctl.space and action == "archive":
+        if self.ctl.space and action in ("archive","restore"):
             from app.version_release import recheck
             recheck(self.ctl)
         return result
@@ -296,11 +297,59 @@ class Catalog:
         return self.add(result["datasetId"], "dataset", name, [key], parent["sources"], ctl.actor.name, now_str(),
                         refs=refs, version=tag, cohort=parent["cohort"])
 
+    def visible(self, row, refs):
+        """仅裁剪临床项目的读取结果，保留目录中的治理成员、签名和原始批次账。"""
+        if not self.ctl.space or self.ctl.oncology:
+            return None
+        from app.project_access import quality_view
+        from app.quality_checks import DETAILS, IDENTIFIER
+        x = self.index
+        view = quality_view(self.ctl, x.state)
+        batches = {b for b in row["sources"] if b in self.items and not self.items[b]["inactive"]}
+        sources, issues = {}, []
+        people, images = set(), set()
+        by_ref = defaultdict(list)
+        for issue in view["qcIssues"]:
+            if issue.get("termKey"):
+                by_ref[issue["episodeId"]].append(issue)
+        for ep in view["episodes"]:
+            ref = ep["episodeId"]
+            if ref not in refs:
+                continue
+            # 同一次就诊的其他批次可能仅有窗外检验，不能沿用整次就诊的来源集合。
+            own = ep["_hasVisit"] and ep["batchId"] in batches
+            seen = {ep["batchId"]} if own else set()
+            records = {("HIS",ref)} if own else set()
+            for domain,group in (*DETAILS.items(), ("PATH","sourceImages")):
+                for item in ep[group]:
+                    key = item[IDENTIFIER[domain]]
+                    batch = x.slide_sources.get(key) if domain=="PATH" else item["batchId"]
+                    if batch in batches:
+                        seen.add(batch)
+                        if ref in by_ref:
+                            records.add((domain,key))
+                        if domain=="PACS":
+                            images.add("DEID_"+key)
+            if not seen:
+                continue
+            sources[ref] = seen
+            if ep["personId"] and not ep["_independent"] and not ep.get("identityPending"):
+                people.add(ep["personId"])
+            issues.extend(i for i in by_ref.get(ref, ()) if (i["modalitiesInvolved"],i["recordKey"]) in records)
+        return dict(sources=sources, issues=issues, persons=sorted(people),
+                    dicom=[d["recordId"] for d in view["dicomDeidRecords"] if d["recordId"] in images],
+                    orphans=[o["recordId"] for o in view["orphanRecords"] if o["batchId"] in batches])
+
     def detail(self, body):
         row = self.find(body.get("id"), {"ingest", "govern", "dataset"}, active=False)
         key, x = row["id"], self.index
         scope = option(body, "filter", ("", "blocked", "flagged", "passed"))
         refs = self.refs[key]
+        sources = x.sources
+        if visible := self.visible(row,refs):
+            sources = visible["sources"]
+            refs = set(sources)
+        # 可见就诊仍按整次治理结论筛选，隐藏部分明细不能消除已有阻断或提示。
         if scope == "blocked":
             refs = refs - x.valid
         elif scope == "flagged":
@@ -310,7 +359,7 @@ class Catalog:
         query = required_text(body, "query", 0, 120).casefold() if "query" in body else ""
         page = page_of(sorted(r for r in refs if query in r.casefold()), body)
         page["rows"] = [{"ref": r, "pass": r in x.valid, "flagged": r in x.flagged,
-                         "sources": sorted(x.sources[r])} for r in page["rows"]]
+                         "sources": sorted(sources[r])} for r in page["rows"]]
         return page
 
 
@@ -342,6 +391,19 @@ def route(ctl, route, body):
         refs = catalog.refs[row["id"]]
         if project and project["reference_id"]:
             refs = refs & catalog.refs.get(project["reference_id"], set())
+        visible = catalog.visible(row,refs)
+        issues = visible["issues"] if visible else idx.state["qcIssues"]
+        if "termKey" in body:
+            term = required_text(body, "termKey")
+            issue = next((i for i in issues if i.get("termKey") == term
+                          and i["episodeId"] in refs and ("ruleCode" not in body or i["ruleCode"] == body["ruleCode"])), None)
+            if not issue:
+                raise RequestError(404, "当前批次未找到对应的质控工单，请返回核对")
+            return {"id": key, "termKey": term, "ruleCode": issue["ruleCode"]}
+        if visible:
+            sources = {b for group in visible["sources"].values() for b in group}
+            return dict(id=key,name=row["name"],refs=sorted(visible["sources"]),persons=visible["persons"],
+                        dicom=visible["dicom"],orphans=visible["orphans"],sources=[b for b in row["sources"] if b in sources])
         images = {s["imageOccurrenceId"] for ref in refs for s in idx.cases[ref]["pacsSeriesList"]}
         return {"id": row["id"], "name": row["name"], "refs": sorted(refs),
                 "persons": sorted({idx.cases[r]["personId"] for r in refs}),

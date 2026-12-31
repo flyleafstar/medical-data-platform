@@ -81,6 +81,7 @@ def compare(ctl, t, confirmed):
     data, codes = pair
     context = {"key": t["key"], "revision": t["revision"], "codes": codes, "expected": t.get("candidate", {}).get("stdCode")}
     if discover:
+        context.update(conditionProof=t["conditionProof"], reviewRows=t["count"])
         context["supported"] = sorted(lib.anchors(t["rawName"], data["specimen"], lib.dictionary()).intersection(codes.values()))
     return model.job(ctl.tid, "discover" if discover else "compare", COMPARE, data, context, confirmed)
 
@@ -139,11 +140,12 @@ def parse_rule(value, text):
 
 
 def finish(ctl, task, answer):
+    ctx = task.get("context", {})
     if "skip" in task:
         result = {"status": "HOLD", "message": task["skip"], "called": False}
         target = task["key"]
     else:
-        ctx, v = task["context"], answer.get("value", {})
+        v = answer.get("value", {})
         target = ctx.get("key", ctl.tid)
         result = {"status": "HOLD", "message": answer.get("error", "回答超出允许范围，请手工选条件"),
                   "mode": task["mode"], "model": task["model"], "called": "value" in answer}
@@ -164,9 +166,10 @@ def finish(ctl, task, answer):
                 result["message"] = REASONS[v["reason"]]
             else:
                 result["message"] = "模型与词典核对结果不一致，保留人工核实"
-    if run := task.get("context", {}).get("runId"):
+    if run := ctx.get("runId"):
         result["mappingRunId"] = run
-    log = ctl.audit("MAPPING_ASSIST", target, {**result, "revision": task.get("context", {}).get("revision")})
+    evidence = {k: ctx[k] for k in ("conditionProof", "reviewRows") if k in ctx}
+    log = ctl.audit("MAPPING_ASSIST", target, {**result, **evidence, "revision": ctx.get("revision")})
     if run:
         result["comparisonId"] = log["auditId"]
     if result["status"] == "SUGGEST":

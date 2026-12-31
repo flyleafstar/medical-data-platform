@@ -28,7 +28,7 @@ class MappingRuns(spaces.ProjectCase):
         self.addCleanup(predict.stop)
         def term(n, raw):
             return extended(GLU.replace("2,LIS",f"{n},LIS").replace("L1,",f"L{n},").replace("X1,",f"X{n},")
-                            .replace("葡萄糖",raw),"血清")
+                            .replace("葡萄糖",raw),"血清","己糖激酶法")
         self.apply(extended(VISIT),term(2,"葡萄糖"),term(3,"葡萄糖测定"),term(4,"空腹葡萄糖"))
         self.keys=[t["key"] for t in self.terms()]
 
@@ -152,7 +152,7 @@ class MappingRuns(spaces.ProjectCase):
         self.assertEqual(saved["items"][0]["reference"]["stdCode"],"2345-7")
         self.step(saved,status=409)
         self.assertEqual(self.predict.call_count,1)
-        self.apply(extended(GLU.replace("2,LIS","5,LIS").replace("L1,","L5,"),"血清"))
+        self.apply(extended(GLU.replace("2,LIS","5,LIS").replace("L1,","L5,"),"血清","己糖激酶法"))
         self.assertTrue(self.call("/standards/batch/view",{"id":run["id"]})["stale"])
 
     def test_approval_rechecks_sources_after_submit(self):
@@ -164,3 +164,22 @@ class MappingRuns(spaces.ProjectCase):
             conn.execute("UPDATE raw_labs SET local_code='X2' WHERE tenant_id=? AND local_code='X4'",(self.tid,))
         self.call("/standards/review",review,A,409)
         self.call("/standards/review",{**review,"decision":"REJECTED"},A)
+
+    def test_alias_advice_expires_on_supported_method_change(self):
+        alias = self.terms()[1]
+        body = dict(key=alias["key"], revision=alias["revision"])
+        advice = self.call("/standards/assist", dict(body, confirmed=True))
+        proposal = dict(**body, **advice["suggestion"], basis="本地检验目录复核过的独立依据")
+        with self.svc.db.session() as conn:
+            updated = conn.execute("""UPDATE feed_events SET payload=json_set(payload,'$.method',?)
+                WHERE tenant_id=? AND json_extract(payload,'$.item_code')=?""",
+                ("葡萄糖氧化酶法", self.tid, alias["localCode"]))
+            self.assertEqual(updated.rowcount, 1)
+        current = self.terms()[1]
+        self.assertEqual(current["key"], alias["key"])
+        self.assertNotEqual(current["conditionProof"], alias["conditionProof"])
+        self.assertTrue(current["alternatives"])
+        self.call("/standards/submit", dict(entries=[proposal]), status=409)
+        self.assertNotIn("pending", self.terms()[1])
+        fresh = self.call("/standards/assist", dict(body, confirmed=True))
+        self.call("/standards/submit", dict(entries=[{**proposal, **fresh["suggestion"]}]))

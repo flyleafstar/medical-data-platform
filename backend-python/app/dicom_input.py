@@ -209,9 +209,15 @@ def volume_geometry(group):
     return {"sourcePlane": plane, "spacingBetweenSlices": round(spacing, 6)}
 
 
-def _render_frame(ds, frame):
+def _render_frame(ds, frame, tenant=""):
     """Build a display-only uncompressed frame. Never overwrite or export the original."""
     arr = _pixels(ds, frame)
+    if tenant:
+        from app.asset_events import remap_uid
+        for tag in ("SOPInstanceUID","StudyInstanceUID","SeriesInstanceUID","FrameOfReferenceUID"):
+            if ds.get(tag):
+                setattr(ds, tag, remap_uid(str(ds.get(tag)), tenant))
+        ds.pop("RescaleType", None)
     meta = FileMetaDataset()
     meta.TransferSyntaxUID = ExplicitVRLittleEndian
     meta.MediaStorageSOPClassUID = SecondaryCaptureImageStorage
@@ -249,7 +255,7 @@ def _render_frame(ds, frame):
     return buf.getvalue()
 
 
-def indexed_frame(db, tid, series, index, *, uncompressed=False):
+def indexed_frame(db, tid, series, index, *, uncompressed=False, preview=False):
     if not 1 <= index <= series["slice_count"]:
         raise ValueError("影像帧编号超出当前序列范围")
     for rel, count in json.loads(series["frame_index_json"]):
@@ -260,7 +266,7 @@ def indexed_frame(db, tid, series, index, *, uncompressed=False):
         if not path or not path.is_file():
             raise ValueError("影像原件缺失，请核对配套备份")
         raw = db.upload_store.read(path)
-        if count == 1 and not uncompressed and raw[128:132] == b"DICM":
+        if count == 1 and not preview and not uncompressed and raw[128:132] == b"DICM":
             return raw
-        return _render_frame(_read(raw), index - 1)
+        return _render_frame(_read(raw), index - 1, tid if preview else "")
     raise ValueError("影像帧索引不完整")

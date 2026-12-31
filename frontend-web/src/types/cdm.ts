@@ -3,6 +3,8 @@
  * 严格对齐后端达梦 DM8 与 Apache Doris (WS/T 445 + OMOP MI-CDM) 的前端核心领域契约
  */
 
+import type { Course, LabService } from "./course";
+
 export type ModalityDomain = "HIS" | "LIS" | "EMR" | "PACS" | "PATHOLOGY";
 
 export type IngestionChannel = "MIDDLE_PLATFORM" | "DB_READONLY_REPLICA" | "OFFLINE_PACKAGE_ZIP";
@@ -12,6 +14,10 @@ export type PipelineStage = "STAGED" | "DEIDENTIFIED" | "BLOCKED" | "CLEANED" | 
 
 export interface DicomSeriesOccurrence {
   batchId?: string;
+  imageSheetAvailable?: boolean;
+  reportAvailable?: boolean;
+  modalityLabel?: string;
+  bodyPartLabel?: string;
   mappingRevision?: number;
   standardVersion?: string;
   standardEdition?: string;
@@ -38,8 +44,10 @@ export interface DicomSeriesOccurrence {
   alignmentSource?: string;
 }
 
-export interface LisMeasurementDetail {
+export interface LisMeasurementDetail extends LabService {
+  sampleSeconds?: number;
   batchId?: string;
+  reportAvailable?: boolean;
   mappingRevision?: number;
   standardVersion?: string;
   standardEdition?: string;
@@ -50,6 +58,8 @@ export interface LisMeasurementDetail {
   loincCode: string;
   loincStdName: string;
   localItemName: string;
+  displayName?: string;
+  displayValue?: string;
   valueAsNumber: number | null;
   valueAsConcept: string | null;
   resultTextWithheld?: boolean;
@@ -64,6 +74,8 @@ export interface LisMeasurementDetail {
 
 export interface EmrStructuredNote {
   batchId?: string;
+  reportAvailable?: boolean;
+  noteLabel?: string;
   noteChunkId: string;
   docDateShifted?: string;
   noteDomain: "EMR_PDF_OCR" | "EMR_NOTE" | "EMR_ADMIT" | "EMR_DISCHARGE" | "EMR_SURGERY" | "PACS_REPORT" | "PATHOLOGY_REPORT";
@@ -92,7 +104,16 @@ export interface EpisodeLineageNode {
 }
 
 export interface MultimodalEpisode {
+  course?: Course;
+  sourceIcd?: [string, string];
   episodeId: string;
+  independent?: boolean;
+  identityPending?: boolean;
+  diagnosisLabel?: string;
+  deptLabel?: string;
+  reportDomains?: import("../spaces/reportLink").Domain[];
+  snapshotId?: string;
+  sourceDatasetId?: string;
   personId: string;
   visitOccurrenceId: string;
   episodeCategory: string;
@@ -219,6 +240,7 @@ export interface ImportBatchRecord {
   };
   mimic?: {
     admissions: number; labRows: number; linkedLabs: number; noAdmissionId: number; unmatchedVisit: number;
+    unmatchedInvalid?: number;
   };
   createdBy: string;
   createdAt: string;
@@ -366,6 +388,10 @@ export interface QcIssueRecord {
   rawConflictSnapshot: string;
   suggestedOperator: string;
   status: "OPEN" | "AUTO_CLEANED" | "MANUAL_FIXED" | "QUARANTINED";
+  canReview?: boolean;
+  batchId?: string;
+  detached?: boolean;
+  reviewState?: "READY" | "SELF" | "UNVERIFIED" | "FORBIDDEN";
   resolvedBy?: string;
   resolvedAt?: string;
 }
@@ -443,6 +469,8 @@ export interface WorkspaceTenant {
   imaging?: {series:number; stored:number; slides:number};
   projectId?: string;
   projectDuty?: string;
+  projectStudy?: boolean;
+  available?: boolean;
   oncologyStudy?: "msk" | "ispy";
   isSample?: boolean;
   sourceUnavailable?: boolean;

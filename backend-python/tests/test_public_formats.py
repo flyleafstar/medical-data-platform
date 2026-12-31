@@ -159,9 +159,12 @@ class OfflineFormats(unittest.TestCase):
         self.upload({"his.csv.gz": gzip.compress(visits.encode("gb18030")),
                      "lis.tsv.gz": gzip.compress(labs.encode("utf-16"))})
         state = self.state()
-        self.assertEqual(len(state["orphanRecords"]), 1)
-        self.assertEqual(len(state["orphanRecords"][0]["candidateEpisodeIds"]), 2)
-        self.assertEqual(sum(ep["lisMetricCount"] for ep in state["episodes"]), 1)
+        self.assertEqual([len(o["candidateEpisodeIds"]) for o in state["orphanRecords"]], [2, 2])
+        self.assertEqual(sum(ep["lisMetricCount"] for ep in state["episodes"]), 0)
+        with self.db.session() as db:
+            values = [db.execute("SELECT val FROM raw_labs WHERE tenant_id=? AND lab_id=?",
+                                 (self.tid, o["recordId"])).fetchone()[0] for o in state["orphanRecords"]]
+        self.assertCountEqual(values, [-2, 3.5])
         self.assertFalse(any(ep["primaryIcd10Code"] for ep in state["episodes"]))
         self.assertIn("右肺上叶未见异常", [ep["primaryIcd10Name"] for ep in state["episodes"]])
 
@@ -197,16 +200,37 @@ class OfflineFormats(unittest.TestCase):
         self.assertFalse(any(f.is_file() for f in self.db.uploads_root.rglob("*")))
 
     def test_multiple_notes_one_visit_preserves_each_source(self):
+        header = "syxh,patient_id,doc_date,raw_text\nV01,P01,2025-01-01,"
+        self.upload({
+            "his.csv": HIS,
+            "first.csv": header + "𠀀初次复核，第二次复核",
+            "second.csv": header + "本次报告",
+            "third.csv": header + "记录正文",
+        })
+        ep, = self.state()["episodes"]
+        notes = ep["emrNotes"]
+        self.assertEqual(len({n["noteChunkId"] for n in notes}),3)
+        self.assertEqual({n["deidCleanText"] for n in notes}, {"𠀀初次复核，第二次复核", "本次报告", "记录正文"})
+        self.assert_no_task_table()
+
+    def test_loose_notes_preserve_text_without_claiming_a_visit_by_filename(self):
         self.upload({
             "his.csv": HIS, "V01_01.txt": "𠀀初次复核，第二次复核",
             "V01_02.json": json.dumps({"resourceType": "DiagnosticReport", "text": {"div": "<div>本次报告</div>"}}),
             "V01_03.xml": '<ClinicalDocument><id>非正文</id><structuredBody><section><text>记录正文</text>'
                           '</section></structuredBody></ClinicalDocument>',
         })
-        ep, = self.state()["episodes"]
-        notes = ep["emrNotes"]
-        self.assertEqual(len({n["noteChunkId"] for n in notes}),3)
-        self.assertEqual({n["deidCleanText"] for n in notes}, {"𠀀初次复核，第二次复核", "本次报告", "记录正文"})
+        state = self.state()
+        ep, = state["episodes"]
+        self.assertEqual(ep["emrNotes"], [])
+        with self.db.session() as conn:
+            rows = conn.execute("""SELECT doc_id, syxh, pat_id_card, storage_rel_path, raw_text
+                FROM raw_emr_docs WHERE tenant_id=?""", (self.tid,)).fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all((r["syxh"], r["pat_id_card"]) == ("", "") for r in rows))
+        self.assertEqual({r["storage_rel_path"]: r["raw_text"] for r in rows}, {
+            "V01_01.txt": "𠀀初次复核，第二次复核", "V01_02.json": "本次报告", "V01_03.xml": "记录正文"})
+        self.assertCountEqual([r["recordId"] for r in state["orphanRecords"]], [r["doc_id"] for r in rows])
         self.assert_no_task_table()
 
     def test_archive_name_cannot_attach_anonymous_files(self):

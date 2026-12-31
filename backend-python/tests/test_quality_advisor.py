@@ -189,10 +189,9 @@ class Advisor(spaces.ProjectCase):
         self.grant()
         visit = VISIT.replace("1,HIS","3,HIS").replace("V1","V2").replace("P1","P2")
         lab = LAB.replace("2,LIS","4,LIS").replace("L1","L2").replace("V1","V2").replace("P1","P2").replace("S1","S2")
-        self.apply(VISIT, LAB, visit, lab)
+        self.apply_glucose(VISIT, LAB, visit, lab)
         term = next(t for t in self.call("/standards/catalog")["items"] if t["localCode"]=="S2")
-        self.call("/standards/submit", dict(entries=[dict(key=term["key"], revision=0, stdCode="2345-7",
-            stdName="合成检验",version="模拟",basis="合成映射测试")]))
+        self.submit_glucose(term)
         term = next(t for t in self.call("/standards/catalog")["items"] if t["localCode"]=="S2")
         self.call("/standards/review",dict(entries=[dict(key=term["key"],revision=term["revision"])],
                   decision="APPROVED",reason="独立核实合成词条"),A)

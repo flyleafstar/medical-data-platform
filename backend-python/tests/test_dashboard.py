@@ -1,9 +1,146 @@
 """首页按会话、工作空间和批次隔离，抽查明细和权限变化。"""
+from datetime import date, timedelta
 from unittest.mock import patch
+from app.crypto_utils import compute_patient_empi
 from app.fusion_service import compute_tenant_multimodal_state
 from test_incremental import VISIT, LAB
+from test_intake_review import PATH, request
+from test_s2_course import EmptyCourseCase, fresh
 import test_oncology
-from test_project_spaces import A, CRITERIA, OP, PICK, VIEW, SCIENTIST, ProjectCase
+from test_project_spaces import A, CRITERIA, FIELDS, OP, PICK, VIEW, SCIENTIST, ProjectCase
+from test_research_governance import EMPTY
+
+
+LAB_SCOPE = {"fields":{"visits":["episodeId"], "labs":[*FIELDS,"localItemName","loincCode","loincStdName"]}}
+
+
+class ScopedDashboard(EmptyCourseCase):
+    def test_batch_members_and_sources_match_visible_records_before_paging(self):
+        from app.identity import episode_id
+        from test_batches import ref
+        day = date(2045,6,1)
+        self.start(fresh(),scope=dict(LAB_SCOPE,department="CARD",start=str(day),end=str(day)))
+        self.grant()
+
+        def add(name,rows):
+            data = request({name:"\n".join(rows)},profile="general")
+            proof = self.call(PATH,data)["proof"]
+            return self.call(PATH,dict(data,mode="commit",proof=proof))["batchId"]
+
+        rows = ["syxh,id_card,dept_name,admit_date,discharge_date"]
+        keys = []
+        for dept,offset in (("CARD",0),("CARD",0),("OTHER",0),("CARD",1)):
+            key,person = fresh(),fresh()
+            origin = day + timedelta(days=offset-compute_patient_empi(person,self.tid)[2])
+            keys.append((key,person,origin))
+            rows.append(f"{key},{person},{dept},{origin},{origin+timedelta(days=2)}")
+        his = add("his.csv",rows)
+        key,person,origin = keys[0]
+        outside = add("labs.csv",["source_record_id,syxh,pat_id_card,exam_date,local_code,local_name,val,unit",
+                                 f"{fresh()},{key},{person},{origin+timedelta(days=1)},S,合成,1,mg/dL"])
+        # 唯一阻断来自窗外那条检验。治理标志保留，来源与工单仍不可见。
+        with self.svc.db.session() as db:
+            db.execute("""INSERT INTO qc_rules VALUES('STD-LAB',?,'LIS','合成','空编码','LOCAL','','',
+                'CRITICAL',1,?)""",(self.tid,str(day)))
+            issue, = [i for i in compute_tenant_multimodal_state(db,self.tid)["qcIssues"] if i["ruleCode"]=="STD-LAB"]
+        b = self.board()
+        self.act("bind",sources=[ref(a) for a in b["assets"] if a["step"]=="ingest"],version=b["version"])
+        before = self.board()["projects"][0]
+        gid = before["governanceId"]
+        expected = sorted(episode_id(self.tid,k) for k,_,_ in keys[:2])
+        for batch in (his,gid):
+            for page,member in enumerate(expected,1):
+                d = self.call("/batches/detail",dict(id=batch,size=1,page=page))
+                self.assertEqual(d["total"],2)
+                self.assertEqual([(r["ref"],r["sources"]) for r in d["rows"]],[(member,[his])])
+            hidden = episode_id(self.tid,keys[2][0])
+            self.assertEqual(self.call("/batches/detail",dict(id=batch,query=hidden))["total"],0)
+            for mode in ("blocked","flagged"):
+                row, = self.call("/batches/detail",dict(id=batch,filter=mode))["rows"]
+                self.assertEqual(row,{"ref":episode_id(self.tid,key),"pass":False,"flagged":True,"sources":[his]})
+        self.assertEqual(self.call("/batches/detail",dict(id=outside))["total"],0)
+        for params in (dict(id=gid),dict(projectId=self.pid)):
+            scope = self.call("/batches/scope",params,A)
+            self.assertEqual((scope["refs"],scope["sources"]),(expected,[his]))
+            self.call("/batches/scope",dict(params,termKey=issue["termKey"]),A,404)
+        self.assertEqual(before,self.board()["projects"][0])
+
+    def test_reviews_follow_visible_series_and_refresh_on_another_batch(self):
+        from test_s3_media import dicom, uid
+        fields = {"images":["episodeId","modalityCode","instanceSliceCount"]}
+        self.start(fresh(),scope=dict(fields=fields,department="CARD"))
+        self.grant()
+        day = "2041-06-07"
+        for dept in ("CARD","OTHER"):
+            visit, patient, study = fresh(), fresh(), uid()
+            body = request({
+                "his.csv": "syxh,id_card,dept_name,admit_date,discharge_date\n"
+                           f"{visit},{patient},{dept},{day},{day}\n",
+                "pacs.csv": "visit_id,patient_id,study_date,study_uid,modality,body_part,slice_count\n"
+                            f"{visit},{patient},{day},{study},OT,CHEST,1\n",
+                "capture.dcm": dicom(patient,study,day,1),
+            },profile="general")
+            pre = self.call(PATH,body)
+            batch = self.call(PATH,dict(body,mode="commit",proof=pre["proof"]))["batchId"]
+            with self.svc.db.session() as db:
+                db.execute("""INSERT INTO pixel_jobs(id,tenant_id,pacs_id,author,status,created)
+                    SELECT ?,tenant_id,pacs_id,?,'PENDING',? FROM raw_pacs_series
+                    WHERE tenant_id=? AND batch_id=?""",(fresh(),fresh(),day,self.tid,batch))
+                db.execute("""INSERT INTO asset_decisions(tenant_id,batch_id,asset,target,digest,basis,author,created)
+                    VALUES(?,?,?,?,?,?,?,?)""",(self.tid,batch,fresh(),fresh(),fresh(),"合成",fresh(),day))
+            visible = int(dept=="CARD")
+            for params in ({},dict(stage="intake",stageBatch=batch),dict(batchId=batch)):
+                page = self.call("/dashboard",dict(params,view="series"),A)
+                total = visible if params else 1
+                self.assertEqual(page["table"]["total"],total)
+                self.assertEqual(page["counts"].get("series",0),total)
+                if "batchId" not in params:
+                    workflow = page["workflow"]
+                    self.assertEqual(workflow["pixelReviews"],total)
+                    self.assertEqual(workflow["associationReviews"],0)
+                    self.assertEqual(workflow["reviewCount"],total)
+
+    def test_project_and_batch_hide_unprovable_records_and_keep_visible_reviews(self):
+        import json
+        day = date(2041, 7, 17)
+        self.start(fresh(), scope=LAB_SCOPE)
+        self.grant()
+        his = ["syxh,id_card,dept_name,admit_date,discharge_date"]
+        header = "source_record_id,syxh,pat_id_card,exam_date,local_code,local_name,val,unit"
+        labs = [header]
+        for dept in ("CARD", "OTHER"):
+            visit, patient = fresh(), fresh()
+            origin = day - timedelta(days=compute_patient_empi(patient, self.tid)[2])
+            his.append(f"{visit},{patient},{dept},{origin},{origin + timedelta(days=1)}")
+            for offset in (0, 1):
+                labs.append(f"{fresh()},{visit},{patient},{origin + timedelta(days=offset)},S,合成检验,0,mg/dL")
+        labs.append(f"{fresh()},,{fresh()},{day},U,待复核,1,mg/dL")
+        body = request({"his.csv":"\n".join(his), "lis.csv":"\n".join(labs)},profile="general",gateMode="isolate")
+        pre = self.call(PATH,body)
+        batch = self.call(PATH,dict(body,mode="commit",proof=pre["proof"]))["batchId"]
+        # 同科且平移日期合规的更正仍可复核，另一科、窗外以及缺就诊依据的不能计入。
+        for lab in labs[1:4]:
+            change = request({"change.csv":header+"\n"+lab.replace(",0,mg",",2,mg")})
+            preview = self.call(PATH,dict(change,mode="correctionPreview"))
+            self.call(PATH,dict(change,mode="correctionPropose",proof=preview["proof"]))
+        self.assertEqual(self.call("/dashboard",{},A)["workflow"]["intakeReviews"],3)
+        with self.svc.db.session() as db:
+            scope = dict(LAB_SCOPE, department="CARD", start=str(day), end=str(day))
+            db.execute("UPDATE project_spaces SET scope=? WHERE tenant_id=?",(json.dumps(scope),self.tid))
+            db.execute("""INSERT INTO raw_labs(lab_id,tenant_id,batch_id,syxh,pat_id_card,exam_date,local_name,created_at)
+                VALUES(?,?,?,?,?,?,'无关联',?)""",(fresh(),self.tid,batch,fresh(),fresh(),str(day),str(day)))
+        for params in ({}, dict(stage="intake",stageBatch=batch), dict(batchId=batch)):
+            d = self.call("/dashboard",dict(params,view="labs"),A)
+            self.assertEqual((d["counts"]["labs"],d["table"]["total"],len(d["table"]["rows"])),(1,1,1))
+            self.assertEqual([g["count"] for g in d["groups"]],[1])
+            for view in ("held","excluded","orphans"):
+                result = self.call("/dashboard",dict(params,view=view),A)
+                self.assertEqual(result["counts"].get(view,0),0)
+                self.assertEqual(result["table"]["total"],0)
+                self.assertFalse(result["table"]["rows"])
+            if "batchId" not in params:
+                self.assertEqual(d["workflow"]["intakeReviews"],1)
+                self.assertEqual(d["workflow"]["reviewCount"],1)
 
 
 class Dashboard(ProjectCase):
@@ -20,12 +157,16 @@ class Dashboard(ProjectCase):
             self.call("/catalog")
             self.board()
             self.assertEqual(fuse.call_count, 1)
-            self.assertEqual(first["cells"][4], "0")
+            self.assertIs(type(first["cells"][4]), float)
+            self.assertEqual(first["cells"][4], 0.0)
+            self.assertEqual(first["cells"][-2:], ["未授权","未授权"])
+            detail = self.call("/records/episode", {"episodeId":first["episode"]})
+            self.assertFalse({"loincCode","loincStdName"} & detail["lisDetails"][0].keys())
             with self.svc.db.session() as conn:
                 self.assertEqual(conn.execute("""SELECT count(*) FROM audit_chain
                     WHERE tenant_id=? AND action_code='DASHBOARD_READ'""", (self.tid,)).fetchone()[0], 2)
                 conn.execute("UPDATE raw_labs SET val=5,val_text='5' WHERE tenant_id=?", (self.tid,))
-            self.assertEqual(labs()["cells"][4], "5")
+            self.assertEqual(labs()["cells"][4], 5.0)
             self.assertEqual(fuse.call_count, 2)
             self.call("/dashboard", {"view":"labs"}, A)
             self.assertEqual(fuse.call_count, 3)
@@ -56,13 +197,20 @@ class Dashboard(ProjectCase):
             with self.svc.db.session() as db:
                 db.execute("UPDATE raw_labs SET val=3,val_text='3' WHERE tenant_id=?", (ids[1],))
             refreshed = show(1, b["revision"])
-            self.assertEqual(refreshed["table"]["rows"][0]["cells"][4], "3")
+            self.assertEqual(refreshed["table"]["rows"][0]["cells"][4], 3.0)
             self.assertEqual(show(1, refreshed["revision"]), {"unchanged":True})
 
-    @patch("app.lab_pages.MIN_LABS", 1)
     def test_indexed_labs_match_full_fusion_including_original_and_mapped_codes(self):
-        self.start()
+        self.start(scope=LAB_SCOPE)
         self.grant()
+        self.check_indexed_labs(intake=True)
+
+    def test_legacy_indexed_labs_include_reviewed_mapping(self):
+        self.owner, self.tid = OP, EMPTY
+        self.check_indexed_labs(intake=False)
+
+    @patch("app.lab_pages.MIN_LABS", 1)
+    def check_indexed_labs(self, *, intake):
         self.apply(VISIT, LAB, LAB.replace("2,LIS","3,LIS").replace("L1","L2").replace(",0,mg",",1,mg"))
         with self.svc.db.session() as db:
             db.execute("UPDATE raw_labs SET loinc_code='2345-7' WHERE tenant_id=?", (self.tid,))
@@ -81,7 +229,14 @@ class Dashboard(ProjectCase):
             with patch("app.governance.compute_tenant_multimodal_state",side_effect=AssertionError("full scan")):
                 quick = selected()
                 rows = [q["table"]["rows"][0] for q in quick[1:3]]
-                self.assertEqual(rows[0]["cells"][-2:], ["2345-7","1558-6"])
+                if intake:
+                    self.assertEqual(quick[1]["dataScope"]["stage"], "intake")
+                    self.assertEqual(rows[0]["cells"][-2:], ["2345-7","2345-7"])
+                    self.assertEqual(quick[6]["table"]["total"],0)
+                else:
+                    self.assertNotIn("dataScope", quick[1])
+                    self.assertEqual(rows[0]["cells"][-2:], ["2345-7","1558-6"])
+                    self.assertEqual(quick[6]["table"]["total"],2)
                 self.assertNotEqual(rows[0]["item"],rows[1]["item"])
                 event = {"episodeId":rows[0]["episode"]}
                 course = self.call("/records/journey", event)
@@ -148,7 +303,7 @@ class Dashboard(ProjectCase):
             self.call("/projects/content",{"datasetId":key},VIEW,status=409)
 
     def test_compact_bootstrap_keeps_labs_on_demand(self):
-        self.start()
+        self.start(scope=LAB_SCOPE)
         self.grant()
         self.apply(VISIT, LAB)
         compact = self.call("/bootstrap?compact=1")
@@ -180,7 +335,7 @@ class Dashboard(ProjectCase):
         self.call("/projects/content", body, VIEW, status=404)
 
     def test_counts_match_pages_and_import_refresh(self):
-        self.start()
+        self.start(scope=LAB_SCOPE)
         self.call("/dashboard",{},status=403)
         self.grant()
         empty = self.call("/dashboard",{})
@@ -190,12 +345,18 @@ class Dashboard(ProjectCase):
         lab = self.apply(LAB, LAB.replace("2,LIS","3,LIS").replace("L1","L2"))["batchId"]
         current = self.call("/dashboard",{"since":empty["revision"]})
         counts = current["counts"]
+        self.assertEqual(current["dataScope"]["stage"],"intake")
+        self.assertFalse(counts.keys() & {"pass","blocked","changed"})
         self.assertEqual([counts[k] for k in ("patients","visits","labs","tested","unmapped")],[1,1,2,1,2])
         self.assertNotIn("labs",self.call("/dashboard",{"batchId":visit})["counts"])
         page = self.call("/dashboard",{"batchId":lab,"size":1,"page":2})
         self.assertEqual((page["table"]["page"],page["table"]["total"]),(2,2))
         self.assertNotIn("visits",page["counts"])
         self.assertEqual(page["table"]["rows"][0]["cells"][4],"0")
+        staged = self.call("/dashboard",{"stage":"intake","stageBatch":lab,"size":1,"page":2})
+        self.assertEqual(staged["table"]["total"],2)
+        self.assertNotIn("visits",staged["counts"])
+        self.assertEqual(staged["table"]["rows"][0]["cells"][4],0.0)
         self.assertEqual(self.call("/dashboard",{"view":current["groups"][0]["id"]})["table"]["total"],2)
         for bad in ({"size":0},{"page":False},{"tenantId":"OTHER"},{"batchId":[]},{"view":{}},{"view":"constructor"},{"view":"lab-missing"}):
             self.call("/dashboard",bad,status=400)
@@ -203,6 +364,29 @@ class Dashboard(ProjectCase):
         self.grant()
         self.call("/dashboard",{"batchId":lab},status=404)
         self.assertFalse(self.call("/dashboard",{"since":current["revision"]})["counts"])
+
+    @patch("app.lab_pages.MIN_LABS", 1)
+    def test_batch_preview_cannot_reveal_hidden_values_or_mapping_counts(self):
+        self.start(scope={"fields":{"labs":["localCode"]}})
+        self.grant()
+        visit = self.apply(VISIT)["batchId"]
+        lab = self.apply(LAB.replace(",0,mg",",731,mg"))["batchId"]
+        for params in (dict(batchId=lab), dict(stage="intake",stageBatch=lab), {}):
+            d = self.call("/dashboard",dict(params,view="labs"))
+            self.assertFalse(d["counts"].keys() & {"visits","before","changed","mapped","unmapped"})
+            row, = d["table"]["rows"]
+            self.assertEqual(row["cells"][1:],["","","S1",None,"","未授权","未授权"])
+            self.assertNotIn("合成检验",str(d["groups"]))
+            for query in ("合成检验","mg/dL"):
+                self.assertEqual(self.call("/dashboard",dict(params,view="labs",query=query))["table"]["total"],0)
+        self.assertNotIn("labs",self.call("/dashboard",dict(stage="intake",stageBatch=visit))["counts"])
+        for params in (dict(size=0),dict(page=False)):
+            self.call("/dashboard",dict(params,stage="fusion"),status=400)
+        with self.svc.db.session() as db:
+            db.execute("UPDATE raw_labs SET pat_id_card='different' WHERE tenant_id=?", (self.tid,))
+        with patch("app.governance.compute_tenant_multimodal_state",wraps=compute_tenant_multimodal_state) as fuse:
+            self.assertFalse(self.call("/dashboard",{"view":"labs"})["table"]["rows"])
+            fuse.assert_called_once()
 
     def test_readers_see_only_permitted_versions_even_on_refresh(self):
         group = self.prepare()
@@ -240,6 +424,16 @@ class Dashboard(ProjectCase):
         self.assertEqual(read["table"]["total"],rel["validRows"])
         self.assertFalse(read["counts"].keys() & {"blocked","slides","before","held","sources"})
         self.api(VIEW,"/dashboard",{"batchId":"any"},status=403)
+
+    def test_home_does_not_publish_workspace_wide_media_counts_in_restricted_projects(self):
+        for i,scope in enumerate(({"fields":{"visits":["episodeId"]}},
+                                  {"department":"心内科","fields":{"images":["modalityCode"]}})):
+            self.start(name=f"受限影像目录{i}",scope=scope)
+            self.grant()
+            csv = "patient_id,study_date,study_uid,series_uid,modality\nP01,2025-01-01,1.2.3,1.2.3.4,CT\n"
+            self.call("/ingestion/upload",{"files":[dict(name="pacs.csv",content=csv,encoding="utf-8")]})
+            entry = next(w for w in self.api(OP,"/projects/home")["workspaces"] if w["tenantId"]==self.tid)
+            self.assertNotIn("imaging",entry)
 
     def test_image_catalogue_respects_project_membership_and_index_only_data(self):
         self.start(scope={"fields":{"images":["modalityCode"]}})

@@ -3,19 +3,20 @@ import { governanceClient as api } from "../api/governanceClient";
 import { errorMessage } from "../pilot/api";
 import { useFlow } from "./Flow";
 import { toggle } from "./Scope";
-import { label, type Item } from "./StayCohort";
+import { label, standardLabel, StayNotice, type Item, type StayOptions } from "./StayCohort";
 import { VariableGrid, type Grid } from "./VariableGrid";
 import type { Cohort, LabGroup, VariablePlan, Version } from "./model";
+import { department } from "../types/course";
 
 type Choice={code:string;count:number;ambiguous?:number};
-type Options={items:Item[];treatment?:Choice[];diagnosis?:Choice[];followup?:Choice[]};
+type Options=StayOptions&{treatment?:Choice[];diagnosis?:Choice[];followup?:Choice[];service?:Choice[]};
 type Props={list:Cohort;version?:Version};
 const metrics={first:"入院首次",baseline:"治疗前基线",after:"治疗后首次",delta:"变化量",pct:"变化率"};
-const same=(a:Item,b:LabGroup)=>a.code===b.code&&a.unit===b.unit;
+const same=(a:Item,b:LabGroup)=>a.code===b.code&&a.unit===b.unit&&a.profile===b.profile;
 const defaults={firstHours:24,beforeHours:24,afterHours:24,days:30,treatment:"",outcome:"",diagnosis:false};
-function group({code,unit,loinc}:Item,i:number):LabGroup{
+function group({code,unit,loinc,profile}:Item,i:number):LabGroup{
   const key=loinc==="2345-7"?"glu":loinc==="2160-0"?"cr":"lab_"+(i+1);
-  return {code,unit,key,metrics:["first"]};
+  return {code,unit,profile,key:profile?"lab_"+(i+1):key,metrics:["first"]};
 }
 
 export function VariableBuilder(props:Props){
@@ -31,25 +32,31 @@ export function VariableBuilder(props:Props){
   },[attempt]);
   if(error)return <div role="alert">{error} <button className="btn btn-sm" onClick={()=>{warn("");retry(attempt+1);}}>重试</button></div>;
   if(!options)return <p role="status">正在核对可用的检验及事件来源…</p>;
-  if(!options.items.length)return <p className="sp-box">项目内暂无同时具备编码、单位和数值的检验。</p>;
-  return <Editor {...props} options={options}/>;
+  return <>
+    <StayNotice options={options}/>
+    {!!options.items.length&&<Editor {...props} options={options}/>}
+  </>;
 }
 
 function Editor({list,version,options:o}:Props&{options:Options}){
-  const {p,run,busy}=useFlow();
+  const {p,s,run,busy}=useFlow();
   const c=list.criteria;
   const [query,find]=useState("");
   const matches=(text:string)=>text.toLowerCase().includes(query.trim().toLowerCase());
   const [plan,set]=useState<VariablePlan>(()=>version?.selection.plan||{...defaults,
-    labs:[group(o.items.find(x=>x.code===c.code&&x.unit===c.unit)||o.items[0],0)]});
+    labs:[group(o.items.find(x=>x.code===c.code&&x.unit===c.unit&&x.profile===c.profile)||o.items.find(x=>!x.profile)||o.items[0],0)]});
   const [preview,show]=useState<Grid&{proof:string}>();
   const result=useRef<HTMLElement>(null);
   const {labs,treatment}=plan;
   const tx=o.treatment?.find(t=>t.code===treatment);
-  const example=["2345-7","2160-0"].flatMap(loinc=>o.items.filter(x=>x.loinc===loinc&&x.unit==="mg/dL"&&
+  const example=["2345-7","2160-0"].flatMap(loinc=>o.items.filter(x=>!x.profile&&x.loinc===loinc&&x.unit==="mg/dL"&&
     x.code===(loinc==="2345-7"?"50931":"50912")));
   const available=o.items.find(x=>!labs.some(l=>same(x,l)));
-  const body={projectId:p.id,token:p.token,cohortId:list.id,selection:{domain:"analysis",plan}};
+  const {service,...wholeStay}=plan;
+  const approved=!!s.scope?.variables?.includes("service");
+  const departments=approved?o.service:undefined;
+  const invalidService=!!service&&!departments?.some(item=>item.code===service);
+  const body={projectId:p.id,token:p.token,cohortId:list.id,selection:{domain:"analysis",plan:service?plan:wholeStay}};
   function change(patch:Partial<VariablePlan>){
     show(undefined);set({...plan,...patch});
   }
@@ -62,6 +69,7 @@ function Editor({list,version,options:o}:Props&{options:Options}){
   }
   function build(e:FormEvent){
     e.preventDefault();show(undefined);
+    if(invalidService)return;
     void run(async()=>{
       show(await api.projects<Grid&{proof:string}>("preview-extract",body));
       requestAnimationFrame(()=>result.current?.scrollIntoView({block:"start"}));
@@ -92,6 +100,19 @@ function Editor({list,version,options:o}:Props&{options:Options}){
       {tx&&<div className="sp-strip"><strong>项目内可核定首次执行　{tx.count-(tx.ambiguous||0)} / {tx.count} 次有记录的住院</strong>
         <span>{tx.ambiguous?tx.ambiguous+" 次时间并列或不完整，保留为空。":""}实际取值以入组名单为准。</span></div>}
       {treatment&&<p>取执行前末次和执行后首次有效值，不含执行当刻。变化量为后值减基线，变化率为变化量除以基线乘 100%。</p>}
+      <div className="sp-row sp-divider">
+        <label>采样时科室
+          <select aria-label="采样时科室" value={invalidService?"unavailable":service||""}
+            disabled={!invalidService&&!departments?.length} onChange={e=>change({service:e.target.value||undefined})}>
+            {invalidService&&<option disabled value="unavailable">原限定已不可用，请重新选择</option>}
+            <option value="">全住院 · 不限采样科室</option>
+            {departments?.map(item=><option key={item.code} value={item.code}>{department(item.code)} · {item.count}</option>)}
+          </select>
+        </label>
+        {invalidService?<p role="alert">请重新选择采样科室或明确改用全住院。</p>:
+          <p>{!approved?"未获批在科与转科记录。":!departments?.length?"当前没有可核定的采样科室。":
+          "仅限定检验，未命中的住院仍保留。治疗、诊断与随访不受影响。"}</p>}
+      </div>
       <div className="sp-between sp-divider"><strong>检验项目 · 同项同单位</strong>
         <button type="button" className="btn btn-sm" disabled={!available||labs.length>=12}
           onClick={()=>available&&change({labs:[...labs,group(available,labs.length)]})}>添加检验</button>
@@ -104,7 +125,7 @@ function Editor({list,version,options:o}:Props&{options:Options}){
             }}>
               <option value="" disabled>请选择已核验检验</option>
               {o.items.map((x,j)=>(same(x,lab)||matches(label(x)+" "+x.loinc))&&<option key={j} value={j} disabled={labs.some((l,n)=>n!==i&&same(x,l))}>
-                {label(x)}{x.loinc?" · LOINC "+x.loinc:""}</option>)}
+                {label(x)}{x.loinc?" · "+standardLabel(x.loinc):""}</option>)}
             </select>
           </label>
           <label>统计列前缀 {i+1}<input required value={lab.key} maxLength={24} pattern="[a-z][a-z0-9_]{0,23}"
@@ -132,11 +153,11 @@ function Editor({list,version,options:o}:Props&{options:Options}){
       {(!o.treatment||!o.diagnosis||!o.followup)&&<p>补充来源需在项目申请时单独勾选并获批。当前可用已批准的字段构建研究表。</p>}
       <div className="sp-between">
         <span>预计 {labs.reduce((n,l)=>n+l.metrics.length,0)+Number(!!treatment)+(plan.diagnosis?2:0)+(plan.outcome?2:0)} 个变量 · 另含患者和事件代号</span>
-        <button className="btn btn-primary" disabled={duplicate||labs.some(l=>!l.metrics.length)}>{busy&&!preview?"正在计算…":"预览研究表"}</button>
+        <button className="btn btn-primary" disabled={invalidService||duplicate||labs.some(l=>!l.metrics.length)}>{busy&&!preview?"正在计算…":"预览研究表"}</button>
       </div>
     </form>
-    {preview&&<section className="sp-box sp-stack vr-preview" ref={result}>
-      <h2>研究表预览</h2>
+    {preview&&!invalidService&&<section className="sp-box sp-stack vr-preview" ref={result}>
+      <h2>研究表预览 · {service?"采样时科室 "+department(service):"全住院"}</h2>
       <VariableGrid initial={preview} body={{...body,proof:preview.proof}}/>
       <form className="sp-row sp-divider" onSubmit={e=>{
         e.preventDefault();

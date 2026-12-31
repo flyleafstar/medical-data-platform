@@ -1,3 +1,4 @@
+import { ReplayCheck, type Replay } from "../spaces/ReplayCheck";
 import { BatchPreview } from "../spaces/Dashboard";
 import { HospitalFeed } from "../components/HospitalFeed";
 import { NewWorkspaceButton } from "../components/NewWorkspaceButton";
@@ -7,6 +8,7 @@ import { catalogLink } from "../types/batches";
 import React, { useEffect, useRef, useState } from "react";
 import { ImportStudy } from "../components/oncology/ImportStudy";
 import { FieldWizard, fields, type Preview } from "../components/FieldWizard";
+import { GatePolicy, IntakeGate, gateBlocked, type Gate, type GateMode } from "../components/IntakeGate";
 import { parseCsvPreview } from "./csvPreview";
 import { governanceClient, saveBlob } from "../api/governanceClient";
 import { IconClose, IconUploadCloud } from "../components/Icons";
@@ -56,9 +58,15 @@ function formatBytes(bytes: number): string {
 export const IngestionPage: React.FC = () => {
   const [preview, showPreview] = useState(false);
   const { notify, reportError, refreshTrigger, bumpRefresh, activeTenant, release, canEdit } = usePlatform();
-  const [params] = useSearchParams();
+  const [params,change] = useSearchParams();
   const requested = params.get("batchId");
-  const [activeTab, setActiveTab] = useState<IngestionTab>(requested?"batches":params.get("tab")==="incremental"?"connectors":"offline");
+  const activeTab:IngestionTab=requested||params.get("tab")==="batches"?"batches":params.get("tab")==="incremental"?"connectors":"offline";
+  function setActiveTab(tab:IngestionTab){
+    const q=new URLSearchParams(params);
+    q.delete("batchId");
+    if(tab==="offline")q.delete("tab");else q.set("tab",tab==="connectors"?"incremental":"batches");
+    change(q);
+  }
 
   const [batches, setBatches] = useState<ImportBatchRecord[]>(() =>
     governanceClient.getImportBatchesSnapshot()
@@ -67,7 +75,9 @@ export const IngestionPage: React.FC = () => {
     [b.batchId, b.packageName, b.sourceDept, b.templateName, ...b.modalitiesIncluded]);
   const [templates, setTemplates] = useState<MappingTemplate[]>([]);
   const [lastUploadedBatch, setLastUploadedBatch] = useState<ImportBatchRecord | null>(null);
+  const mimic = lastUploadedBatch?.mimic;
   const [inspectBatch, setInspectBatch] = useState<ImportBatchRecord | null>(()=>batches.find(b=>b.batchId===requested)||null);
+  useEffect(()=>{setInspectBatch(batches.find(b=>b.batchId===requested)||null);},[requested]);
 
   // 新建医生个人科研数据库弹窗
 
@@ -80,13 +90,22 @@ export const IngestionPage: React.FC = () => {
   const [hasForeignApplyNo, setHasForeignApplyNo] = useState(true);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [uploading, setUploading] = useState(false);
+  const [gateMode,setGateMode] = useState<GateMode>("isolate");
 
   const [fileId,pickFile] = useState("");
   const [previewFields,setPreview] = useState<Preview>();
   const [wizard,open] = useState<{initial:Preview;file:string;template?:MappingTemplate}>();
   const project = !!activeTenant.projectId;
+  const options = React.useMemo(() => ({
+    projectId:activeTenant.projectId, packageName:(packageName.trim() || pendingFiles[0]?.name || "").slice(0,100),
+    sourceDept:sourceDept.trim() || "未指定", hasForeignApplyNo, templateId:selectedTemplateId || undefined, gateMode,
+  }), [activeTenant.projectId, packageName, pendingFiles, sourceDept, hasForeignApplyNo, selectedTemplateId, gateMode, fileId]);
+  type Check = { proof:string; records:number; held:number; gate:Gate; labReplay:Replay|null };
+  const [check, verify] = useState<Check & { options:typeof options; independent:boolean }>();
+  const plan = check?.options===options ? check : undefined;
+  const blocked = plan && (gateBlocked(plan.gate,gateMode) || (!plan.records && !plan.held) || (plan.labReplay?.suspected && !plan.independent));
   const tables = pendingFiles.filter(f=>/\.(csv|tsv)$/i.test(f.name));
-  const current = tables.find(t=>t.id===fileId) || tables.at(-1);
+  const current = tables.find(t=>t.id===fileId) || tables[tables.length-1];
   const file = current?.fileObj;
   function showWizard(){
     if(previewFields&&file)open({initial:previewFields,file:file.name});
@@ -180,6 +199,7 @@ export const IngestionPage: React.FC = () => {
   };
 
   const handleUploadSubmit = async () => {
+    if (blocked || uploading) return;
     if (pendingFiles.reduce((sum, file) => sum + file.size, 0) > 128 * 1024 * 1024) {
       notify("本批文件超过 128 MiB，请分批上传。", "warning");
       return;
@@ -197,7 +217,21 @@ export const IngestionPage: React.FC = () => {
         new Set(pendingFiles.map((f) => `${f.modality}_${f.name.split(".").pop()?.toUpperCase() || "DATA"}`))
       );
       const selectedTpl = templates.find((t) => t.templateId === selectedTemplateId);
-      const res = await governanceClient.uploadIngestionPackage(realFiles, {
+      let data: ImportBatchRecord;
+      if (project) {
+        if (!plan) {
+          const result = await governanceClient.prepare<Check>(realFiles,{...options,mode:"preview"});
+          verify({...result,options,independent:false});
+          return;
+        }
+        const saved = await governanceClient.prepare<{batchId:string; counts:ImportBatchRecord["ingestedCounts"]; mimic?:ImportBatchRecord["mimic"]}>(
+          realFiles,{...options,mode:"commit",proof:plan.proof,confirmIndependent:plan.independent});
+        verify(undefined);
+        await governanceClient.bootstrapFromBackend();
+        const batch = governanceClient.getImportBatchesSnapshot().find(b=>b.batchId===saved.batchId);
+        if (!batch) throw Error("提交完成，请刷新接入台账核对批次。");
+        data = {...batch,ingestedCounts:saved.counts,mimic:saved.mimic??batch.mimic};
+      } else data = (await governanceClient.uploadIngestionPackage(realFiles, {
         packageName: packageName.trim() || pendingFiles[0].name,
         sourceDept,
         hasForeignApplyNo,
@@ -210,24 +244,25 @@ export const IngestionPage: React.FC = () => {
           size: p.size,
           modality: p.modality,
         })),
-      });
+      })).data;
       setBatches(governanceClient.getImportBatchesSnapshot());
-      setLastUploadedBatch(res.data);
+      setLastUploadedBatch(data);
       ledger.reset();
       setPendingFiles([]);
       setPackageName("");
       bumpRefresh();
-      const c = res.data.ingestedCounts;
+      const c = data.ingestedCounts;
       const summaryTxt = c
         ? `就诊 ${c.visits} 例 · 检验 ${c.labs} 项 · 病历 ${c.emrDocs} 份 · 影像 ${c.pacsSeries} 序列 · 切片或图像 ${c.slides} 张`
-        : `解析 ${res.data.parsedRecordCnt} 条`;
+        : `解析 ${data.parsedRecordCnt} 条`;
       notify(
-        res.data.parsedRecordCnt
-          ? `已导入 ${res.data.fileCount} 个文件，${summaryTxt}`
+        data.parsedRecordCnt
+          ? `已导入 ${data.fileCount} 个文件，${summaryTxt}`
           : "已保存原件，尚无可入库记录。请查看批次清单。",
-        res.data.parsedRecordCnt ? "success" : "warning"
+        data.parsedRecordCnt ? "success" : "warning"
       );
     } catch (err) {
+      verify(undefined);
       notify(err instanceof Error ? err.message : "离线数据包上传失败", "danger");
     } finally {
       setUploading(false);
@@ -425,11 +460,15 @@ export const IngestionPage: React.FC = () => {
                     {lastUploadedBatch.ingestedCounts
                       ? ` · 就诊 ${lastUploadedBatch.ingestedCounts.visits} / 检验 ${lastUploadedBatch.ingestedCounts.labs} / 病历 ${lastUploadedBatch.ingestedCounts.emrDocs} / 影像 ${lastUploadedBatch.ingestedCounts.pacsSeries} 序列（${lastUploadedBatch.ingestedCounts.frames} 帧） / 切片或图像 ${lastUploadedBatch.ingestedCounts.slides}`
                       : ""}
-                    {lastUploadedBatch.mimic && (
+                    {mimic && mimic.labRows>0 && (
                       <span style={{ display: "block", marginTop: 6 }}>
-                        MIMIC-IV 共读入 {lastUploadedBatch.mimic.labRows} 条检验，已关联 {lastUploadedBatch.mimic.linkedLabs} 条。
-                        {lastUploadedBatch.mimic.noAdmissionId + lastUploadedBatch.mimic.unmatchedVisit > 0 &&
-                          `缺少住院号 ${lastUploadedBatch.mimic.noAdmissionId} 条，未找到对应住院 ${lastUploadedBatch.mimic.unmatchedVisit} 条。这些行仅保留在原件中。`}
+                        MIMIC-IV 共读入 {mimic.labRows} 条检验，已关联 {mimic.linkedLabs} 条。
+                        {mimic.noAdmissionId + mimic.unmatchedVisit > 0 && <>
+                          缺少住院号 {mimic.noAdmissionId} 条，未找到对应住院 {mimic.unmatchedVisit} 条。
+                          {!project?"这些行仅保留在原件中。":mimic.unmatchedInvalid?
+                            `其中 ${mimic.unmatchedInvalid} 条另有准入问题，不能直接关联。其余 ${mimic.noAdmissionId+mimic.unmatchedVisit-mimic.unmatchedInvalid} 条待核对就诊。`:
+                            "请到「异常数据复核」核对未关联记录。"}
+                        </>}
                       </span>
                     )}
                     {lastUploadedBatch.unmappedColumns && lastUploadedBatch.unmappedColumns.length > 0
@@ -507,6 +546,8 @@ export const IngestionPage: React.FC = () => {
                 </span>
               </div>
               <div className="toolbar-group">
+                {project&&<GatePolicy mode={gateMode} change={setGateMode} disabled={uploading}/>}
+                {plan&&<button type="button" className="btn btn-sm" disabled={uploading} onClick={()=>verify(undefined)}>取消预览</button>}
                 {pendingFiles.length > 0 && (
                   <button
                     type="button"
@@ -519,13 +560,20 @@ export const IngestionPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={pendingFiles.length === 0 || uploading}
+                  disabled={pendingFiles.length === 0 || uploading || !!blocked}
                   onClick={handleUploadSubmit}
                 >
-                  {uploading ? "上传解析中..." : "提交上传"}
+                  {uploading ? "上传解析中..." : project && !plan ? "预览接入" : "提交上传"}
                 </button>
               </div>
             </div>
+            {plan&&<div className="panel-body sp-stack">
+              <IntakeGate gate={plan.gate} mode={gateMode}/>
+              {!!plan.labReplay?.duplicates&&<strong>跳过重复 {plan.labReplay.duplicates} 条</strong>}
+              {!plan.records&&!plan.held&&<span>{plan.labReplay?.duplicates?"已接入，无需再导入。":"请核对表头或字段模板。"}</span>}
+              {plan.labReplay&&<ReplayCheck key={plan.proof} replay={plan.labReplay} independent={plan.independent}
+                confirm={independent=>verify({...plan,independent})} batchName={id=>batches.find(b=>b.batchId===id)?.packageName}/>}
+            </div>}
             <div className="panel-body-flush">
               <div className="table-wrap">
                 <table className="data-table">
@@ -723,6 +771,7 @@ export const IngestionPage: React.FC = () => {
       )}
 
       {wizard&&<FieldWizard {...wizard} close={()=>open(undefined)} saved={tpl=>{
+        verify(undefined);
         setTemplates(prev=>[tpl,...prev.filter(t=>t.templateId!==tpl.templateId)]);
         setSelectedTemplateId(tpl.templateId);
         open(undefined);

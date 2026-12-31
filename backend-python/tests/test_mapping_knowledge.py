@@ -19,10 +19,10 @@ class Knowledge(ProjectCase):
     def csv(self, *rows):
         return {"source":"CSV","csv":"\n".join([",".join(EXTENDED), *rows])}
 
-    def lab(self, seq, name="葡萄糖", specimen="血清", unit="mg/dL", method="", target=None):
+    def lab(self, seq, name="葡萄糖", specimen="血清", unit="mg/dL", method="己糖激酶法", target=None):
         row = GLU.replace("2,LIS",f"{seq},LIS").replace("L1,",f"L{target or seq},").replace(
             "葡萄糖",name).replace("mg/dL",unit)
-        return extended(row,specimen).replace(specimen+",,,,,,",specimen+","+method+",,,,,")
+        return extended(row, specimen, method)
 
     def terms(self):
         return {t["batchId"]: t for t in self.call("/standards/catalog")["items"] if t["domain"]=="MEASUREMENT_LIS"}
@@ -77,14 +77,17 @@ class Knowledge(ProjectCase):
     def test_unit_method_specimen_and_label_never_inherit(self):
         self.first()
         keys = []
-        for i, kw in enumerate((dict(unit="mmol/L"),dict(method="酶法"),dict(specimen="尿液"),dict(name="餐后葡萄糖")),3):
+        for i, kw in enumerate((dict(unit="mmol/L"),dict(method="酶法"),dict(specimen="尿液"),
+                                dict(name="餐后葡萄糖"),dict(method="葡萄糖氧化酶法")),3):
             new = self.apply(self.lab(i, **kw))["batchId"]
             t = self.terms()[new]
             self.assertNotIn("prior",t)
             self.assertEqual(t["knowledge"]["state"],"CONFLICT")
+            if kw.get("method") == "葡萄糖氧化酶法":
+                self.assertEqual(t["candidate"]["stdCode"], "2345-7")
             keys.append(t["key"])
         result = self.call("/standards/trial",dict(keys=keys,rule=dict(DEFAULT,action="REUSE")))
-        self.assertEqual(result["totals"],dict(HOLD=4))
+        self.assertEqual(result["totals"],dict(HOLD=5))
         self.assertEqual(result["ready"],0)
 
     def test_withdrawn_changed_or_rejected_evidence_cannot_approve(self):
@@ -151,7 +154,12 @@ class Knowledge(ProjectCase):
 
     def test_manual_code_is_a_record_not_a_trusted_dictionary_mapping(self):
         first = self.apply(extended(VISIT), self.lab(2))["batchId"]
-        self.submit(first, stdCode="2345-7", stdName="人工填报", version="内部草稿", basis="独立填写")
+        t = self.terms()[first]
+        self.call("/standards/submit", {"entries":[dict(key=t["key"], revision=t["revision"], stdCode="2345-7",
+                   stdName="人工填报", version="内部草稿", basis="独立填写")]}, status=409)
+        self.assertNotIn("pending", self.terms()[first])
+        c = t["candidate"]
+        self.submit(first, stdCode=c["stdCode"], stdName=c["stdName"], version=c["version"], basis="独立填写")
         self.decide(first)
         second = self.apply(self.lab(3))["batchId"]
         current = self.terms()

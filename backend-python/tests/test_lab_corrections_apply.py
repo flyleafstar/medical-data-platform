@@ -155,8 +155,11 @@ class Applied(ProjectCase):
             c.execute("UPDATE raw_labs SET pat_id_card='wrong' WHERE tenant_id=? AND local_code='L2'",(self.tid,))
         self.assertNotIn("APPLIED",self.inspect(ident)["opinions"])
         self.call("/intake/review",action,A,409)
-        self.assertEqual([x["valueAsNumber"] for x in self.labs()],[96,96])
+        # 归属不符的 L2 不得继续出现在就诊中，两条原值都不能改写。
+        self.assertEqual([(x["localCode"],x["valueAsNumber"]) for x in self.labs()],[("L1",96)])
         with self.svc.db.session() as c:
+            stored = c.execute("SELECT local_code,val FROM raw_labs WHERE tenant_id=? ORDER BY local_code",(self.tid,))
+            self.assertEqual(list(map(tuple,stored)),[("L1",96),("L2",96)])
             self.assertEqual(c.execute("SELECT count(*) FROM intake_lab_revisions").fetchone()[0],0)
 
     def test_competing_actions_and_earlier_receipts_cannot_replace_a_new_revision(self):

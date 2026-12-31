@@ -333,8 +333,8 @@ class RecordTests(DictionaryCase):
 
     def test_identity_includes_unit_and_batch(self):
         with self.svc.db.session() as conn:
-            conn.execute("""INSERT INTO raw_labs(lab_id,tenant_id,batch_id,syxh,exam_date,local_code,local_name,
-                val,unit,created_at) SELECT 'OTHER',tenant_id,'BATCH_B',syxh,exam_date,local_code,local_name,0,unit,created_at
+            conn.execute("""INSERT INTO raw_labs(lab_id,tenant_id,batch_id,syxh,pat_id_card,exam_date,local_code,local_name,
+                val,unit,created_at) SELECT 'OTHER',tenant_id,'BATCH_B',syxh,pat_id_card,exam_date,local_code,local_name,0,unit,created_at
                 FROM raw_labs WHERE lab_id='LAB_004'""")
         self.lab_terms("JY_FPG")
         mixed = [t for t in self.terms() if t["localCode"] == "JY_FPG" and t["batchId"] != "BATCH_B"]
@@ -469,7 +469,10 @@ class RecordTests(DictionaryCase):
         self.api(OP,path,{"status":"MANUAL_FIXED"},status=400)
         self.api(OP,path,{"status":"QUARANTINED"})
         self.api(OP,"/qc/rules",{"enabled":False,"ruleCode":"STD-LAB"},status=409)
-        self.api(OP,path,{"status":"OPEN"})
+        self.api(OP,path,{"status":"OPEN"},status=403)
+        result = self.api(A,"/qc/review",dict(issueId=issue["issueId"],version=self.api(A,"/release")["version"],
+                                              decision="APPROVED",reason="已核对检验来源，继续复查映射"))
+        self.assertEqual(result["currentStatus"],"OPEN")
         scope = {"view":"labs","includeBlocked":True,"termKey":self.item()["key"]}
         page = self.api(OP,"/records",scope)
         self.assertEqual(page["total"],1)

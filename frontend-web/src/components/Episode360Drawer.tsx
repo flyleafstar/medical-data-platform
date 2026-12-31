@@ -103,9 +103,9 @@ export const Episode360Drawer: React.FC = () => {
   const handleUnlinkModality = async (modality: "LIS" | "PACS", recordId: string) => {
     if(!canEdit)return;
     try {
-      await governanceClient.manualFusionLink(ep.episodeId, modality, recordId, "UNLINK", "360° 档案中人工解绑");
+      await governanceClient.data("fusion/links",{episodeId:ep.episodeId,modality,recordId,action:"UNLINK",basis:"未能核实就诊"});
       bumpRefresh();
-      notify(`已将 ${modality} 记录 ${recordId} 解绑并退回孤儿池`, "info");
+      notify("已申请解绑，请另一位审核人在数据融合中复核。批准后生效。", "info");
     } catch (err) {
       notify(err instanceof Error ? err.message : "解绑失败", "danger");
     }
@@ -404,7 +404,7 @@ export const Episode360Drawer: React.FC = () => {
                               {canReport&&row.reportAvailable?<Link {...scopedReport(scope,tenantId,"labs",{item:row.measurementId})}
                                 onClick={closeEpisodeDrawer}>看整单</Link>:<small>单项明细</small>}
                               {canEdit && <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("LIS", row.measurementId)}>
-                                解绑
+                                申请解绑
                               </button>}
                             </td>
                           </tr>
@@ -489,7 +489,7 @@ export const Episode360Drawer: React.FC = () => {
                         sourceDataset||scope?<small>当前版本仅提供索引</small>:
                         series.hasPixels===false&&<small>仅索引</small>}
                       {canEdit && <button type="button" className="btn-link btn-link-danger" onClick={() => void handleUnlinkModality("PACS", series.imageOccurrenceId)}>
-                        解绑序列
+                        申请解绑序列
                       </button>}
                     </div>
                   </div>

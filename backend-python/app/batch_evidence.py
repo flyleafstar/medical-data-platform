@@ -206,6 +206,8 @@ class Evidence:
         for check in self.rules.values():
             by_domain[check["domain"]].append(check)
         by_domain.setdefault("PATH", [])
+        pending = {(q["episodeId"], q["recordKey"]) for q in state["qcIssues"]}
+        selected = set()
         for issue in state["qcIssues"]:
             # A project check opens one issue for several rows in the same event.
             code = issue["ruleCode"]
@@ -239,6 +241,11 @@ class Evidence:
                     if batch not in self.sources:
                         continue
                     key = r[qc.IDENTIFIER[domain]]
+                    if (ref, key) in pending:
+                        selected.add((ref, key))
+                    if domain == "HIS":
+                        selected.add((ref, ep["rawSyxh"]))
+                        selected.add((ref, ref))
                     term = self.lookup.get(qc.source_item(domain, r))
                     row = self.add(domain, batch, ref, key, term)
                     if domain == "PATH":
@@ -278,6 +285,9 @@ class Evidence:
             proc = self.lookup.get(("PROCEDURE", ep["batchId"], ep["localProcCode"], ep["localProcName"], ""))
             if proc:
                 self.add("PROC", ep["batchId"], ref, ref, proc)
+        blocked = quality_advisor.visible_blockers(self.ctl, state, selected)
+        for code, check in self.rules.items():
+            check["blockingEvents"] = len(blocked.get(code, ()))
         self.exceptions(index)
         self.terms = {k: t for k, t in self.terms.items() if t["count"]}
 
@@ -480,6 +490,65 @@ def select(data, body, details, comparison=None, prior=None):
     return page
 
 
+def without_local(term):
+    if term.get("domain") != "MEASUREMENT_LIS" or not term.get("code"):
+        return term
+    code = term["code"]
+    shown = dict(term, code="")
+    if code in (term.get("name") or ""):
+        shown["name"] = ""
+    if code in (term.get("displayName") or ""):
+        shown["displayName"] = ""
+    check = term.get("unitAssessment")
+    if check:
+        label, sep, reason = (check.get("basis") or "").partition(" · ")
+        if sep and label in (code, "MIMIC-IV "+code):
+            shown["unitAssessment"] = dict(check, basis=reason)
+    return shown
+
+
+def visible_rules(data, fields, source=""):
+    """保留执行凭据原件。未授权类型只留公开定义，原码规则还须匹配本批可见词条。"""
+    from app.qc_origin import DOMAIN
+    labs = fields.get("labs", ())
+    terms = data["terms"]
+    local = "localCode" in labs
+    if not local:
+        terms = {key:without_local(t) for key,t in terms.items()}
+        data = dict(data, terms=terms)
+    scoped = {k for k in data["rules"] if "@" in k}
+    limited = {k for k,v in data["rules"].items() if DOMAIN.get(v["domain"]) not in fields
+               or k == "CROSS-LATERALITY-001" and "visits" not in fields}
+    if not scoped and not limited:
+        return data
+    codes = {term["code"] for r in data["rows"] if r["domain"] == "LIS" and (not source or r["batch"] == source)
+             and (term := terms.get(r.get("term"))) and term.get("domain") == "MEASUREMENT_LIS"
+             and term.get("batch") == r["batch"]} if local and scoped else set()
+    hidden = {k for k in scoped if k.partition("@")[2] not in codes}
+    if not hidden and not limited:
+        return data
+    rules = {k:v for k,v in data["rules"].items() if k not in hidden}
+    for k in limited - hidden:
+        v = rules[k]
+        rules[k] = rule(k, v["domain"], v["name"], v.get("condition",""), v["kind"], v.get("severity",""),
+                        restricted=True, blockingEvents=0)
+    # 未授权域的记录已在外层移除，仍可见的影像行可能引用跨域规则。
+    if "CROSS-LATERALITY-001" in limited:
+        hidden.add("CROSS-LATERALITY-001")
+    if not hidden:
+        return dict(data, rules=rules, restricted=True)
+    rows = []
+    for r in data["rows"]:
+        if r["domain"] in ("LIS","PACS"):
+            r = dict(r, checked=[k for k in r["checked"] if k not in hidden],
+                     hits=[k for k in r["hits"] if k not in hidden])
+            for key in ("reasons", "issues"):
+                if key in r:
+                    r[key] = {k:v for k,v in r[key].items() if k not in hidden}
+        rows.append(r)
+    return dict(data, rows=rows, rules=rules, restricted=True)
+
+
 def visible_receipt(ctl, index, data, details):
     """执行凭据、整批数量和阻断不变，历史与当前明细均须满足本次授权。"""
     if not ctl.space or ctl.oncology:
@@ -499,7 +568,7 @@ def visible_receipt(ctl, index, data, details):
     domains = dict(DOMAIN, PROC="visits", HOLD="labs", PATIENT_LAB="labs")
     rows = [r for r in data["rows"] if r["domain"]=="UNLINKED" or domains.get(r["domain"]) in fields]
     if not limited and len(rows)==len(data["rows"]):
-        return data
+        return visible_rules(data, fields)
     if limited:
         allowed = set()
         for ref, old in data["cases"].items():
@@ -519,7 +588,7 @@ def visible_receipt(ctl, index, data, details):
         rows = [r for r in rows if (r["ref"],r["id"]) in allowed]
     counts = Counter(r.get("term") for r in rows)
     terms = {k:dict(t,count=counts[k]) for k,t in data["terms"].items() if counts[k]}
-    return dict(data, rows=rows, terms=terms, restricted=True)
+    return visible_rules(dict(data, rows=rows, terms=terms, restricted=True), fields)
 
 
 def handle(ctl, body, write):
@@ -551,7 +620,7 @@ def handle(ctl, body, write):
         raise RequestError(404, "未找到本批执行记录")
     # The projection is scoped to the authorized reader and invalidated by external commits.
     cache = ctl.view
-    slot = "governance_run" if rid else "governance"
+    slot = ("governance_run" if rid else "governance", ctl.space["scope"] if ctl.space else "")
     cached = cache.get(slot)
     if not cached or cached[0] != (key, rid, trial):
         catalog = Catalog(ctl, Index(ctl))
@@ -616,6 +685,9 @@ def handle(ctl, body, write):
                     for trial in data["trials"]],
                 "management": [] if run else item["history"], "stale": item["stale"], "inactive": item["inactive"]}
     if view == "rows":
+        source = option(body, "source", {"", *data["sources"]})
+        if source and ctl.space and not ctl.oncology:
+            data = visible_rules(data, json.loads(ctl.space["scope"])["fields"], source)
         comparison, prior = None, None
         if "compareId" in body:
             num = positive_int(body, "compareId", 2**63-1)
@@ -625,11 +697,16 @@ def handle(ctl, body, write):
             code = option(body, "rule", data["rules"])
             if not code or data["edition"] != qc.EDITION:
                 raise RequestError(409, "请从有逐条依据的规则选择对比")
-            pair = (key, rid, trial, proof, num, old["digest"], code)
+            pair = (slot, key, rid, trial, proof, num, old["digest"], code, source)
             saved = cache.get("qc_comparison")
             if not saved or saved[0] != pair:
                 # Keep only one outcome per record, never an extra copy of the old receipt.
-                saved = cache["qc_comparison"] = (pair, *quality_details.compare(load(ctl, key, old), data, code))
+                earlier = load(ctl, key, old)
+                if ctl.space and not ctl.oncology:
+                    earlier = visible_receipt(ctl, Index(ctl), earlier, {})
+                    if source:
+                        earlier = visible_rules(earlier, json.loads(ctl.space["scope"])["fields"], source)
+                saved = cache["qc_comparison"] = (pair, *quality_details.compare(earlier, data, code))
             _, comparison, prior = saved
         page = select(data, body, details, comparison, prior)
         reconciliation.filter_versions(ctl, page["rows"])

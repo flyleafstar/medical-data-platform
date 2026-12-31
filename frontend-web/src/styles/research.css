@@ -145,3 +145,20 @@
   .dicom-sliders .dicom-frame { flex-basis: 100%; }
   .dicom-sliders label { min-height: 28px; }
 }
+
+.fusion-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) 1fr 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.fusion-orphans tbody td:first-child { width: auto; white-space: normal; }
+.fusion-orphans select { width: 100%; min-width: min(190px, 100%); }
+.fusion-orphans select + select { margin-top: 6px; }
+.fusion-review + .fusion-review { border-top: 1px solid var(--border-default); }
+@media (max-width: 1000px) {
+  .fusion-review { grid-template-columns: 1fr; gap: 8px; padding: 14px; }
+}

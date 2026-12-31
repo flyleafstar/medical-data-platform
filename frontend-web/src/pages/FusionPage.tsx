@@ -12,9 +12,14 @@ import type {
   OrphanModalityRecord,
 } from "../types/cdm";
 
+type LinkRequest = {id:number;proof:string;episodeId:string;modality:string;recordId:string;
+  action:"LINK"|"UNLINK";basis:string;stale:boolean;canReview:boolean};
+type Reviews = {basis:string[];pending:LinkRequest[]};
+const recordKey = (row:{modality:string;recordId:string}) => row.modality+"|"+row.recordId;
+
 export const FusionPage: React.FC = () => {
   const scope = useGovernanceScope();
-  const { activeTenant, openEpisodeDrawer, notify, refreshTrigger, bumpRefresh } = usePlatform();
+  const { activeTenant, openEpisodeDrawer, notify, refreshTrigger, bumpRefresh, canEdit, reload, reportError } = usePlatform();
 
   const [policies, setPolicies] = useState<FusionWindowPolicy[]>(() =>
     governanceClient.getFusionPoliciesSnapshot()
@@ -40,6 +45,30 @@ export const FusionPage: React.FC = () => {
   const orphans = scope.id ? allOrphans.filter(o=>scope.orphans.has(o.recordId)) : allOrphans;
   const [orphanTargets, setOrphanTargets] = useState<Record<string, string>>({});
   const [fusing, setFusing] = useState(false);
+  const [basis, setBasis] = useState<Record<string,string>>({});
+  const [reviews,setReviews] = useState<Reviews|null>();
+
+  useEffect(()=>{
+    if(activeTenant.projectDuty)return;
+    const controller=new AbortController();
+    setReviews(undefined);
+    void governanceClient.data<Reviews>("fusion/links",undefined,controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setReviews(data);})
+      .catch(e=>{if(!controller.signal.aborted){setReviews(null);reportError(e);}});
+    return ()=>controller.abort();
+  },[activeTenant.tenantId,activeTenant.projectDuty,refreshTrigger,reportError]);
+
+  const pending=(reviews?.pending||[]).filter(r=>!scope.id||scope.refs.has(r.episodeId)
+    &&(r.action==="UNLINK"||scope.orphans.has(r.recordId)));
+  const review = async (r:LinkRequest,action:"APPROVE"|"RETURN")=>{
+    setFusing(true);
+    try {
+      await governanceClient.data("fusion/links",{id:r.id,proof:r.proof,action});
+      await reload();
+      notify(action==="RETURN"?"已退回，原归属不变":"复核通过，已重新计算归属","success");
+    } catch(e){ reportError(e); bumpRefresh(); }
+    finally { setFusing(false); }
+  };
 
   useEffect(() => {
     const nextPolicies = governanceClient.getFusionPoliciesSnapshot();
@@ -118,22 +147,20 @@ export const FusionPage: React.FC = () => {
   const candidates = (record:OrphanModalityRecord) => episodes.filter(e=>e.visitTypeStd!=="独立资料"
     &&e.personId===record.personId&&record.candidateEpisodeIds.includes(e.episodeId));
   const handleManualLink = async (orphan: OrphanModalityRecord) => {
-    const targetEpisodeId = orphanTargets[orphan.recordId];
+    const key = recordKey(orphan);
+    const targetEpisodeId = orphanTargets[key];
     if (!targetEpisodeId||!candidates(orphan).some(e=>e.episodeId===targetEpisodeId)) {
       notify("请选择要挂接的目标融合事件包", "warning");
       return;
     }
     setFusing(true);
     try {
-      await governanceClient.manualFusionLink(
-        targetEpisodeId,
-        orphan.modality,
-        orphan.recordId,
-        "LINK",
-        "医生手动多模态挂接"
-      );
+      await governanceClient.data("fusion/links",{episodeId:targetEpisodeId,modality:orphan.modality,
+        recordId:orphan.recordId,action:"LINK",basis:basis[key]});
+      setBasis(prev=>({...prev,[key]:""}));
+      setOrphanTargets(prev=>({...prev,[key]:""}));
       bumpRefresh();
-      notify(`已将 ${orphan.modality} 记录 ${orphan.recordId} 手动融合至事件包 ${targetEpisodeId}`, "success");
+      notify("已提交，另一位审核人复核通过后才会挂接。", "success");
     } catch (err) {
       notify(err instanceof Error ? err.message : "手动挂接失败", "danger");
     } finally {
@@ -158,10 +185,10 @@ export const FusionPage: React.FC = () => {
           <h1 className="page-title">数据融合</h1>
           <p className="page-desc">
             {activeTenant.projectDuty?"按来源就诊号核对。缺少就诊号时，影像与文书按时间窗列出候选，检验按原始采样时刻核对，均需独立复核。":
-              "按来源就诊号核对。缺少就诊号时，仅在患者明确且窗口内只有一次就诊时按时间关联。"}
+              "按患者与就诊双重核对。时间窗只用于筛选候选，挂接和解绑均需另一位审核人复核。"}
           </p>
         </div>
-        {!scope.id&&<div className="page-actions">
+        {canEdit&&!scope.id&&<div className="page-actions">
           <button type="button" className="btn" disabled={fusing} onClick={handleSaveCurrentPolicy}>
             保存当前病种策略
           </button>
@@ -196,7 +223,38 @@ export const FusionPage: React.FC = () => {
         </div>
       </div>
 
-      {!scope.id && <>
+      {!activeTenant.projectDuty && <section className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">关联复核{reviews?" · "+pending.length+" 项待核对":""}</h2>
+            <span className="panel-subtitle">核对来源与目标就诊。批准会更新工作版本，已有导出授权随之失效。</span>
+          </div>
+          <button className="btn" disabled={fusing} onClick={()=>void reload().catch(reportError)}>刷新复核</button>
+        </div>
+        {!reviews?<div className="empty-state">{reviews===null?"申请加载失败，请刷新复核":"正在核对申请…"}</div>:!pending.length?
+          <div className="empty-state">当前范围没有待复核的申请</div>:
+          pending.map(r=>{
+            const target=episodes.find(e=>e.episodeId===r.episodeId);
+            const source=orphans.find(o=>recordKey(o)===recordKey(r));
+            return <div className="fusion-review" key={r.id}>
+              <div>
+                <strong>{r.action==="LINK"?"申请挂接":"申请解绑"} · {r.modality}</strong>
+                <span className="text-muted">　{source?.eventDate} {source?.summary}</span>
+                <div className="mono text-muted">{r.recordId}</div>
+              </div>
+              <div>目标就诊　<button className="btn-link" disabled={!target} onClick={()=>target&&openEpisodeDrawer(target)}>{r.episodeId}</button>
+                {target&&<div className="text-muted">{target.personId} · {target.anchorEventDate}</div>}
+              </div>
+              <div>{r.basis}{r.stale&&<div className="sp-warn" role="alert">证据已变化，请退回核对</div>}</div>
+              {r.canReview?<div className="page-actions">
+                <button className="btn btn-sm" disabled={fusing} onClick={()=>review(r,"RETURN")}>退回</button>
+                <button className="btn btn-sm btn-primary" disabled={fusing||r.stale||!target} onClick={()=>review(r,"APPROVE")}>核对通过</button>
+              </div>:<span>待其他审核人复核</span>}
+            </div>;
+          })}
+      </section>}
+
+      {canEdit && !scope.id && <>
       <div className="panel">
         <div className="panel-header">
           <div>
@@ -252,7 +310,7 @@ export const FusionPage: React.FC = () => {
             <div className="empty-state">已入库记录中没有待挂接项。独立资料保留为单独事件，未入库记录请到质量校验查看。</div>
           ) : (
             <div className="table-wrap">
-              <table className="data-table">
+              <table className="data-table rb-table fusion-orphans">
                 <thead>
                   <tr>
                     <th>模态 / 记录号</th>
@@ -260,31 +318,32 @@ export const FusionPage: React.FC = () => {
                     <th>检查日期</th>
                     <th>记录摘要</th>
                     <th>未自动融合原因</th>
-                    <th>挂接目标事件包</th>
-                    <th>操作</th>
+                    {canEdit&&<><th>目标就诊与依据</th><th>操作</th></>}
                   </tr>
                 </thead>
                 <tbody>
                   {orphans.map((o) => {
                     const options = candidates(o);
-                    const chosenEp = options.find(e=>e.episodeId===orphanTargets[o.recordId])?.episodeId??"";
+                    const key=recordKey(o);
+                    const submitted=pending.some(r=>recordKey(r)===key);
+                    const chosenEp = options.find(e=>e.episodeId===orphanTargets[key])?.episodeId??"";
                     return (
                       <tr key={`${o.modality}_${o.recordId}`}>
-                        <td>
+                        <td data-field="来源记录">
                           <span className="neutral-chip mono">{o.modality}</span>{" "}
                           <span className="mono" style={{ fontWeight: 600 }}>{o.recordId}</span>
                         </td>
-                        <td className="mono">{o.personId}</td>
-                        <td className="mono">{o.eventDate}</td>
-                        <td><strong>{o.summary}</strong></td>
-                        <td className="text-muted" style={{ fontSize: 12 }}>{o.reason}</td>
-                        <td>
+                        <td data-field="归属患者" className="mono">{o.personId}</td>
+                        <td data-field="检查日期" className="mono">{o.eventDate}</td>
+                        <td data-field="记录摘要"><strong>{o.summary}</strong></td>
+                        <td data-field="未关联原因" className="text-muted" style={{ fontSize: 12 }}>{o.reason}</td>
+                        {canEdit&&<><td data-field="目标与依据">
                           <select
+                            aria-label="挂接目标就诊" disabled={submitted||fusing}
                             className="field-control"
-                            style={{ minWidth: 190 }}
                             value={chosenEp}
                             onChange={(e) =>
-                              setOrphanTargets((prev) => ({ ...prev, [o.recordId]: e.target.value }))
+                              setOrphanTargets((prev) => ({ ...prev, [key]: e.target.value }))
                             }
                           >
                             <option value="">{options.length?"请选择同患者就诊":"暂无同患者就诊"}</option>
@@ -294,17 +353,22 @@ export const FusionPage: React.FC = () => {
                               </option>
                             ))}
                           </select>
+                          {chosenEp&&<select className="field-control" aria-label="挂接依据" disabled={submitted||fusing}
+                            value={basis[key]||""} onChange={e=>setBasis(prev=>({...prev,[key]:e.target.value}))}>
+                            <option value="">请选择核对依据</option>
+                            {reviews?.basis.map(s=><option key={s}>{s}</option>)}
+                          </select>}
                         </td>
-                        <td>
+                        <td data-field="操作">
                           <button
                             type="button"
                             className="btn btn-sm btn-primary"
-                            disabled={fusing || !chosenEp}
+                            disabled={fusing || !chosenEp || !reviews || !basis[key] || submitted}
                             onClick={() => handleManualLink(o)}
                           >
-                            手动挂接
+                            {submitted?"等待复核":"提交挂接"}
                           </button>
-                        </td>
+                        </td></>}
                       </tr>
                     );
                   })}

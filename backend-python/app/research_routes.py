@@ -181,8 +181,18 @@ class ResearchRoutes:
         limited = row_limited(ctl)
         pages = overview(ctl) if compact and not limited else None
         state = pages.state if pages else ctl.clinical_state()
-        state = project_access.clinical_view(ctl, state, deferred=bool(pages))
+        original = None if pages else state["episodes"]
+        state = project_access.quality_view(ctl, state, deferred=bool(pages))
         data = self.service.get_bootstrap_state(self.tid, quality_only=quality, computed_state=state)
+        if ctl.space:
+            from app.quality_drafts import hidden_rules
+            hidden = hidden_rules(ctl, (r["ruleCode"] for r in data["qcRules"]), original)
+            data["qcRules"] = [r for r in data["qcRules"] if r["ruleCode"] not in hidden]
+        from app.quality_review import review_states
+        reviews = review_states(ctl, data["qcIssues"], state.get("_issueKeys", {}))
+        if reviews:
+            data["qcIssues"] = [dict(i, canReview=reviews[i["issueId"]] == "READY", reviewState=reviews[i["issueId"]])
+                                if i["issueId"] in reviews else i for i in data["qcIssues"]]
         if compact:
             data["releaseDetails"] = ctl.summary(computed_state=state)
         if replay_limited(ctl):
@@ -360,8 +370,12 @@ class ResearchRoutes:
             from app.associations import handle
             self._send_envelope(handle(ctl, body))
             return
-        if ctl.space and route == "POST /fusion/links":
-            raise RequestError(409,"项目资料请在数据融合中核对患者和就诊，由另一位审核人确认")
+        if route in ("GET /fusion/links","POST /fusion/links"):
+            if ctl.space:
+                raise RequestError(409,"项目资料请在数据融合中核对患者和就诊，由另一位审核人确认")
+            from app.link_review import handle
+            self._send_envelope(handle(ctl, self._read_json() if self.command=="POST" else None))
+            return
         if self.endpoint.split("/")[1] == "feeds":
             from app.incremental import handle
             self._send_envelope(handle(ctl, route, self._read_json()))
@@ -448,13 +462,22 @@ class ResearchRoutes:
         if self.endpoint.startswith(("/audit/", "/vault/")) and not self.actor.reviewer:
             raise RequestError(403, "需要审核权限")
         if route == "GET /qc/preview":
-            from app.quality_checks import BUILTIN, EDITION, enriched, preview, supported
+            from app.quality_checks import BUILTIN, EDITION, enriched, preview, supported, templates
+            from app.quality_drafts import domain_allowed, hidden_rules
+            from app.reports import scope_for
             episodes = enriched(ctl, ctl.clinical_state())
             scoped = [code for code, in ctl.conn.execute("SELECT rule_code FROM qc_rules WHERE tenant_id=?", (tid,))
                       if ctl.space and "@" in code and supported(code)]
+            hidden = hidden_rules(ctl, scoped, episodes)
+            fields = scope_for(ctl).get("fields", {}) if ctl.space else None
+
+            def visible(codes):
+                return [c for c in codes if c not in hidden and (fields is None or domain_allowed(c, fields))]
+
+            checks = visible([*templates(bool(ctl.space)), *scoped])
             self._send_envelope({"version": ctl.release["version"], "edition": EDITION,
-                                 "checks": preview(episodes, project=bool(ctl.space), scoped=scoped),
-                                 "builtins": preview(episodes, codes=BUILTIN)})
+                                 "checks": preview(episodes, project=bool(ctl.space), codes=checks),
+                                 "builtins": preview(episodes, codes=visible(BUILTIN))})
             return
         if self.command == "GET":
             self._route_GET()

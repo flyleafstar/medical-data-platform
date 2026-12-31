@@ -109,7 +109,7 @@ export function navigation({source:w,first,projectId,batchId,checked}:Navigation
       groups.数据采集=editor||study?tools("ingestion"):[];
       if(feed)groups.数据采集.push([panels.feed,link("ingestion",tid,project,{jobId})+"&tab=incremental"]);
       groups.数据采集.push(...tools("batches"));
-      if(!study)groups.治理与融合=editor?tools("quality","governance","identity","fusion","privacy"):tools("governance","identity");
+      if(!study)groups.治理与融合=editor?tools("quality","governance","identity","fusion","privacy"):tools("quality","governance","identity","fusion");
     }
     groups.科研交付=study?tools("oncology","datasets","release"):tools(...(editor?["archive"]:[]),"datasets","release");
     if(!home)current=feed&&page==="ingestion"&&q.get("tab")==="incremental"&&!q.has("batchId")?panels.feed:

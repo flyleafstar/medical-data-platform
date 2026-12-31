@@ -52,10 +52,10 @@ function ResearchRoutes() {
           {canEdit && <>
             <Route path="/ingestion" element={<IngestionPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
-            <Route path="/quality" element={<QualityPage />} />
-            <Route path="/fusion" element={<FusionPage />} />
             <Route path="/archive" element={<ArchivePage />} />
           </>}
+          {session.user.role !== "VIEWER" && <Route path="/quality" element={<QualityPage />} />}
+          {session.user.role !== "VIEWER" && <Route path="/fusion" element={<FusionPage />} />}
           {session.user.role !== "VIEWER" && <Route path="/identity" element={<IdentityPage />} />}
           {session.user.role !== "VIEWER" && <Route path="/governance" element={<GovernancePage key={params.get("batchId")} />} />}
           {session.user.role !== "VIEWER" && <Route path="/system" element={<SystemPage />} />}

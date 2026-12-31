@@ -159,9 +159,12 @@ class OfflineFormats(unittest.TestCase):
         self.upload({"his.csv.gz": gzip.compress(visits.encode("gb18030")),
                      "lis.tsv.gz": gzip.compress(labs.encode("utf-16"))})
         state = self.state()
-        self.assertEqual(len(state["orphanRecords"]), 1)
-        self.assertEqual(len(state["orphanRecords"][0]["candidateEpisodeIds"]), 2)
-        self.assertEqual(sum(ep["lisMetricCount"] for ep in state["episodes"]), 1)
+        self.assertEqual([len(o["candidateEpisodeIds"]) for o in state["orphanRecords"]], [2, 2])
+        self.assertEqual(sum(ep["lisMetricCount"] for ep in state["episodes"]), 0)
+        with self.db.session() as db:
+            values = [db.execute("SELECT val FROM raw_labs WHERE tenant_id=? AND lab_id=?",
+                                 (self.tid, o["recordId"])).fetchone()[0] for o in state["orphanRecords"]]
+        self.assertCountEqual(values, [-2, 3.5])
         self.assertFalse(any(ep["primaryIcd10Code"] for ep in state["episodes"]))
         self.assertIn("右肺上叶未见异常", [ep["primaryIcd10Name"] for ep in state["episodes"]])
 

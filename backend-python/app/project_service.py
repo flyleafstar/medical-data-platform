@@ -266,17 +266,35 @@ class Projects:
         x = self.idx.x
         if task["state"] == "CANCELLED":
             conflict("该范围已关闭，请从原批次查看历史")
-        cases = x.cases
+        ref = required_text(self.b, "member") if "member" in self.b else None
+        if ref is not None and (self.ctl.oncology or ref not in self.plan.total or ref not in x.cases):
+            raise RequestError(404, "当前任务未找到该事件")
         if self.ctl.space and not self.ctl.oncology:
-            from app.project_access import clinical_view
-            cases = {e["episodeId"]:e for e in clinical_view(self.ctl,x.state)["episodes"]}
+            from app.project_access import active_sources, inventory_view, scoped_events
+            from app.reports import scope_for
+            gov = self.plan.gov
+            if not gov or task["batchId"] != gov["id"] or gov["inactive"]:
+                conflict("当前任务范围已变化，请刷新后核对")
+            scope = scope_for(self.ctl)
+            allow(scope, "当前项目没有可查看范围")
+            selected = active_sources(self.idx,gov["sources"])
+            if ref is not None:
+                from app.lab_conditions import project_episode
+                from app.records import clean_detail
+                from app.stage_fields import project
+                fused = self.plan.ready and ref in self.plan.target
+                rows = scoped_events(self.idx,selected & x.sources[ref],{ref},scope,fused=fused)
+                details = project(self.ctl,rows,scope,"fusion" if fused else "govern")
+                if not details:
+                    raise RequestError(404, "当前任务未找到该事件")
+                for name in ("alignmentMethod","alignmentConfidence"):
+                    details[0][name] = rows[0][name]
+                return clean_detail(project_episode(details[0],scope))
+            x = inventory_view(self.idx,selected,self.plan.total,scope,ready=self.plan.ready)
+        if ref is not None:
+            return x.cases[ref]
         rows = ({"ref": key, "pass": key in self.plan.valid, "inScope": key in self.plan.target,
-                 "flagged": key in x.flagged} for key in sorted(self.plan.total) if key in cases)
-        if "member" in self.b:
-            ref = required_text(self.b, "member")
-            if self.ctl.oncology or ref not in cases or ref not in self.plan.total:
-                raise RequestError(404, "当前任务未找到该事件")
-            return cases[ref]
+                 "flagged": key in x.flagged} for key in sorted(self.plan.total) if key in x.cases)
 
         def matches(row):
             if mode == "flagged" and not row["flagged"]:

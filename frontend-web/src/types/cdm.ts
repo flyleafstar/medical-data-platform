@@ -388,6 +388,10 @@ export interface QcIssueRecord {
   rawConflictSnapshot: string;
   suggestedOperator: string;
   status: "OPEN" | "AUTO_CLEANED" | "MANUAL_FIXED" | "QUARANTINED";
+  canReview?: boolean;
+  batchId?: string;
+  detached?: boolean;
+  reviewState?: "READY" | "SELF" | "UNVERIFIED" | "FORBIDDEN";
   resolvedBy?: string;
   resolvedAt?: string;
 }

@@ -228,7 +228,7 @@ export function Work({fusion,view}:{fusion:boolean;view?:Panel}){
       {fusion&&<div className="sp-metrics">{metrics.map(([k,v])=><div key={k}><p>{k}</p><strong>{count(Number(v||0))}</strong></div>)}</div>}
       {fusion&&!study&&<p>共 {count(p.total)} 次事件，其中 {count(i.linked)} 次关联到其他资料。同一事件可对应多条记录。</p>}
       <div className="sp-row">
-        {tools.filter(([k])=>s.duty!=="REVIEW"||k==="governance").map(([k,label])=><Link key={k} className="btn" to={link(k,tid,p.id,params)}>{label}</Link>)}
+        {tools.filter(([k])=>s.duty!=="REVIEW"||k==="governance"||k==="quality").map(([k,label])=><Link key={k} className="btn" to={link(k,tid,p.id,params)}>{label}</Link>)}
         {!study&&!!i.documents&&<Link className="btn" to={withStage(overview(tid,"browse")+"&view=notes",independent&&p.ready?{stage:"govern",stageBatch:p.governanceId}:undefined)}>文书证据核验</Link>}
         {!study&&!fusion&&<Link className="btn" to={link("governance",tid,p.id,{...params,scope:"knowledge"})}>项目映射库</Link>}
         <button className="btn" aria-expanded={details} onClick={()=>show(!details)}>{details?"收起清单":"核对事件清单"}</button>

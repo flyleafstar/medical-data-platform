@@ -28,7 +28,23 @@ def event(table, r):
         return visit, patient, "diagnosis", r["icd_code"].strip(), "ICD"+r["icd_version"], None
 
 
-def events(files, grants, eligible, times, scope):
+def care_sources(ctl, sources, grants, allowed=None):
+    """所选批次决定可见事件。核实在科区间还须覆盖本次就诊的全部有效转科起点。"""
+    care, transfers = set(), set()
+    for key, batch, kind, ident in ctl.conn.execute("""
+            SELECT c.syxh,c.batch_id,c.kind,c.id FROM raw_care_events c JOIN raw_visits v
+            ON v.tenant_id=c.tenant_id AND v.syxh=c.syxh AND v.id_card=c.pat_id_card
+            WHERE c.tenant_id=?""", (ctl.tid,)):
+        if kind not in grants or allowed is not None and key not in allowed:
+            continue
+        if batch in sources:
+            care.add(key)
+        if kind == "service":
+            transfers.add((key, batch, ident))
+    return care, transfers
+
+
+def events(files, grants, eligible, times, scope, *, pending=None):
     result = defaultdict(list)
     for batch, table, meta, data in files:
         if table not in ("diagnoses_icd", "emar", "events", "增量"):
@@ -56,6 +72,9 @@ def events(files, grants, eligible, times, scope):
             else:
                 if (kind=="followup" and seconds<=duration) or (kind!="followup" and not 0<=seconds<=duration):
                     continue
+                # 仅核销已由原件回执、当前落地行、患者和住院时刻共同证实的起点。
+                if table == "增量" and kind == "service" and value == "START" and pending:
+                    pending.discard((key, batch, row.get("record_key")))
                 shifted = dt.date.fromisoformat(ep["anchorEventDate"]) + ((start+dt.timedelta(seconds=seconds)).date()-start.date())
                 if not stay_cohort.in_window(shifted.isoformat(), scope):
                     continue
@@ -64,7 +83,7 @@ def events(files, grants, eligible, times, scope):
     return result
 
 
-def records(ctl, sources, scope, episodes, grants, codes=()):
+def records(ctl, sources, scope, episodes, grants, codes=(), *, partial=None):
     extra = {"events"} if grants else set()
     if "treatment" in grants:
         extra.add("emar")
@@ -78,18 +97,21 @@ def records(ctl, sources, scope, episodes, grants, codes=()):
         # The reader is scoped to one user and project. Re-read and hash the authenticated files on every request.
         basis = [(b,t,m,hashlib.sha256(data).hexdigest()) for b,t,m,data in files]
         view = ctl.view
-        # 转科可以分批到达。漏选其中一批时，不能让前一科室延续到出院。
-        partial = set()
+        pending = set()
         if "service" in grants:
-            partial = {key for key, batch in ctl.conn.execute(
-                "SELECT DISTINCT syxh,batch_id FROM raw_care_events WHERE tenant_id=? AND kind='service'",
-                (ctl.tid,)) if key in allowed and batch not in sources}
-        event_key = fingerprint([basis,scope,sorted(allowed),sorted(grants),sorted(partial)])
+            _, pending = care_sources(ctl, sources, grants, allowed)
+        event_key = fingerprint([basis,scope,sorted(allowed),sorted(grants),sorted(pending)])
         if view.get("eventKey") != event_key:
-            observed = events(files, grants, allowed, times, scope)
-            for key in partial:
+            observed = events(files, grants, allowed, times, scope, pending=pending)
+            view.update(eventKey=event_key, tableEvents=observed, incompleteVisits={k for k,_,_ in pending})
+        observed = view["tableEvents"]
+        if partial is not None:
+            partial.update(view["incompleteVisits"])
+        elif view["incompleteVisits"]:
+            # 病程可以展示孤立的获准起点，科研筛选与取值不可拿它们推算在科区间。
+            observed = observed.copy()
+            for key in view["incompleteVisits"]:
                 observed[key] = [e for e in observed.get(key, ()) if e["kind"] != "service"]
-            view.update(eventKey=event_key, tableEvents=observed)
         labs = {}
         if codes:
             token = fingerprint([sorted(codes), basis])
@@ -99,7 +121,7 @@ def records(ctl, sources, scope, episodes, grants, codes=()):
                 view.update(tableToken=token, tableOffsets=offsets, tableLocations=loc)
             labs = view["tableOffsets"]
             addresses.update(view["tableLocations"])
-        return times, addresses, view["tableEvents"], labs
+        return times, addresses, observed, labs
     except (OSError, ValueError, csv.Error, KeyError, OverflowError) as exc:
         raise RequestError(409, "无法核对科研变量原件，请检查本项目来源与时间字段") from exc
 
@@ -113,7 +135,6 @@ def with_course(ctl, ep, scope, *, prepared=None):
         return ep
     visit = ep["rawSyxh"]
     labs = ep["lisDetails"]
-    partial = ()
     if prepared is not None:
         sources, times, events, offsets, partial = prepared
     else:
@@ -123,7 +144,8 @@ def with_course(ctl, ep, scope, *, prepared=None):
         sources.difference_update(r[0] for r in ctl.conn.execute(
             "SELECT item_id FROM work_batches WHERE tenant_id=? AND archived=1", (ctl.tid,)))
         codes = {r["localCode"] for r in labs} if "service" in grants else set()
-        times, _, events, offsets = records(ctl, sources, scope, [ep], grants, codes)
+        partial = set()
+        times, _, events, offsets = records(ctl, sources, scope, [ep], grants, codes, partial=partial)
     if visit not in times:
         return ep
     _, start, duration = times[visit]

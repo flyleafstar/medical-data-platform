@@ -81,24 +81,29 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         # 重建 Service 验证 SQLite 持久化不会丢失数据
         svc2 = ResearchPlatformService(db_path=self.db_path, uploads_root=self.uploads_dir)
         state2 = svc2.get_bootstrap_state(self.tid)
-        self.assertEqual(len(state2["episodes"]), 8)
+        self.assertEqual(len(state2["episodes"]), 9)
         self.assertEqual(sum("HIS" in e["modalitiesBitmap"] for e in state2["episodes"]), 7)
         uploaded = [e for e in state2["episodes"] if e["batchId"] == batch["batchId"]]
-        self.assertEqual(len(uploaded), 2)
+        self.assertEqual(len(uploaded), 3)
         uploaded_ep, = [e for e in uploaded if e["rawSyxh"] == "DR_ZY20261201"]
-        self.assertEqual(set(uploaded_ep["modalitiesBitmap"]), {"HIS", "LIS", "PACS"})
-        self.assertEqual(uploaded_ep["alignmentMethod"], "TEMPORAL_WINDOW")
-        self.assertEqual(uploaded_ep["lisMetricCount"], 2)
-        series, = uploaded_ep["pacsSeriesList"]
+        self.assertEqual(set(uploaded_ep["modalitiesBitmap"]), {"HIS", "LIS"})
+        self.assertEqual(uploaded_ep["alignmentMethod"], "EXACT_APPLY_NO")
+        self.assertEqual(uploaded_ep["lisMetricCount"], 1)
+        pacs, = [e for e in uploaded if e["modalitiesBitmap"] == ["PACS"]]
+        self.assertEqual(pacs["alignmentMethod"], "STANDALONE")
+        series, = pacs["pacsSeriesList"]
         self.assertTrue(series["hasPixels"])
         self.assertEqual(series["instanceSliceCount"], 5)
 
         # 文件名含就诊号不构成同源证据。切片独立，散装文书留作未关联记录。
-        slide, = [e for e in uploaded if e["alignmentMethod"] == "STANDALONE"]
+        slide, = [e for e in uploaded if e["modalitiesBitmap"] == ["PATHOLOGY"]]
+        self.assertEqual(slide["alignmentMethod"], "STANDALONE")
         self.assertEqual(slide["modalitiesBitmap"], ["PATHOLOGY"])
         self.assertEqual(slide["pathologySlideCount"], 1)
         self.assertNotEqual(slide["personId"], uploaded_ep["personId"])
-        doc, = [r for r in state2["orphanRecords"] if r["batchId"] == batch["batchId"]]
+        doc, lab = sorted((r for r in state2["orphanRecords"] if r["batchId"] == batch["batchId"]),
+                          key=lambda r: r["modality"])
+        self.assertEqual((lab["modality"], lab["candidateEpisodeIds"]), ("LIS", [uploaded_ep["episodeId"]]))
         self.assertEqual((doc["modality"], doc["candidateEpisodeIds"]), ("EMR", []))
 
     def test_dicom_patient_id_cannot_be_replaced_by_another_key(self):
@@ -123,11 +128,17 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         with self.svc.db.session() as conn:
             row, = conn.execute("SELECT syxh, pat_id_card FROM raw_pacs_series WHERE tenant_id=? AND batch_id=?",
                                 (self.tid, batch["batchId"]))
-            self.assertEqual(tuple(row), (visit, patient))
+            self.assertNotEqual(row["syxh"], visit)
+            from app.crypto_utils import sm3_hex
+            asset_key = "DICOM_" + sm3_hex(f"{batch['batchId']}|{patient}")
+            self.assertEqual(row["pat_id_card"], asset_key)
+            asset, = conn.execute("SELECT channel,id_card FROM raw_visits WHERE tenant_id=? AND syxh=?",
+                                  (self.tid, row["syxh"]))
+            self.assertEqual(tuple(asset), ("ASSET", asset_key))
 
     def test_manual_orphan_fusion_and_qc_fix(self) -> None:
         st0 = self.svc.get_bootstrap_state(self.tid)
-        # 种子数据应有 2 条孤儿记录（LAB_ORPHAN_01 + PACS_ORPHAN_01）
+        # 两条独立记录未自动挂接。
         orphan_ids = {o["recordId"] for o in st0["orphanRecords"]}
         self.assertIn("LAB_ORPHAN_01", orphan_ids)
         self.assertIn("PACS_ORPHAN_01", orphan_ids)
@@ -145,7 +156,7 @@ class TestDoctorResearchPlatformBackend(unittest.TestCase):
         self.assertNotIn("LAB_ORPHAN_01", {o["recordId"] for o in res2["orphanRecords"]})
 
         # 测试跨模态左右肺侧别冲突修复
-        lat_issue = next(i for i in st0["qcIssues"] if i["ruleCode"] == "CROSS-LATERALITY-001")
+        lat_issue, = [i for i in st0["qcIssues"] if i["ruleCode"] == "CROSS-LATERALITY-001"]
         resolve_qc_issue_in_db(self.svc.db, self.tid, lat_issue["issueId"], "AUTO_CLEANED")
         st_fixed = self.svc.get_bootstrap_state(self.tid)
         ep_lin = next(e for e in st_fixed["episodes"] if e["rawSyxh"] == "ZY202610019")

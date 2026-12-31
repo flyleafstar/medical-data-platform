@@ -8,13 +8,12 @@ import re
 import zlib
 
 from app import clinical_labels, file_inputs, lab_reports, lab_revisions, lab_timing, mapping_library, mimic_import
-from app.batch_index import fingerprint
 from app.crypto_utils import normalize_date_str
 from app.extraction import DETAIL, SCHEMA, limits
 from app.governance import RequestError
 from app.identity import episode_id
 from app.lab_reference import missing_unit, valid_loinc
-from app.lab_replay import source_key
+from app.lab_replay import replay_row
 from app.oncology_schema import PHASES, STUDIES
 from app.project_access import live
 from app.stay_cohort import in_window
@@ -107,10 +106,7 @@ def table_row(ctl, batch, manifest, table, index, position):
         line, record = next(islice(rows, position, None), (None, None))
         if not record:
             raise ValueError
-    if mimic:
-        return line, record, {}
-    mapping = sheet["fieldMapping"]
-    return line, {k: record[v] for k, v in mapping.items()}, {k: v for k, v in record.items() if k not in mapping.values()}
+    return line, record, {} if mimic else sheet["fieldMapping"]
 
 
 def change(ctl, row, key):
@@ -150,18 +146,16 @@ def lab_source(ctl, row, key, meta, raw):
     if not match:
         return "", raw
     table, position = map(int, match.groups())
-    line, r, extra = table_row(ctl, batch, manifest, "LIS", table, position - 1)
+    line, record, mapping = table_row(ctl, batch, manifest, "LIS", table, position - 1)
     stored = ctl.conn.execute("""SELECT source_table,source_row,source_key,digest FROM intake_lab_rows
         WHERE tenant_id=? AND batch_id=? AND lab_id=?""", (ctl.tid, batch, key)).fetchone()
-    identifier = source_key(ctl.tid, r)
-    r.pop("source_system", None)
-    r.pop("source_record_id", None)
+    identifier, _, r, _, digest = replay_row(ctl.tid, record, mapping)
     if (identifier != raw["source_record_id"] or normalize_date_str(r["exam_date"], "") != raw["exam_date"]
             or r.get("local_code", "") != raw["local_code"]
             or r.get("pat_id_card") and r["pat_id_card"] != raw["pat_id_card"]
             or r.get("syxh") and r["syxh"] != raw["syxh"]
             or not (r.get("pat_id_card") or r.get("syxh"))
-            or stored and (stored[1:] != (line, identifier or None, fingerprint([ctl.tid, r, extra])))):
+            or stored and stored[1:] != (line, identifier or None, digest)):
         raise ValueError
     text = r.get("val", "")
     number = float(text) if lab_reports._NUMBER.fullmatch(text) else None
@@ -273,7 +267,8 @@ def visits(ctl, row, meta, ep, context, add):
         source = "MIMIC-IV 住院原表"
     elif match := re.fullmatch(r"V_" + re.escape(batch) + r"_([0-9]+)_([0-9]+)", raw["id"]):
         table, index = map(int, match.groups())
-        line, r, _ = table_row(ctl, batch, json.loads(meta["manifest_json"]), "HIS", table, index - 1)
+        line, record, mapping = table_row(ctl, batch, json.loads(meta["manifest_json"]), "HIS", table, index - 1)
+        r = {k: record[v] for k, v in mapping.items()}
         if (r.get("syxh") and r["syxh"] != ep["rawSyxh"] or r.get("id_card") and r["id_card"] != raw["id_card"]
                 or not (r.get("id_card") or r.get("syxh"))):
             raise ValueError
@@ -413,7 +408,7 @@ def original(ctl, row, current):
         return unavailable("来源批次不可用或已暂停，请先核对批次。")
     fields = []
     # Batch evidence already identifies the source term, its unit and the mapped target.
-    allowed = set(scope["fields"][DOMAIN[domain]]) | {"localCode", "loincCode", "unitStd", "primaryIcd10Code",
+    allowed = set(scope["fields"][DOMAIN[domain]]) | {"loincCode", "unitStd", "primaryIcd10Code",
         "stdProtocolCode", "modalityCode", "noteDomain", "status"}
 
     def add(field, label, source, current):

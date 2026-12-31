@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { governanceClient as api } from "../api/governanceClient";
 import { usePlatform } from "../context/PlatformContext";
 import type { Preset, Rule as MappingRule } from "../components/MappingLab";
@@ -13,7 +13,7 @@ export const status:Record<string,string>={APPROVED:"通过",REJECTED:"退回",P
 type Change={edition?:string;id:number;status:string;basis:string;author:string;reviewer?:string;reason?:string;submitted:string;reviewed?:string;enabled?:boolean;action?:string;stdCode?:string;presetName?:string;version?:string;editionId?:string};
 export type Coverage={inputs:number;checked:number;hits:number;missed:number;inapplicable:number;insufficient:number;
   eventsByGroup:Record<string,number>;reasons:Record<string,{label:string;group:string;count:number;action?:string}>};
-export type Rule=Partial<Coverage>&{code:string;kind:string;name:string;domain:string;category?:string;general?:boolean;severity:string;inputs:number;checked:number;hits:number;events:number;
+export type Rule=Partial<Coverage>&{restricted?:boolean;code:string;kind:string;name:string;domain:string;blockingEvents?:number;category?:string;general?:boolean;severity:string;inputs:number;checked:number;hits:number;events:number;
   condition:string;beforeHits?:number;resolved?:number;introduced?:number;local?:string;builtin?:boolean;configured?:boolean;pending?:boolean;updated?:string;history?:Change[]};
 export type UnitAssessment={state:"exact"|"alias"|"uncertain"|"missing"|"dimensionless"|"unmapped";code:string;basis:string};
 export type Term={unitAssessment?:UnitAssessment;assessment?:{rank:number;isolated?:number;reason:string;category:string};displayName?:string;edition?:string;key:string;domain:string;batch:string;name:string;code:string;unit:string;count:number;source:string;target:string;
@@ -49,6 +49,11 @@ export function useEvidence<T>(body:object, version=0):{value?:T;error?:string}{
     return ()=>stop.abort();
   },[key,payload]);
   return result?.key===key?result:{};
+}
+export function useSummary(body:object,version=0) {
+  const {value,error}=useEvidence<Summary>(body,version);
+  const visible=useMemo(()=>value&&({...value,rules:value.rules.filter(r=>!r.restricted)}),[value]);
+  return {value:visible,error};
 }
 export const scope=(s:Summary)=>({id:s.batch,runId:s.runId||undefined,proof:s.proof,trialCode:s.trialCode,qualityTrialId:s.qualityTrialId});
 

@@ -1,5 +1,4 @@
 """项目阶段的内部事件投影。保留就诊锚点供后续授权，绝不回填未选明细。"""
-from collections import defaultdict
 from copy import deepcopy
 import csv
 
@@ -36,7 +35,7 @@ def _alignment(ep, notes):
     return "EXACT_APPLY_NO", 1.0
 
 
-def _prepare(ctl, sources, allowed, scope, service_batches):
+def _prepare(ctl, sources, allowed, scope, transfers):
     """一次核验所选原件。仅明细入选时，另取关联 HIS 的时钟，不取该批病程或检验。"""
     grants = scope["variables"]
     extra = {"events"}
@@ -56,12 +55,10 @@ def _prepare(ctl, sources, allowed, scope, service_batches):
             if anchors - feeds:
                 clocks.extend(clock.originals(ctl, anchors - feeds, only={"HIS", "admissions"}))
         times = clock.stay_times(ctl, files + clocks)
-        observed = variable_sources.events(files, grants, allowed, times, scope)
+        observed = variable_sources.events(files, grants, allowed, times, scope, pending=transfers)
         codes = {r["localCode"] for ep in allowed.values() for r in ep["lisDetails"]} if "service" in grants else set()
         offsets = clock.offsets(ctl, files, codes, times) if codes else {}
-        # 已选但缺增量时刻回执，与未选同样不能用于延续科室。
-        proven = {batch for batch, table, _, _ in files if table == "增量"}
-        partial = {key for key in allowed if service_batches.get(key, set()) - proven}
+        partial = {key for key,_,_ in transfers if key in allowed}
         return sources, times, observed, offsets, partial
     except (OSError, ValueError, csv.Error, KeyError, OverflowError) as exc:
         raise RequestError(409, "阶段病程原件无法核对，请检查所选来源及住院时刻") from exc
@@ -94,16 +91,7 @@ def events(ctl, sources, refs, scope, *, fused=False, state=None, deferred=()) -
             WHERE d.tenant_id=?""", (ctl.tid,)) if b in sources}
 
     # 增量事件可能是该批唯一的明细。任何一个转科起点未选，都不能外推在科区间。
-    care, service_batches = set(), defaultdict(set)
-    if grants:
-        for key, batch, kind in ctl.conn.execute("""
-                SELECT c.syxh,c.batch_id,c.kind FROM raw_care_events c JOIN raw_visits v
-                ON v.tenant_id=c.tenant_id AND v.syxh=c.syxh AND v.id_card=c.pat_id_card
-                WHERE c.tenant_id=?""", (ctl.tid,)):
-            if kind in grants and batch in sources:
-                care.add(key)
-            if kind == "service":
-                service_batches[key].add(batch)
+    care, transfers = variable_sources.care_sources(ctl, sources, grants) if grants else (set(),set())
 
     selected = []
     for source in candidates:
@@ -137,7 +125,7 @@ def events(ctl, sources, refs, scope, *, fused=False, state=None, deferred=()) -
                and (fused or not ep["modalitiesBitmap"])
                and (ep["_hasVisit"] or ep["rawSyxh"] in care or "service" in grants and ep["lisDetails"])}
     if allowed:
-        prepared = _prepare(ctl, sources, allowed, scope, service_batches)
+        prepared = _prepare(ctl, sources, allowed, scope, transfers)
         if fused:
             selected = [variable_sources.with_course(ctl, ep, scope, prepared=prepared)
                         if ep["rawSyxh"] in allowed else ep for ep in selected]

@@ -174,7 +174,8 @@ CREATE TABLE IF NOT EXISTS raw_visits (
     diag_laterality TEXT NOT NULL DEFAULT 'UNPAIRED',
     local_proc_code TEXT NOT NULL DEFAULT '',
     local_proc_name TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    open_admitted TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_raw_visits_tenant_syxh ON raw_visits(tenant_id, syxh);
 
@@ -362,6 +363,15 @@ CREATE TABLE IF NOT EXISTS asset_decisions (
     reviewer TEXT, reviewed TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS active_asset_decision ON asset_decisions(tenant_id,asset)
+    WHERE status='PENDING';
+
+CREATE TABLE IF NOT EXISTS fusion_reviews (
+    id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, modality TEXT NOT NULL, record_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL, action TEXT NOT NULL, basis TEXT NOT NULL, digest TEXT NOT NULL,
+    author TEXT NOT NULL, created TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING',
+    reviewer TEXT, reviewed TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pending_fusion_review ON fusion_reviews(tenant_id,modality,record_id)
     WHERE status='PENDING';
 
 CREATE TABLE IF NOT EXISTS fusion_links (
@@ -808,6 +818,7 @@ class ResearchDatabase:
         migrations = [
             ("oncology_series", "layout", "TEXT NOT NULL DEFAULT '{}'"),
             ("raw_visits", "visit_source", "TEXT DEFAULT ''"),
+            ("raw_visits", "open_admitted", "TEXT"),
             ("raw_labs", "source_record_id", "TEXT NOT NULL DEFAULT ''"),
             ("raw_emr_docs", "storage_rel_path", "TEXT NOT NULL DEFAULT ''"),
             ("raw_emr_docs", "pdf_pages", "INTEGER NOT NULL DEFAULT 0"),
@@ -824,6 +835,8 @@ class ResearchDatabase:
             if col not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
+        from app.qc_migration import preserve_blockers
+        preserve_blockers(conn)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_lab_source_record "
                      "ON raw_labs(tenant_id, source_record_id) WHERE source_record_id <> ''")
 

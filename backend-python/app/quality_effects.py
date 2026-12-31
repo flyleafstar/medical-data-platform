@@ -95,15 +95,28 @@ def handle(ctl, route, body):
         return {"id":ctl.audit("QUALITY_BASELINE",ctl.tid,after)["auditId"]}
     if before is None:
         before = snapshot(ctl,False)
+    from app.quality_drafts import domain_allowed, hidden_rules
+    from app.reports import scope_for
+    fields = scope_for(ctl).get("fields", {})
+    hidden = hidden_rules(ctl, after["stats"])
     rows = []
     for code, current in after["stats"].items():
+        if code in hidden or not domain_allowed(code, fields):
+            continue
         domain, name = definition(code)
         prior = before["stats"].get(code)
         same = bool(prior and before["edition"]==after["edition"] and prior["records"]==current["records"]
                     and before["scope"].get(code, before["scope"][domain])==after["scope"].get(code, after["scope"][domain]))
         rows.append(dict(code=code,name=name,domain=domain,before=prior,after=current,comparable=same,
                          reduction=prior["hits"]-current["hits"] if same else None))
+
+    def totals(data):
+        return dict(data, copies=0) if data and "images" not in fields else data
+
+    metrics = after["activity"]
     return dict(proof=proof, history=history, baselineId=key, version=after["version"], events=after["events"],
                 edition=after["edition"], priorEdition=before["edition"],
-                unlinked=after["unlinked"], activity=after["activity"], rows=rows,
-                priorTotals=before.get("totals") if key else None, totals=after["totals"])
+                unlinked=after["unlinked"], rows=rows, activityRestricted="labs" not in fields,
+                activity=metrics if "labs" in fields else dict.fromkeys(metrics, 0),
+                copiesRestricted="images" not in fields,
+                priorTotals=totals(before.get("totals")) if key else None, totals=totals(after["totals"]))

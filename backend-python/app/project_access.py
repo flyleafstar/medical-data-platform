@@ -397,11 +397,12 @@ def clinical_view(ctl, state, *, deferred=False):
             ep[name] = original[key][name]
         records[key] = {r[col] for attr,col in DETAIL.values() for r in ep[attr]}
         records[key].add(key)
+    from app.qc_origin import DOMAIN
     issues, aliases = [], {}
     values = {"valueAsNumber","unitStd"} <= set(fields.get("labs", ()))
     for issue in state["qcIssues"]:
         key = issue["episodeId"]
-        if key not in records:
+        if key not in records or any(DOMAIN.get(m) not in fields for m in issue["modalitiesInvolved"].split("+")):
             continue
         row = dict(issue)
         if issue["recordKey"] == original[key]["rawSyxh"]:
@@ -428,9 +429,82 @@ def clinical_view(ctl, state, *, deferred=False):
                 _issueKeys=aliases, empiRecords=list(index.values()), orphanRecords=[], dicomDeidRecords=dicom, archiveRecords=[])
 
 
+def quality_view(ctl, state, *, deferred=False):
+    """对外工单和可操作编号须对应获批的检验原码。完整质控计数仍用原投影。"""
+    view = clinical_view(ctl, state, deferred=deferred)
+    refs = {i["episodeId"] for i in view["qcIssues"] if "@" in i["ruleCode"]} if ctl.space else set()
+    if not refs:
+        return view
+    by_visit = {ep["episodeId"]: {lab["measurementId"]:lab.get("localCode") for lab in ep["lisDetails"]}
+                for ep in view["episodes"] if ep["episodeId"] in refs}
+    issues, aliases = [], {}
+    for issue in view["qcIssues"]:
+        ref, key = issue["episodeId"], issue["recordKey"]
+        local = issue["ruleCode"].partition("@")[2]
+        if local:
+            labs = by_visit[ref]
+            if not (labs.get(key) == local or key == ref and local in labs.values()):
+                continue
+        issues.append(issue)
+        aliases[issue["issueId"]] = view["_issueKeys"][issue["issueId"]]
+    return dict(view, qcIssues=issues, _issueKeys=aliases)
+
+
+def active_sources(index, sources):
+    return {key for key in sources if key in index.items and index.items[key]["step"] == "ingest"
+            and not index.items[key]["inactive"]}
+
+
+def scoped_events(index, selected, refs, scope, *, fused=False):
+    """只按任务来源和获批资料类型取数。内部行还须经字段投影才能返回明细。"""
+    from app.extraction import DETAIL
+    from app.stage_events import events
+
+    hidden = {group:() for domain,(group,_) in DETAIL.items() if domain not in scope["fields"]}
+    cases = index.x.cases
+    rows = cases.values() if refs is None else (cases[k] for k in refs if k in cases)
+    state = {"episodes":(dict(ep,**hidden) for ep in rows)}
+    spec = scope if fused else dict(scope,variables=())
+    return events(index.ctl,selected,refs,spec,state=state,fused=fused)
+
+
+def inventory_view(index, selected, refs, scope, *, ready=False):
+    """任务清单和项目统计共用。保留原质控、治理签名和原始成员。"""
+    from copy import copy
+    from app.extraction import DETAIL
+
+    view = copy(index.x)
+    fields = scope["fields"]
+    view.cases = {}
+    visible = set()
+    flagged = {q["recordKey"] for q in view.state["qcIssues"]}
+    for ep in scoped_events(index,selected,refs,scope):
+        visit = ep["_hasVisit"] and "visits" in fields
+        if not visit and not any(ep[group] for group,_ in DETAIL.values()):
+            continue
+        view.cases[ep["episodeId"]] = ep
+        if visit:
+            visible.update((ep["episodeId"],ep["rawSyxh"]))
+        if flagged:
+            for group,ident in DETAIL.values():
+                visible.update(r[ident] for r in ep[group] if r[ident] in flagged)
+    if ready and refs is not None and scope.get("variables"):
+        # 常规资料足以计数时不展开病程。只为尚未计入的通过成员核验相关批次的原件。
+        missing = (view.valid & refs) - view.cases.keys()
+        if missing:
+            batches = {b for key in missing for b in view.sources[key] if b in selected}
+            for ep in scoped_events(index,batches,missing,scope,fused=True):
+                if ep.get("course",{}).get("events"):
+                    view.cases[ep["episodeId"]] = ep
+    issues = [q for q in view.state["qcIssues"] if q["episodeId"] in view.cases and q["recordKey"] in visible]
+    view.state = {"qcIssues":issues}
+    view.flagged = {q["episodeId"] for q in issues if q["status"] in ("OPEN","QUARANTINED")}
+    return view
+
+
 def board(ctl, *, versions_only=False):
     from app.version_release import datasets
-    from app.extraction import DETAIL, SCHEMA, limits, population
+    from app.extraction import SCHEMA, limits, population
     s, conn, tid = ctl.space, ctl.conn, ctl.tid
     duty = s["duty"]
     scope = json.loads(s["scope"])
@@ -441,36 +515,20 @@ def board(ctl, *, versions_only=False):
         data = index.board()
     project = next(iter(data["projects"]), None)
     if project and live(s) and duty!="RESEARCH" and not ctl.oncology and "study" not in scope["fields"]:
-        from copy import copy
-        from app.stage_events import events
-
-        # 只替换展示统计。批次原账、任务、签名和事件原有质控结论仍由 ProjectIndex 计算。
-        spec = dict(limits(scope),variables=())
+        spec = limits(scope)
         fields = spec["fields"]
-        active = {k for k,v in index.items.items() if v["step"]=="ingest" and not v["inactive"]}
-        hidden = {group:() for domain,(group,_) in DETAIL.items() if domain not in fields}
-        state = {"episodes":[dict(ep,**hidden) for ep in index.x.state["episodes"]]}
-        flagged = {q["recordKey"] for q in index.x.state["qcIssues"]}
+
+        # 全项目汇总也只补入已经复核的独立病程，不重复读取时刻原件。
+        approved = {}
 
         def inventory(sources, refs=None):
-            view = copy(index.x)
-            view.cases = {}
-            visible = set()
-            selected = active.intersection(sources)
-            for ep in events(ctl,selected,refs,spec,state=state):
-                visit = ep["_hasVisit"] and "visits" in fields
-                if not visit and not any(ep[group] for group,_ in DETAIL.values()):
-                    continue
-                view.cases[ep["episodeId"]] = ep
-                if visit:
-                    visible.update((ep["episodeId"],ep["rawSyxh"]))
-                if flagged:
-                    for group,ident in DETAIL.values():
-                        visible.update(r[ident] for r in ep[group] if r[ident] in flagged)
-            issues = [q for q in index.x.state["qcIssues"]
-                      if q["episodeId"] in view.cases and q["recordKey"] in visible]
-            view.state = {"qcIssues":issues}
-            view.flagged = {q["episodeId"] for q in issues if q["status"] in ("OPEN","QUARANTINED")}
+            selected = active_sources(index,sources)
+            view = inventory_view(index,selected,refs,spec,ready=project["ready"])
+            if refs is None:
+                for key,ep in approved.items():
+                    view.cases.setdefault(key,ep)
+            elif project["ready"] and spec.get("variables"):
+                approved.update((k,ep) for k,ep in view.cases.items() if ep.get("course"))
             counts = view.coverage(sources=sources)
             if spec["department"] or spec["start"] or spec["end"]:
                 counts["unlinked"] = 0
@@ -480,15 +538,16 @@ def board(ctl, *, versions_only=False):
                                          for o in index.x.state["orphanRecords"])
             return counts
 
-        data["inventory"] = inventory(index.x.imports)
         gid = project["governanceId"]
+        same = False
         if gid in index.items:
             refs = index.catalog.refs[gid]
             if project["referenceId"]:
                 refs = refs.intersection(index.catalog.refs.get(project["referenceId"],()))
             sources = index.items[gid]["sources"]
-            project["inventory"] = (data["inventory"].copy() if set(sources)==index.x.imports.keys()
-                                    and refs==index.x.cases.keys() else inventory(sources,refs))
+            project["inventory"] = inventory(sources,refs)
+            same = set(sources)==index.x.imports.keys() and refs==index.x.cases.keys()
+        data["inventory"] = project["inventory"].copy() if same else inventory(index.x.imports)
     cohorts = []
     if project and live(s) and duty in ("OWNER","RESEARCH","REVIEW"):
         for c in conn.execute("""SELECT cohort_id,name,criteria,evidence,created_at,created_by,members

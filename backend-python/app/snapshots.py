@@ -180,9 +180,15 @@ def handle(ctl, route, body):
         if not manifest:
             raise RequestError(409, "此版本未保存内容快照")
         proof = manifest["basis"]
+        from app.quality_drafts import hidden_rules
+        codes = [r["rule_code"] for r in proof.get("rules", [])]
+        hidden = set()
+        if ctl.space and any("@" in code for code in codes):
+            members = (e for e in ctl.clinical_state()["episodes"] if e["episodeId"] in manifest["rows"])
+            hidden = hidden_rules(ctl, codes, members, batches=set(proof["batches"]))
         ctl.audit("SNAPSHOT_EVIDENCE", ds["datasetId"], {"sha256": ds["stats"]["snapshot"]["sha256"]})
         return {"batches": proof["batches"], "criteria": proof["criteria"], "mappings": proof.get("mappings", []),
-                "sourceHash": proof.get("sourceHash"), "rules": [r["rule_code"] for r in proof.get("rules", [])],
+                "sourceHash": proof.get("sourceHash"), "rules": [code for code in codes if code not in hidden],
                 "policies": [r["policy_id"] for r in proof.get("policies", [])]}
     if route == "POST /snapshots/compare":
         target = datasets.get(required_text(body, "targetId"))

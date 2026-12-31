@@ -109,10 +109,14 @@ class LabConditions(ProjectCase):
         self.call("/archive/commit",{"episodeIds":[issue["episodeId"]]},status=403)
         self.call("/qc/verify-ocr",{"docId":"outside","episodeId":issue["episodeId"]},status=403)
         self.call("/qc/issues/QC_PRIVATE22_SEX_DIAG/resolve",{"status":"QUARANTINED"},status=404)
-        for key,status in ((issue["issueId"],"QUARANTINED"),("QC_PRIVATE11_SEX_DIAG","OPEN")):
-            updated = self.call("/qc/issues/"+key+"/resolve",{"status":status})
-            self.assertEqual((updated["issueId"],updated["status"]),(issue["issueId"],status))
-            self.assertNotIn("PRIVATE",str(updated))
+        held = self.call("/qc/issues/"+issue["issueId"]+"/resolve",{"status":"QUARANTINED"})
+        self.assertEqual((held["issueId"],held["status"]),(issue["issueId"],"QUARANTINED"))
+        self.call("/qc/issues/QC_PRIVATE11_SEX_DIAG/resolve",{"status":"OPEN"},status=403)
+        review = dict(issueId=issue["issueId"],version=self.call("/release")["version"],
+                      decision="APPROVED",reason="已核对病案，保留原诊断待核")
+        updated = self.call("/qc/review",review,A)
+        self.assertEqual((updated["issueId"],updated["currentStatus"]),(issue["issueId"],"OPEN"))
+        self.assertNotIn("PRIVATE",str([held,updated]))
         board = self.board()
         self.act("bind",sources=[ref(a) for a in board["assets"] if a["step"]=="ingest"],version=board["version"])
         task = self.board()["projects"][0]["tasks"][0]["id"]

@@ -97,7 +97,7 @@ def project_labs(rows, allowed, source, stage, service):
         yield lab
 
 
-def _course(ep, grants, labs, scope):
+def _course(ep, grants, labs, scope, has_visit):
     course = ep["course"]
     truncated = bool(course.get("truncated"))
     duration = course.get("duration")
@@ -130,10 +130,12 @@ def _course(ep, grants, labs, scope):
         event["table"] = "增量" if row.get("table") == "增量" else "events"
         events.append(event)
     result = dict(grants=grants, events=events)
-    if truncated:
-        result["truncated"] = True
-    elif type(duration) is int:
-        result["duration"] = duration
+    # 独立事件可借用同一就诊的核验时钟，不能因此展示未选 HIS 的出院边界。
+    if has_visit:
+        if truncated:
+            result["truncated"] = True
+        elif type(duration) is int:
+            result["duration"] = duration
     if "service" in grants:
         # 缺批或缺时刻回执时仍可展示已选事件，但不能从零散起点补出在科区间。
         segments = service_timeline.timeline(events, duration) if course.get("segments") else []
@@ -150,7 +152,7 @@ def _course(ep, grants, labs, scope):
                 totals[event["seconds"]] += 1
         result.update(counts=counts, segments=[
             dict(code=s["code"], start=s["start"], end=s["end"], count=totals[s["start"]])
-            for s in segments])
+            for s in segments] if has_visit else [])
     return result
 
 
@@ -171,9 +173,9 @@ def project(ctl, episodes, scope, stage, *, deferred=False):
         if stage == "fusion" and (independent or ep.get("identityPending")
                                   or ep.get("crossModalQcStatus") == "CONFLICT_BLOCKED"):
             continue
-        in_stay = not independent and ep.get("_hasVisit", "HIS" in ep.get("modalitiesBitmap", ())) and in_window(
-            _day(ep.get("anchorEventDate")), scope)
-        has_visit = bool(in_stay and fields.get("visits"))
+        in_stay = not independent and in_window(_day(ep.get("anchorEventDate")), scope)
+        own = ep.get("_hasVisit", "HIS" in ep.get("modalitiesBitmap", ()))
+        has_visit = bool(in_stay and own and fields.get("visits"))
         rows = {}
         for domain, (_, date) in DOMAINS.items():
             key, _ = DETAIL[domain]
@@ -181,7 +183,8 @@ def project(ctl, episodes, scope, stage, *, deferred=False):
             if fields.get(domain):
                 rows[domain] = [r for r in ep.get(key, ()) if in_window(
                     _day(ep.get(date) if domain == "slides" else r.get(date)), scope)]
-        if has_visit or any(rows.values()) or deferred and fields.get("labs") and ep.get("lisMetricCount"):
+        has_course = stage == "fusion" and in_stay and ep.get("course", {}).get("events")
+        if has_visit or has_course or any(rows.values()) or deferred and fields.get("labs") and ep.get("lisMetricCount"):
             selected.append((ep, independent, in_stay, has_visit, rows))
 
     allowed = set(fields.get("labs", ()))
@@ -233,6 +236,10 @@ def project(ctl, episodes, scope, stage, *, deferred=False):
             item["lisMetricCount"] = ep["lisMetricCount"]
             item["modalitiesBitmap"].append("LIS")
         if grants:
-            item["course"] = _course(ep, grants, item["lisDetails"], scope)
+            item["course"] = _course(ep, grants, item["lisDetails"], scope, has_visit)
+        if not item["modalitiesBitmap"]:
+            if not item.get("course", {}).get("events"):
+                continue
+            item["modalitiesBitmap"].append("EVENT")
         output.append(item)
     return output

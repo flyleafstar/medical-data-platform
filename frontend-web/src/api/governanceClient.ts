@@ -222,7 +222,7 @@ export class GovernanceApiClient {
     "pixels" | "pixels/start" | "pixels/frame" | "pixels/submit" | "pixels/review" | "pixels/revoke" | "records" | "records/episode" | "records/journey" | "records/reports" | "records/check" | "standards/catalog" | "standards/preview" |
     "standards/submit" | "standards/review" | "standards/template" | "standards/editions" | "standards/search" | "standards/report" | "standards/assist" | "standards/trial" |
     "standards/batch" | "standards/batch/view" | "standards/batch/next" | "ingestion/fields" | "standards/learning" | "standards/presets" |
-    "fusion/associations" | "intake/manifest" | "intake/backlog" | "feeds" | "feeds/preview" | "feeds/run" | "feeds/reconcile" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
+    "fusion/links" | "fusion/associations" | "intake/manifest" | "intake/backlog" | "feeds" | "feeds/preview" | "feeds/run" | "feeds/reconcile" | "identity" | "identity/alerts" | "identity/preview" | "identity/submit" | "identity/review" |
     "snapshots/freeze" | "snapshots/compare" | "snapshots/evidence" | "qc/preview" | "qc/scan" | "qc/draft" | "qc/trial" | "qc/effects" | "qc/baseline" |
     "qc/builtin" | "qc/terms" | "qc/assist" | "qc/propose" | "qc/review", body?: object, signal?: AbortSignal) {
     return (await this.requestOnlineOnly<T>("/" + path, {
@@ -555,22 +555,6 @@ export class GovernanceApiClient {
 
   async saveFusionPolicy(policy: Partial<FusionWindowPolicy>): Promise<ApiEnvelope<FusionWindowPolicy[]>> {
     const res = await this.requestOnlineOnly<FusionWindowPolicy[]>("/fusion/policies", { method: "POST", headers: this.headers(), body: JSON.stringify(policy) });
-    await this.bootstrapFromBackend();
-    return res;
-  }
-
-  async manualFusionLink(
-    episodeId: string,
-    modality: "LIS" | "EMR" | "PACS",
-    recordId: string,
-    action: "LINK" | "UNLINK",
-    note = ""
-  ): Promise<ApiEnvelope<{ episodes: MultimodalEpisode[]; orphanRecords: OrphanModalityRecord[] }>> {
-    const res = await this.requestOnlineOnly<{ episodes: MultimodalEpisode[]; orphanRecords: OrphanModalityRecord[] }>("/fusion/links", {
-        method: "POST",
-        headers: this.headers(),
-        body: JSON.stringify({ episodeId, modality, recordId, action, note }),
-      });
     await this.bootstrapFromBackend();
     return res;
   }

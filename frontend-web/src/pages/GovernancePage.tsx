@@ -83,7 +83,7 @@ function methodMatch(t:Term){
 }
 function link(tenantId:string, t:Term) {
   const view = t.domain==="MEASUREMENT_LIS" ? "labs" : t.domain==="PACS_PROTOCOL" ? "series" : "events";
-  return "/search?"+new URLSearchParams({tenantId,view,term:t.key});
+  return "/search?"+new URLSearchParams({tenantId,view,term:t.key,batchId:t.batchId});
 }
 
 export function GovernancePage() {

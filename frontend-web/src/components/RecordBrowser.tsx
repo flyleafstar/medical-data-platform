@@ -90,6 +90,7 @@ export function RecordBrowser({dataset,searchStage}: {dataset?:ResearchDatasetRe
   const allowed = staff || release.status === "PUBLISHED";
   const tenantId = activeTenant.tenantId;
   const termKey = staff && !dataset && !scope ? params.get("term") || undefined : undefined;
+  const batchId = termKey ? params.get("batchId") ?? undefined : undefined;
   const {state} = useLocation();
   const target = !dataset && !termKey && state?.tenantId===tenantId ? state : null;
   const initial = params.get("view");
@@ -118,12 +119,18 @@ export function RecordBrowser({dataset,searchStage}: {dataset?:ResearchDatasetRe
     setResult(undefined);
     setError("");
     if (allowed) void api.data<RecordPage>("records", {...filters, view, page, size, version,
-      ...(scope?stageBody(scope):{datasetId,split,termKey}),
+      ...(scope?stageBody(scope):termKey?{termKey,batchId}:{datasetId,split}),
       ...(preview ? {layout:"preview", modality:view==="slides"?"slides":kind} : {})},request.signal)
-      .then(r=>{if (!request.signal.aborted&&api.getTenantId()===tenantId) setResult(r);})
+      .then(r=>{
+        if(request.signal.aborted||api.getTenantId()!==tenantId)return;
+        const origin = r.term?.batchId;
+        if(termKey && (!origin || batchId && origin!==batchId || r.rows.some(row=>row.batchId!==origin)))
+          throw new Error("来源批次已变化，请重新选择词条。");
+        setResult(r);
+      })
       .catch(e=>{if (!request.signal.aborted) setError(errorMessage(e));});
     return ()=>{request.abort();focus.current++;};
-  }, [allowed, view, page, size, version, filters, datasetId, split, termKey, preview, kind,scope,tenantId]);
+  }, [allowed, view, page, size, version, filters, datasetId, split, termKey, batchId, preview, kind,scope,tenantId]);
 
   useLayoutEffect(()=>{
     if(!target?.episode||!allowed)return;
@@ -144,9 +151,11 @@ export function RecordBrowser({dataset,searchStage}: {dataset?:ResearchDatasetRe
     const source = hasSeries && canRead && !!dataset?.stats.snapshot;
     try {
       const ep = await api.data<MultimodalEpisode>("records/episode",{episodeId,version,evidence:true,
-        ...(scope?stageBody(scope):signal?{}:{datasetId,split,source,termKey})},signal);
+        ...(scope?stageBody(scope):termKey?{termKey,batchId:result?.term?.batchId}:signal?{}:{datasetId,split,source})},signal);
       if (signal?.aborted||current!==focus.current||api.getTenantId()!==tenantId) return;
       if(ep.episodeId!==episodeId)throw new Error("返回的就诊与所选记录不一致，请重新选择。");
+      if(termKey && (!ep.batchId || ep.batchId!==result?.term?.batchId || ep.labsDeferred))
+        throw new Error("无法核对本批明细，请重新选择词条。");
       if(scope&&tab==="sources")tab=ep.pacsSeriesList.length?"pacs":"overview";
       if (tab==="sources" && (source||id===episodeId) && !ep.pacsSeriesList.some(s=>s.hasPixels && (id===episodeId || s.imageOccurrenceId===id))) {
         notify(source?"快照保留了序列信息，当前来源原片不可用":"当前事件仅有影像索引，原片不可用","warning");
@@ -305,7 +314,7 @@ export function RecordBrowser({dataset,searchStage}: {dataset?:ResearchDatasetRe
                 {report&&view==="labs"&&<Link {...scopedReport(scope,tenantId,"labs",{item:item.id})}>看整单</Link>}
                 {((view==="series"&&study)||(row.radiology&&report))&&
                   <Link {...scopedReport(scope,tenantId,"images",{item:item.id})}>{view!=="series"?"影像报告":report?"影像与报告":"查看检查"}</Link>}
-                {!dataset&&!row.independent&&!row.identityPending&&<Link to={browse}
+                {!dataset&&!termKey&&!row.independent&&!row.identityPending&&<Link to={browse}
                   state={{tenantId,episode:id,patient:true,measurement:view==="labs"?item.id:undefined,
                     series:view==="series"||view==="slides"?item.id:undefined,doc:view==="notes"?item.id:undefined}}>患者 360°</Link>}
                 {!dataset&&!scope&&staff&&view==="notes"&&<Link to={browse}

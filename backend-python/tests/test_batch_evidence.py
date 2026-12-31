@@ -113,6 +113,9 @@ class BatchEvidence(ProjectCase):
         for params in ({},{"runId":run}):
             self.assertEqual(self.read(key,domain="LIS",view="rows",**params)["total"],0)
             self.assertEqual(self.read(key,domain="MEASUREMENT_LIS",view="terms",**params)["total"],0)
+            rule = next(r for r in self.read(key,**params)["rules"] if r["code"]=="STD-LAB")
+            self.assertTrue(rule["restricted"])
+            self.assertFalse(rule["inputs"] or rule["hits"] or rule["reasons"])
             self.assertEqual(self.read(key,domain="HIS",view="rows",**params)["total"],1)
         self.read(key,view="usage",row=row["id"],proof=self.read(key)["proof"],status=409)
         self.assertEqual(self.read(key,runId=run)["proof"],proof)
@@ -195,13 +198,23 @@ class BatchEvidence(ProjectCase):
             self.call("/qc/propose", dict(code=code, basis="测试强制检查", proof="invalid"), status=400)
 
     def test_quarantined_rows_prevent_disabling_their_rule(self):
-        self.batch()
+        key = self.batch()
         code = "LOINC-UNIT-008"
         issue = next(i for i in self.call("/qc/catalog")["qcIssues"] if i["ruleCode"] == code)
         self.call("/qc/issues/"+issue["issueId"]+"/resolve", {"status":"QUARANTINED"})
         item, = self.call("/qc/builtin", dict(code=code))["items"]
         self.assertEqual(item["quarantined"], 1)
+        self.assertEqual(item["blockingEvents"], 1)
+        def blocks(batch):
+            return next(r["blockingEvents"] for r in self.read(batch)["rules"] if r["code"] == code)
+        self.assertEqual(blocks(key), 1)
         self.call("/qc/propose", dict(code=code, proof=item["proof"], basis="隔离期间禁止停用"), status=409)
+        self.apply(LAB.replace("2,LIS", "4,LIS").replace("L1,", "L3,").replace("S1", "S3"))
+        other = next(a["id"] for a in self.board()["assets"] if a["step"] == "ingest" and a["id"] != key)
+        self.assertEqual((blocks(other), blocks(key)), (0, 1))
+        for path in ("/qc/catalog", "/bootstrap"):
+            held, = [i for i in self.call(path)["qcIssues"] if i["ruleCode"] == code]
+            self.assertEqual(held["batchId"], key)
 
     def test_history_bound_to_actor_scope_and_batch(self):
         key = self.batch()

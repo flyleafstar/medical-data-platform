@@ -10,7 +10,7 @@ from app.crypto_utils import normalize_date_str, now_str
 from app.governance import RequestError
 from app.ingestion_service import LIS_FIELD_MAP
 from app.intake import token
-from app.lab_replay import source_key
+from app.lab_replay import replay_row
 from app.stay_cohort import in_window
 
 APPLY = "已核对来源和结果，同意更正"
@@ -33,15 +33,10 @@ def _originals(ctl, wanted):
             if rid not in wanted:
                 continue
             old, mapping = wanted[rid], meta["fieldMapping"]
-            fields = {k:row[v] for k,v in mapping.items()}
-            extra = {k:v for k,v in row.items() if k not in mapping.values()}
-            key = source_key(ctl.tid, fields)
-            context = {k:fields[k] for k in ("source_system", "specimen_type", "method") if k in fields}
-            fields.pop("source_system", None)
-            fields.pop("source_record_id", None)
+            key, context, fields, extra, digest = replay_row(ctl.tid, row, mapping)
             if (key != old["source_key"] or line != old["source_row"] or json.loads(old["context"]) != context
                     or positions[batch, meta["tableIndex"]] != old["source_table"]
-                    or fingerprint([ctl.tid, fields, extra]) != old["digest"]):
+                    or digest != old["digest"]):
                 raise ValueError("原记录不一致")
             result[rid] = fields, extra
 

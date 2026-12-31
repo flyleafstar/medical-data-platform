@@ -84,7 +84,7 @@ def linked_detail(ep, item, view, scope):
         if item.get("reportAvailable") and access.get("imageSheetAvailable") and "deidCleanText" in scope["fields"].get("notes", ()):
             access["reportAvailable"] = True
         if not access.get("reportAvailable"):
-            item = {k:v for k,v in item.items() if k not in ("findings", "impression")}
+            item = {k:v for k,v in item.items() if k not in ("findings", "impression", "reportAvailable")}
         extra.update(modalityLabel=image_name(item["modalityCode"]), bodyPartLabel=image_name(item["bodyPartStdName"]))
         return dict(item, **extra, **access)
     elif view == "notes":
@@ -136,6 +136,20 @@ def source_rows(episodes, term):
     return [{**ep, field: rows} for ep in episodes if (rows := list(filter(same, ep[field])))]
 
 
+def source_event(ep, batch):
+    """普通库保留同批原码和协议。补充批次没有 HIS 时只展示本批资料与关联标识。"""
+    if ep.pop("_hasVisit"):
+        return ep
+    result = {k: ep[k] for k in (
+        "episodeId", "personId", "identityPending", "crossModalQcStatus", "modalitiesBitmap",
+        "alignmentMethod", "alignmentConfidence", "lisDetails", "lisMetricCount", "hba1cValue",
+        "pacsSeriesList", "seriesCount", "emrNotes", "emrDocumentCount", "sourceImages", "pathologySlideCount",
+    ) if k in ep}
+    return dict(result, batchId=batch, visitOccurrenceId="", anchorEventDate="",
+                visitTypeStd="独立资料" if ep["independent"] else "",
+                episodeCategory="独立资料" if ep["independent"] else "就诊")
+
+
 def scoped_records(ctl, episodes, scope, route, body, pages, source=None):
     """先用未隐藏的科室、平移日期核对就诊，再按各类明细的日期和授权列投影。"""
     from app.stage_fields import _day, project, visit_in_scope
@@ -178,9 +192,11 @@ def scoped_records(ctl, episodes, scope, route, body, pages, source=None):
                 rows[i] = dict(ep, lisDetails=pages.details(ctl.conn, ep, skip, count))
     if source:
         from app.stage_events import events
-        # 同一就诊可能包含多个接入批次，沿用阶段视图的批次和明细日期裁剪。
-        rows = events(ctl, {source["batchId"]}, None, dict(scope, variables=()), state={"episodes": rows})
-        rows = source_rows(rows, source)
+        # 先定位同词条的原行，再从同批明细重算计数、来源和对齐信息。整次就诊的质控结论不变。
+        rows = events(ctl, {source["batchId"]}, None, dict(scope, variables=()),
+                      state={"episodes": source_rows(rows, source)})
+        if not ctl.space:
+            return [source_event(ep, source["batchId"]) for ep in rows]
     projected = project(ctl, rows, scope, "govern")
     if source:
         # 明细日期越界时，即使该次就诊或其他域仍可见，也不能留下词条命中。
@@ -190,6 +206,8 @@ def scoped_records(ctl, episodes, scope, route, body, pages, source=None):
     originals = {e["episodeId"]:e for e in rows}
     for ep in projected:
         original = originals[ep["episodeId"]]
+        if source:
+            ep["batchId"] = source["batchId"]
         if (not source and route == "POST /records/episode" and body.get("evidence") is True and ep["_hasVisit"]
                 and "episodeId" in scope["fields"]["visits"]):
             ep["lineageTrace"] = original.get("lineageTrace", ())
@@ -250,7 +268,7 @@ def handle(ctl, route, body):
     source = term = None
     if "termKey" in body:
         from app.standards import SOURCE_TYPES, inventory
-        if viewer or "datasetId" in body:
+        if viewer or "datasetId" in body or not project_scope:
             raise RequestError(403, "仅内部人员可从标准词条查看来源")
         if route not in ("POST /records", "POST /records/episode") or not isinstance(body["termKey"], str):
             raise RequestError(400, "请从标准词条查看来源")
@@ -263,10 +281,10 @@ def handle(ctl, route, body):
             fields = project_scope.get("fields", {}).get(SOURCE_TYPES[domain], ())
             if not fields or any(source[k] and field not in fields for k, field in TERM_FIELDS[domain].items()):
                 raise RequestError(404, "当前范围没有此词条")
-            view = TERM_VIEWS.get(domain, "events")
-            # 旧链接从词条查看就诊列表，仍按该词条裁剪同批来源明细。
-            if body.get("view", "events") not in ("events", view):
-                raise RequestError(400, "词条与记录类型不一致")
+        view = TERM_VIEWS.get(domain, "events")
+        # 旧链接从词条查看就诊列表，仍按该词条裁剪同批来源明细。
+        if body.get("view", "events") not in ("events", view):
+            raise RequestError(400, "词条与记录类型不一致")
     if restricted and route == "POST /records/episode" and "document" in body and (
             "deidCleanText" not in project_scope["fields"].get("notes", ())):
         raise RequestError(403, "当前范围不含文书正文")
@@ -279,7 +297,7 @@ def handle(ctl, route, body):
     else:
         state = ctl.clinical_state() if not viewer or ctl.published else {"episodes":[]}
     episodes = state["episodes"]
-    if restricted:
+    if restricted or source:
         episodes = scoped_records(ctl, episodes, project_scope, route, body, pages, source)
         pages = None
         # 授权列可能不含科室、日期。与阶段读路径一样，不用已隐藏的值再判一次归属。
@@ -319,9 +337,7 @@ def handle(ctl, route, body):
         raise RequestError(400, "请先选择科研数据集")
     if source:
         term = {k: source[k] for k in ("rawName","localCode","unit","count","batchId")}
-        if not restricted:
-            episodes = source_rows(episodes, source)
-        else:
+        if restricted:
             if not episodes:
                 raise RequestError(404, "当前范围没有此词条")
             if domain != "MEASUREMENT_LIS":

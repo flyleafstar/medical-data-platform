@@ -6,7 +6,7 @@ import { errorMessage } from "../pilot/api";
 import { path } from "../spaces/model";
 import { isSourceStep } from "../spaces/navigation";
 import { batchActions, catalogLink, count } from "../types/batches";
-import { domains, status, useEvidence, type Open, type Rule, type Selection, type Summary } from "./model";
+import { domains, status, useSummary, type Open, type Rule, type Selection, type Summary } from "./model";
 import { Mapping, ReasonLinks, Records } from "./Details";
 import { Reasons } from "./QualityDetails";
 import { Balance } from "./Balance";
@@ -32,7 +32,7 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
   const [version,bump]=useState(0);
   const [busy,wait]=useState(false);
   const [error,warn]=useState("");
-  const {value,error:failure}=useEvidence<Summary>({id,runId},version);
+  const {value,error:failure}=useSummary({id,runId},version);
   const s=value?.batch===id&&isSourceStep(value.step)?value:undefined;
   useNavigationBatch(s?.batch,s?.step);
   function change(t:Tab, next:Selection={}){show(t);set(next);remember(undefined);warn("");}
@@ -83,7 +83,7 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
           <button className="btn-link" onClick={()=>open({group:"allHits"})}>跨规则去重 {count(t.allHits)} 条</button>
         </div>}
       </div>
-      {s.restricted&&<p className="gd-note">统计与阻断按整批计算。当前与历史明细只显示本次获批范围内可核实的记录，数量可能少于汇总。</p>}
+      {s.restricted&&<p className="gd-note">阻断按整批执行。只显示已授权类型的规则和当前可核实的明细，数量可能少于批次汇总。</p>}
       {s.stale&&!historical&&<p className="gd-caution">本批来源或质控结果已变，以下为当前重算。请先核验批次再留存。</p>}
       {error&&<p role="alert">{error} <button className="btn-link" onClick={refresh}>刷新范围</button></p>}
       <div className="gd-kpis">
@@ -116,7 +116,7 @@ export function BatchDesk({id,selector,onWork,onDraft}:DeskProps){
 }
 
 function Rules({s,open,onDraft}:{s:Summary;open:Open;onDraft?:()=>void}){
-  const {activeTenant,canEdit}=usePlatform();
+  const {activeTenant}=usePlatform();
   const tid=activeTenant.tenantId;
   const {rows,state,filters,result}=useRuleList(s.rules);
   const [params]=useSearchParams();
@@ -158,6 +158,7 @@ function Rules({s,open,onDraft}:{s:Summary;open:Open;onDraft?:()=>void}){
           <button aria-pressed={current===r} className="gd-name" onClick={()=>choose(r.code)}>
             <strong>{r.name}</strong><small>{categoryOf(r)} · {domains[r.domain]} · {r.code}</small>
             <small>{r.inputs?<>输入 {count(r.inputs)} · {r.reasons?"可判定":"适用"} {count(r.checked)}</>:"无资料"}{r.pending&&" · "+pendingOf(r)}</small>
+            {!!r.blockingEvents&&<small className="sp-warn">阻断 {count(r.blockingEvents)} 次事件</small>}
           </button>
           <span className="qd-state"><small className={"gd-badge "+(r.kind==="正式"?"ok":r.kind==="试跑"&&!r.configured?"":"idle")}>{stateOf(r)}</small>
             <RuleAction s={s} r={r}/></span>
@@ -171,6 +172,7 @@ function Rules({s,open,onDraft}:{s:Summary;open:Open;onDraft?:()=>void}){
         <div className="gd-line"><span>{categoryOf(current)} · {stateOf(current)}{current.severity&&" · "+status[current.severity]}</span>
           {current.general?<small>通用规则 · 仅提示</small>:current.builtin&&<small>内置</small>}</div>
         <h3>{current.name}</h3><p>{current.condition}</p>
+        {!!current.blockingEvents&&<p className="gd-caution">本规则阻断 {count(current.blockingEvents)} 次事件，含隔离和强制待核项，按事件去重。</p>}
         {current.pending&&<p className="gd-caution">{pendingOf(current)}，仍按原配置执行。</p>}
         {current.kind==="强制"&&<p>平台强制检查，项目不可停用。</p>}
         {current.kind==="试跑"&&current.configured&&<p>已退出正式质控，保留试跑统计和变更历史。</p>}
@@ -190,7 +192,7 @@ function Rules({s,open,onDraft}:{s:Summary;open:Open;onDraft?:()=>void}){
           {current.inputs>current.checked&&<button className="btn btn-sm" onClick={()=>detail(current,"skipped")}>跳过明细</button>}
           {!s.runId&&!s.inactive&&!s.study&&activeTenant.projectId&&["正式","试跑"].includes(current.kind)&&
             <Link className="btn btn-sm" to={path(tid,"govern",{rule:current.code,batchId:s.batch})}>{current.pending?"查看复核申请":"试跑与变更"}</Link>}
-          {!s.runId&&canEdit&&s.step==="govern"&&current.kind!=="试跑"&&!s.study&&current.hits>0&&
+          {!s.runId&&!s.inactive&&s.step==="govern"&&!s.study&&(!!current.blockingEvents||current.kind!=="试跑"&&current.hits>0)&&
             <Link to={quality}>查看事件工单 →</Link>}
         </div>
         {current.updated&&<small>配置更新于 {current.updated}</small>}

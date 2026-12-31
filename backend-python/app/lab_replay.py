@@ -19,6 +19,21 @@ def source_key(tid, fields):
     return "LIS:" + fingerprint([tid, source, key])
 
 
+def replay_row(tid, row, mapping, unmapped=None):
+    """接入、原件核验和更正按同一列映射拆分来源键和结果内容。"""
+    fields = {k: row[col] for k, col in mapping.items()}
+    key = source_key(tid, fields)
+    context = {k: fields[k] for k in ("source_system", "specimen_type", "method") if k in fields}
+    fields.pop("source_system", None)
+    fields.pop("source_record_id", None)
+    if unmapped is None:
+        unmapped = row.keys() - mapping.values()
+    extra = {k: row[k] for k in unmapped}
+    if "source_org" in mapping:  # 旧版未映射机构列，沿用原列名及原值参与摘要。
+        extra[mapping["source_org"]] = fields.pop("source_org")
+    return key, context, fields, extra, fingerprint([tid, fields, extra])
+
+
 def _legacy(conn, tid):
     """旧库没有逐行指纹，只找可能相同的行供人工核实，不回填历史键。"""
     rows = conn.execute("""SELECT batch_id,pat_id_card,syxh,exam_date,local_code,local_name,val_text,unit
@@ -53,20 +68,11 @@ class LabReplay:
         self.stats = dict(duplicates=0, unkeyed=0, suspected=0, legacy=0, defaultSource=0, examples=[])
 
     def accept(self, lab, row, mapping, unmapped, table):
-        fields = {k: row[col] for k, col in mapping.items()}
-        key = source_key(self.tid, fields)
-        context = {k: fields[k] for k in ("source_system", "specimen_type", "method") if k in fields}
+        key, context, fields, extra, digest = replay_row(self.tid, row, mapping, unmapped)
         if not key:
             self.stats["unkeyed"] += 1
-        elif "source_system" not in fields:
+        elif "source_system" not in mapping:
             self.stats["defaultSource"] += 1
-        fields.pop("source_system", None)
-        fields.pop("source_record_id", None)
-        # 未映射的标本、方法等列也可能改变含义。行号、文件名和列顺序不参与比较。
-        extra = {k: row[k] for k in unmapped}
-        if "source_org" in mapping:  # 沿用旧版未映射来源机构列时的重放摘要
-            extra[mapping["source_org"]] = fields.pop("source_org")
-        digest = fingerprint([self.tid, fields, extra])
         line = lab["source_row"]
         if key:
             old = self.conn.execute("""SELECT * FROM intake_lab_rows

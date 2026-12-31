@@ -40,7 +40,6 @@ from app.dicom_pathology_utils import build_pathology_slide_svg, resolve_uploade
 from app.fusion_service import (  # noqa: E402
     compute_tenant_multimodal_state,
     resolve_qc_issue_in_db,
-    save_manual_fusion_link,
 )
 from app.ingestion_service import (  # noqa: E402
     FIELD_MAPS, validated_mapping,
@@ -423,9 +422,13 @@ class ResearchPlatformService:
                     raise RequestError(409, "此检查已配置，请在列表操作")
                 if bool(row["enabled"]) == enabled:
                     raise RequestError(409, "启用状态已经变化，请刷新规则列表")
-                if not enabled and any(i["ruleCode"]==code and i["status"]=="QUARANTINED"
-                                       for i in compute_tenant_multimodal_state(conn, tid)["qcIssues"]):
-                    raise RequestError(409, "请先核对并重新打开本规则下的隔离工单")
+                if not enabled:
+                    active = [i for i in compute_tenant_multimodal_state(conn, tid)["qcIssues"] if i["ruleCode"] == code]
+                    if any(i["status"] == "QUARANTINED" for i in active):
+                        raise RequestError(409, "请先独立复核本规则下的隔离工单")
+                    blocked = any(i["status"] == "OPEN" and i["severity"] in ("BLOCKER","CRITICAL") for i in active)
+                    if blocked and not conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?", (tid,)).fetchone():
+                        raise RequestError(409, "仍有未结阻断工单，不能直接停用规则")
                 conn.execute("UPDATE qc_rules SET enabled=?,updated_at=? WHERE tenant_id=? AND rule_code=?",
                              (enabled,ts,tid,code))
                 severity = row["severity"]
@@ -937,19 +940,6 @@ def make_request_handler(service: ResearchPlatformService, gateway_token: str):
                 policies, changed = service.save_fusion_policy(tid, body_json)
                 self._send_envelope(policies)
                 return changed
-            if path == "/api/v1/fusion/links":
-                res = save_manual_fusion_link(
-                    db=service.db,
-                    tenant_id=service._ensure_tenant_exists(tid),
-                    episode_id=str(body_json.get("episodeId") or ""),
-                    modality=str(body_json.get("modality") or ""),
-                    record_id=str(body_json.get("recordId") or ""),
-                    action=str(body_json.get("action") or "LINK"),
-                    operator=self.actor.name,
-                    note=str(body_json.get("note") or ""),
-                )
-                self._send_envelope({"episodes": res["episodes"], "orphanRecords": res["orphanRecords"]})
-                return
             if path == "/api/v1/qc/verify-ocr":
                 from app.quality_review import verify_ocr
                 self._send_envelope(verify_ocr(self.control, body_json))

@@ -34,6 +34,18 @@ DETAILS = {"LIS": "lisDetails", "PACS": "pacsSeriesList", "EMR": "emrNotes"}
 IDENTIFIER = {"LIS": "measurementId", "PACS": "imageOccurrenceId", "EMR": "noteChunkId", "HIS": "episodeId", "PATH": "slideId"}
 
 
+def blocking_events(issues):
+    """调用方先限定工单范围。按完整规则编码去重，隔离不受当前规则级别影响。"""
+    result = {}
+    for issue in issues:
+        code, status = issue["ruleCode"], issue["status"]
+        # 融合对未核对的扫描文书单独阻断，虽然工单级别是 WARNING。
+        if status == "QUARANTINED" or (status == "OPEN" and (
+                code == "EMR-OCR-REVIEW" or issue["severity"] in ("BLOCKER", "CRITICAL"))):
+            result.setdefault(code, set()).add(issue["episodeId"])
+    return result
+
+
 def records(domain, ep, context):
     if domain == "PATH":
         return context.get("slides", ())
@@ -111,6 +123,28 @@ def source_diagnoses(ctl, sources=None):
 
 
 LOCAL = {"LOINC-UNIT-008": "JY_FPG", "DQD-PLAUS-029": "JY_HBA1C"}
+UNIT_RULES = {"LAB-UNIT", "LAB-UCUM", *LOCAL}
+
+
+def unit_hold(code, severity, rows, context, resolution):
+    """命中与待核分开。仅强制规则对证据不足继续阻断，已隔离工单不靠重算解除。"""
+    base, _, local = code.partition("@")
+    if base not in UNIT_RULES:
+        return
+    quarantine = resolution.get("status") == "QUARANTINED"
+    mandatory = severity in ("BLOCKER", "CRITICAL")
+    if not quarantine and not mandatory:
+        return
+    prior = None
+    for row in rows:
+        if local and row["localCode"] != local:
+            continue
+        if mandatory and base == "LAB-UNIT" and classify(code, row, context)[0] == "insufficient":
+            return row, "检验单位证据不足，强制规则待核对原始报告"
+        if quarantine and missing_unit(row["unitStd"]) and not prior:
+            prior = row
+    if prior or quarantine:
+        return prior, "原单位质控工单待独立复核，当前规则未判定为异常"
 
 
 def outcome(hit, yes, no):

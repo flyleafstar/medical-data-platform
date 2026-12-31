@@ -29,6 +29,10 @@ class Effects(spaces.ProjectCase):
 
     def test_baseline_uses_same_members_not_row_counts(self):
         self.apply(VISIT,LAB)
+        self.assertNotIn("STD-DIAG", {r["code"] for r in self.effects()["rows"]})
+        self.start("检验和就诊对照", scope={"fields":{"labs":spaces.FIELDS,"visits":["episodeId","primaryIcd10Code"]}})
+        self.grant()
+        self.apply(VISIT,LAB)
         before=self.effects()
         key=self.save(before)
         self.assertEqual(self.save(before),key)

@@ -4,7 +4,9 @@ import re
 
 from app import mapping_model as model
 from app.governance import RequestError, positive_int, required_text
-from app.quality_checks import CHECKS, supported
+from app.quality_checks import CHECKS, definition, supported
+
+RESTRICTED = "该类资料未授权"
 
 MISSING = r"(?:缺少|缺失|缺乏|缺|未填(?:写)?|没有|未提供|漏填|为空值|为空|空白|无|空)"
 CHECK_TEXT = {
@@ -43,15 +45,51 @@ def parse(instruction):
     raise RequestError(400, "请只描述一项支持的检查。多项、排除条件、阈值和写入动作请分开人工核对。")
 
 
+def domain_allowed(code, fields):
+    from app.qc_origin import DOMAIN
+    domain = DOMAIN.get(definition(code)[0])
+    return bool(fields.get(domain)) and (code != "CROSS-LATERALITY-001" or bool(fields.get("visits")))
+
+
+def require_domain(ctl, code):
+    from app.reports import scope_for
+    if ctl.space and not domain_allowed(code, scope_for(ctl).get("fields", {})):
+        raise RequestError(403, RESTRICTED)
+
+
+def visible_codes(ctl, episodes=None, *, batches=None):
+    from app.reports import scope_for
+    from app.stage_fields import _day, visit_in_scope
+    from app.stay_cohort import in_window
+
+    scope = scope_for(ctl)
+    if "localCode" not in scope.get("fields", {}).get("labs", ()):
+        return set()
+    if episodes is None:
+        episodes = ctl.clinical_state()["episodes"]
+    return {row["localCode"] for ep in episodes if visit_in_scope(ep, scope)
+            for row in ep["lisDetails"] if (batches is None or row["batchId"] in batches)
+            and in_window(_day(row.get("measureTimeShifted")), scope)}
+
+
+def hidden_rules(ctl, codes, episodes=None, *, batches=None):
+    """普通库沿用原权限。仅在项目确有原码规则时核对来源。"""
+    scoped = {code for code in codes if "@" in code} if ctl.space else set()
+    if not scoped:
+        return set()
+    allowed = visible_codes(ctl, episodes, batches=batches)
+    return {code for code in scoped if code.partition("@")[2] not in allowed}
+
+
 def local_code(ctl, base, local):
     if not isinstance(local, str) or not isinstance(base, str) or base not in CHECKS:
         raise RequestError(400, "请选择一项检查")
     code = base + ("@" + local if local else "")
     if not supported(code):
         raise RequestError(400, "仅检验可限定 1 至 32 位原码，请保留大小写")
-    if local and not ctl.conn.execute("SELECT 1 FROM raw_labs WHERE tenant_id=? AND local_code=? LIMIT 1",
-                                      (ctl.tid, local)).fetchone():
+    if local and local not in visible_codes(ctl):
         raise RequestError(400, "本项目未找到该检验原码，请核对大小写")
+    require_domain(ctl, code)
     return code
 
 
@@ -97,7 +135,7 @@ def has_local_inputs(item):
     return counts["inputs"] > sum(counts["reasons"].get(k, {}).get("count", 0) for k in ("otherCode", "noCode"))
 
 
-def trial(ctl, body, scan):
+def trial(ctl, body, scan, *, show_restricted=False):
     if not ctl.actor.editor:
         raise RequestError(403, "请由治理人员试跑新规则")
     if set(body)=={"code","trialId"}:
@@ -107,6 +145,11 @@ def trial(ctl, body, scan):
             raise RequestError(409, "该检查已变化，请重新试跑")
         report = scan(ctl,code)
         item = report["items"][0]
+        if item.get("restricted"):
+            # 仅本人重读可见占位，批次试跑等操作不能用它作依据。
+            if show_restricted:
+                return {"item": item}
+            raise RequestError(403, RESTRICTED)
         if (item["proof"]!=trace["proof"] or item["pending"] or item["conflict"]
                 or trace.get("origin") and trace["origin"] not in report["reusable"]):
             raise RequestError(409, "原试跑范围已变化，请重新核对")

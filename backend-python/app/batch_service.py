@@ -301,10 +301,10 @@ class Catalog:
         """仅裁剪临床项目的读取结果，保留目录中的治理成员、签名和原始批次账。"""
         if not self.ctl.space or self.ctl.oncology:
             return None
-        from app.project_access import clinical_view
+        from app.project_access import quality_view
         from app.quality_checks import DETAILS, IDENTIFIER
         x = self.index
-        view = clinical_view(self.ctl, x.state)
+        view = quality_view(self.ctl, x.state)
         batches = {b for b in row["sources"] if b in self.items and not self.items[b]["inactive"]}
         sources, issues = {}, []
         people, images = set(), set()

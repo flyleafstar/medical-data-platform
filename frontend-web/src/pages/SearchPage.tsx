@@ -44,9 +44,19 @@ function ScopedSearch({tenant,route}:{tenant:string;route:string}){
 }
 
 export function SearchPage() {
-  const { activeTenant:w, session, refreshTrigger, release } = usePlatform();
+  const { activeTenant:w, session, refreshTrigger, release, closeEpisodeDrawer } = usePlatform();
   const [params]=useSearchParams();
   const location=useLocation();
+  const sourceRoute=params.has("term")||params.has("termKey") ? location.key : undefined;
+  useLayoutEffect(()=>{
+    if(!sourceRoute)return;
+    closeEpisodeDrawer();
+    return closeEpisodeDrawer;
+  },[sourceRoute,release.version]);
+  if(params.has("termKey")||sourceRoute&&(!canInspect(session.user.role,w.projectDuty)||
+    params.getAll("term").length!==1||!params.get("term")?.trim()||
+    params.has("batchId")&&(params.getAll("batchId").length!==1||!params.get("batchId")?.trim())))
+    return <p role="alert">来源词条或批次无效，请重新选择。</p>;
   if(hasStage(params)){
     const allowed=!!(w.projectId&&w.available&&!w.sourceUnavailable&&!w.isSample&&!w.projectStudy&&!w.oncologyStudy&&
       w.projectDuty&&canInspect(session.user.role,w.projectDuty));
@@ -67,6 +77,6 @@ export function SearchPage() {
         <Link className="btn" to={"/datasets" + query}>科研数据集</Link>
       </div>
     </div>
-    <RecordBrowser/>
+    <RecordBrowser key={sourceRoute}/>
   </>;
 }

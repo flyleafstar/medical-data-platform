@@ -1,4 +1,4 @@
-"""多模态时空融合引擎：分病种时间窗对齐、人工手动挂接/解绑孤儿记录、跨模态质控与全状态快照构建."""
+"""核对患者和就诊，处理人工关联、跨模态质控和全状态快照。"""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ from typing import Any
 
 from app.crypto_utils import patient_offset, deidentify_clinical_text, now_str, shift_date_str, sm3_hex
 from app.db import ResearchDatabase, has_legacy_tasks
-from app.quality_checks import IDENTIFIER, builtin_result, definition, inspect, source_item, supported
+from app.quality_checks import IDENTIFIER, builtin_result, definition, inspect, source_item, supported, unit_hold
 from app.quality_library import has_content
 from app.intake_gate import is_missing
-from app.visit_window import policy_for, bounds, position
+from app.visit_window import policy_for
 
 DIAG_STD_MAP = [
     ("左上肺", "C34.102", "左肺上叶恶性肿瘤"),
@@ -95,6 +95,34 @@ def timeline_report(batch, method, series, notes):
     return matches[0] if len(matches) == 1 else None
 
 
+def _same_visit(row, visit):
+    """按原始双键核对，包括旧库先到的记录。独立资料仅认本批容器。"""
+    if row["syxh"] != visit["syxh"] or row["pat_id_card"] != visit["id_card"]:
+        return False
+    if visit["channel"] == "ASSET":
+        return row["batch_id"] == visit["batch_id"]
+    return not is_missing(row["syxh"]) and not is_missing(row["pat_id_card"])
+
+
+def _manual_guard(tid, groups, unresolved):
+    from app.identity import episode_id, link_guard
+
+    permitted = link_guard(tid, groups)
+    visits = {v["syxh"]: v for group in groups.values() for v in group}
+
+    def check(row, target):
+        if target in unresolved or not permitted(row, target):
+            return False
+        key = row["syxh"]
+        if not key:
+            return True  # 仅校验人工决定的患者一致性，不能据此自动关联。
+        visit = visits.get(key)
+        return bool(visit and _same_visit(row, visit) and
+                    (visit["channel"] == "ASSET" or target == episode_id(tid, key)))
+
+    return check
+
+
 def compute_tenant_multimodal_state(
     conn: sqlite3.Connection,
     tenant_id: str,
@@ -136,6 +164,10 @@ def compute_tenant_multimodal_state(
         r["issue_id"]: dict(r)
         for r in conn.execute("SELECT * FROM qc_issue_resolutions WHERE tenant_id = ?", (tenant_id,)).fetchall()
     }
+    prior_holds = defaultdict(dict)
+    for row in conn.execute("SELECT * FROM qc_prior_holds WHERE tenant_id=?", (tenant_id,)):
+        if resolutions.get(row["issue_id"], {}).get("action_taken") != "QUARANTINE_REVIEW":
+            prior_holds[row["episode_id"]][row["issue_id"]] = row
     from app.standards import approved, term_key
     from app.incremental import lab_context
     lab_info = lab_context(conn, tenant_id) if labs else {}
@@ -161,12 +193,14 @@ def compute_tenant_multimodal_state(
             active_archive_by_ep[a["episode_id"]] = a
 
     enabled_rules = {r["rule_code"] for r in rules if r["enabled"] == 1}
-    checks = {r["rule_code"]: r["severity"] for r in rules if r["enabled"] and
-              r["engine_expr_type"] == "LOCAL" and supported(r["rule_code"])}
+    held = {key for key, r in resolutions.items() if r["status"] == "QUARANTINED"}
+    checks = {r["rule_code"]: r["severity"] for r in rules
+              if r["engine_expr_type"] == "LOCAL" and supported(r["rule_code"])
+              and (r["enabled"] or any(key.endswith("_"+r["rule_code"]) for key in held))}
     link_map: dict[tuple[str, str], dict[str, Any]] = {
         (lk["modality"], lk["record_id"]): dict(lk) for lk in links
     }
-    from app.identity import assignments, episode_id as event_id, link_guard, person
+    from app.identity import assignments, episode_id as event_id, person
     from app.asset_events import historical
     project = conn.execute("SELECT 1 FROM project_spaces WHERE tenant_id=?", (tenant_id,)).fetchone()
     if project and (any(not p["syxh"] for p in pacs_rows) or any(not d["syxh"] for d in emrs)):
@@ -186,20 +220,21 @@ def compute_tenant_multimodal_state(
             for row in rows:
                 if row["syxh"] in moves:
                     link_map[domain,row[field]] = dict(action="LINK",episode_id=moves[row["syxh"]])
-        visits = [v for v in visits if v["syxh"] not in moves]
-        empi_groups = {k:[v for v in group if v["syxh"] not in moves] for k,group in empi_groups.items()}
-    if links:
-        permitted = link_guard(tenant_id, empi_groups)
+    if link_map:
+        permitted = _manual_guard(tenant_id, empi_groups, unresolved)
         for mod, rows, field in (("LIS",labs,"lab_id"), ("EMR",emrs,"doc_id"), ("PACS",pacs_rows,"pacs_id")):
             for row in rows:
                 link = link_map.get((mod,row[field]))
                 if link and link["action"]=="LINK" and not permitted(row,link["episode_id"]):
                     link["action"] = "UNLINK"
+    if targets:
+        visits = [v for v in visits if v["syxh"] not in moves]
+        empi_groups = {k:[v for v in group if v["syxh"] not in moves] for k,group in empi_groups.items()}
     # 病历正文也可能直接引用就诊号、院内证件号和患者联系方式。
     known_names = known_identifiers(visits)
 
-    # 一次建立检验索引。人工挂接优先于就诊号，不能把有就诊号的记录再按时间挂接。
-    by_visit, by_patient, by_link = defaultdict(list), defaultdict(list), defaultdict(list)
+    # 人工决定优先。时间窗只能提供候选，不能代替就诊号。
+    by_visit, by_link = defaultdict(list), defaultdict(list)
     for lab in labs:
         link = link_map.get(("LIS", lab["lab_id"]))
         if link:
@@ -207,8 +242,6 @@ def compute_tenant_multimodal_state(
                 by_link[link["episode_id"]].append(lab)
         elif lab["syxh"]:
             by_visit[lab["syxh"]].append(lab)
-        elif lab["pat_id_card"]:
-            by_patient[lab["pat_id_card"]].append(lab)
     # Only expose identifiers and display geometry to authenticated internal users.
     # published_episode drops the source references from the query and export projections.
     slides = defaultdict(list)
@@ -262,7 +295,7 @@ def compute_tenant_multimodal_state(
     for card in ambiguous:
         del idcard_to_empi[card]
 
-    # 2. 为每次就诊分配稳定 episode_id 并执行多模态融合（支持手动 LINK/UNLINK + 主键 + 分病种时间窗）
+    # 2. 为每次就诊分配稳定 episode_id 并执行多模态融合（显式双键或复核关联）
     attached_lab_ids: set[str] = set()
     attached_emr_ids: set[str] = set()
     attached_pacs_ids: set[str] = set()
@@ -271,30 +304,6 @@ def compute_tenant_multimodal_state(
     qc_issues: list[dict[str, Any]] = []
     qc_context = {}
 
-    policy_by_visit = {v["syxh"]: policy_for(v["dept_name"], policies) for v in visits}
-    windows = defaultdict(list)
-    for v in visits:
-        if is_missing(v["id_card"]) or not v["admit_date"] or v["channel"] in ("ASSET","MIMIC_IV"):
-            continue
-        policy = policy_by_visit[v["syxh"]]
-        for domain in ("LIS","PACS","EMR"):
-            windows[domain, v["id_card"]].append((v["syxh"], bounds(v, policy, domain, window_override)))
-
-    @lru_cache(maxsize=4096)
-    def temporal_target(domain, patient, day):
-        # Project records need a source key or a reviewed decision. Only legacy imports infer a unique window.
-        if project or patient in ambiguous or not day:
-            return None
-        matches = []
-        for key,window in windows.get((domain,patient), ()):
-            match = position(day,window)
-            # 旧库入院前窗口只依赖入院日。入院后若终点不明，不能排除本次住院、改挂另一候选。
-            if domain == "LIS" and not window[1] and day >= window[0]:
-                return None
-            if match:
-                matches.append(key)
-        return matches[0] if len(matches) == 1 else None
-
     shift_lab_date = lru_cache(maxsize=4096)(shift_date_str)
     for v in visits:
         syxh = v["syxh"]
@@ -302,13 +311,12 @@ def compute_tenant_multimodal_state(
         visit_occ_id = f"VST_{sm3_hex(f'V|{tenant_id}|{syxh}')[:8]}"
         empi = visit_to_empi[syxh]
         offset = empi["dateShiftDays"]
-        policy = policy_by_visit[syxh]
+        policy = policy_for(v["dept_name"], policies)
         asset = v["channel"] == "ASSET"
         admit_dt = dt.date.fromisoformat(v["admit_date"]) if v["admit_date"] else None
         disch_dt = dt.date.fromisoformat(v["discharge_date"]) if v["discharge_date"] else None
         admit_shifted = shift_date_str(v["admit_date"], offset)
 
-        used_temporal = False
         used_manual = False
         study_match = {"TCIA_AR":"STUDY_TIMELINE","TCIA_NY":"SAME_DAY_STUDY"}.get(v["channel"])
         reviewed = None
@@ -317,20 +325,16 @@ def compute_tenant_multimodal_state(
         matched_labs: list[dict[str, Any]] = []
         mimic_labs = {}
         no_text = {}
-        lab_candidates = chain(by_visit.get(syxh, ()), by_link.get(episode_id, ()),
-                               () if asset else by_patient.get(v["id_card"], ()))
+        lab_candidates = chain(by_visit.get(syxh, ()), by_link.get(episode_id, ()))
         for lb in sorted(lab_candidates, key=lambda row: row["exam_date"]):
             if ("LIS", lb["lab_id"]) in link_map:
                 align_tag = "MANUAL_LINK"
                 used_manual = True
-            elif lb["syxh"] == syxh:
+            elif lb["lab_id"] in reviewed_labs or _same_visit(lb, v):
+                # 独立复核的检验已由 link_failures 按当前主索引和签批依据逐行校验。
                 align_tag = reviewed_labs.get(lb["lab_id"], "EXACT_APPLY_NO")
                 if align_tag!="EXACT_APPLY_NO" and reviewed!="REVIEWED_WINDOW":
                     reviewed = align_tag
-            elif temporal_target("LIS", lb["pat_id_card"], lb["exam_date"]) == syxh:
-                diff = (dt.date.fromisoformat(lb["exam_date"]) - admit_dt).days
-                align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
-                used_temporal = True
             else:
                 continue
 
@@ -354,13 +358,8 @@ def compute_tenant_multimodal_state(
                     used_manual = True
                 else:
                     continue
-            else:
-                if doc["syxh"] == syxh:
-                    pass
-                elif not doc["syxh"] and temporal_target("EMR", doc["pat_id_card"], doc["doc_date"]) == syxh:
-                    used_temporal = True
-                else:
-                    continue
+            elif not _same_visit(doc, v):
+                continue
             attached_emr_ids.add(doc["doc_id"])
             matched_emr_rows.append(doc)
 
@@ -379,15 +378,10 @@ def compute_tenant_multimodal_state(
                     used_manual = True
                 else:
                     continue
+            elif _same_visit(p, v):
+                align_tag = "STANDALONE" if asset else study_match or "EXACT_APPLY_NO"
             else:
-                if p["syxh"] == syxh:
-                    align_tag = "STANDALONE" if asset else study_match or "EXACT_APPLY_NO"
-                elif not p["syxh"] and temporal_target("PACS", p["pat_id_card"], p["study_date"]) == syxh:
-                    diff = (dt.date.fromisoformat(p["study_date"]) - admit_dt).days
-                    align_tag = f"TEMPORAL_WINDOW({diff:+d}d)"
-                    used_temporal = True
-                else:
-                    continue
+                continue
 
             attached_pacs_ids.add(p["pacs_id"])
             matched_pacs_raw.append(p)
@@ -425,6 +419,7 @@ def compute_tenant_multimodal_state(
 
         # --- 质控规则检查 ---
         ep_open_blockers: list[str] = []
+        issue_start = len(qc_issues)
 
         def _register_issue(
             issue_id: str,
@@ -437,10 +432,11 @@ def compute_tenant_multimodal_state(
             operator_code: str,
             term: str | None = None,
         ) -> None:
-            if rule_code != "IDENTITY-SPLIT" and rule_code not in enabled_rules:
-                return
             res = resolutions.get(issue_id)
             status = res["status"] if res else "OPEN"
+            if (rule_code != "IDENTITY-SPLIT" and rule_code not in enabled_rules and status != "QUARANTINED"
+                    and issue_id not in prior_holds.get(episode_id, ())):
+                return
             if status == "QUARANTINED" or (status == "OPEN" and severity in ("BLOCKER", "CRITICAL")):
                 ep_open_blockers.append(detail)
             qc_issues.append(
@@ -516,6 +512,17 @@ def compute_tenant_multimodal_state(
                 "FIX_GENDER_DIAG",
             )
 
+        # 来源更正后不再命中，也须保留该就诊原来未解除的隔离。
+        if held:
+            for suffix, code, mod, level in (
+                ("DATE", "WS445-TIME-001", "HIS", "CRITICAL"),
+                ("SEX_DIAG", "DQD-GENDER-014", "HIS", "BLOCKER"),
+                ("LATERALITY", "CROSS-LATERALITY-001", "HIS+PACS", "BLOCKER"),
+            ):
+                key = f"QC_{syxh}_{suffix}"
+                if key in held and key not in prior_holds.get(episode_id, ()) and not any(i["issueId"] == key for i in qc_issues[issue_start:]):
+                    _register_issue(key, code, syxh, mod, level, "原隔离工单待独立复核", "", "CHECK_SOURCE")
+
         # 规则 4 & 5: LIS 单位与极值
         for lb in matched_labs:
             if builtin_result("LOINC-UNIT-008", lb):
@@ -529,9 +536,13 @@ def compute_tenant_multimodal_state(
                     f"{lb['valueAsNumber']} {lb['unitStd']}",
                     "UNIT_CONVERT_MGDL_TO_MMOLL",
                 )
+            elif f"QC_{lb['measurementId']}_UNIT" in held:
+                _register_issue(f"QC_{lb['measurementId']}_UNIT", "LOINC-UNIT-008", lb["measurementId"], "LIS",
+                                "WARNING", "原单位隔离工单待独立复核", "", "CHECK_SOURCE")
+            extreme_id = f"QC_{lb['measurementId']}_EXTREME"
             if builtin_result("DQD-PLAUS-029", lb):
                 _register_issue(
-                    f"QC_{lb['measurementId']}_EXTREME",
+                    extreme_id,
                     "DQD-PLAUS-029",
                     lb["measurementId"],
                     "LIS",
@@ -540,6 +551,12 @@ def compute_tenant_multimodal_state(
                     f"{lb['valueAsNumber']} %",
                     "FIX_HBA1C_DECIMAL",
                 )
+            elif extreme_id in held:
+                hold = unit_hold("DQD-PLAUS-029", "CRITICAL", [lb], facts,
+                                 resolutions.get(extreme_id, {}))
+                if hold:
+                    _register_issue(extreme_id, "DQD-PLAUS-029", lb["measurementId"], "LIS",
+                                    "CRITICAL", hold[1], "", "CHECK_SOURCE")
 
         # 文书去标识化与扫描件质控
         emr_notes: list[dict[str, Any]] = []
@@ -598,9 +615,8 @@ def compute_tenant_multimodal_state(
         if slide_count:
             modalities.append("PATHOLOGY")
 
-        if used_manual or used_temporal:
-            align_method = "MANUAL_LINK" if used_manual else "TEMPORAL_WINDOW"
-            align_conf = None
+        if used_manual:
+            align_method, align_conf = "MANUAL_LINK", None
         elif reviewed or study_match:
             align_method, align_conf = reviewed or study_match, None
         elif asset or modalities == ["HIS"]:
@@ -625,14 +641,43 @@ def compute_tenant_multimodal_state(
                       "localDiagName": v["local_diag_name"], "primaryIcd10Code": diagnosis.get("stdCode") or std_code, "modalitiesBitmap": modalities,
                       "lisDetails": matched_labs, "emrNotes": emr_notes, "pacsSeriesList": matched_pacs_list}
             for code, severity in checks.items():
+                issue_id = f"QC_{episode_id}_{code}"
+                if code not in enabled_rules and issue_id not in held:
+                    continue
                 total, hits, first = inspect(code, inputs)
                 if hits:
                     domain, label = definition(code)
                     identifier = IDENTIFIER[domain]
                     source = source_item(domain, first)
                     term = term_key(tenant_id, *source) if source else None
-                    _register_issue(f"QC_{episode_id}_{code}", code, first[identifier], domain, severity,
+                    _register_issue(issue_id, code, first[identifier], domain, severity,
                                     label, f"命中 {hits} / {total} 条", "CHECK_SOURCE", term)
+                elif hold := unit_hold(code, severity, matched_labs, facts, resolutions.get(issue_id, {})):
+                    if not hold[0] and issue_id in prior_holds.get(episode_id, ()):
+                        continue
+                    row, detail = hold
+                    _register_issue(issue_id, code, row["measurementId"] if row else episode_id,
+                                    "LIS", severity, detail, "", "CHECK_SOURCE")
+                elif issue_id in held and issue_id not in prior_holds.get(episode_id, ()):
+                    _register_issue(issue_id, code, episode_id, definition(code)[0], severity,
+                                    "原隔离工单待独立复核", "", "CHECK_SOURCE")
+        if episode_id in prior_holds:
+            current = {q["issueId"] for q in qc_issues[issue_start:]}
+            for key, prior in prior_holds[episode_id].items():
+                if key not in current:
+                    retained = not prior["detached"] and any(r["measurementId"] == prior["record_key"] for r in matched_labs)
+                    detail = "原单位规则已变更" if retained else "原关联已失效"
+                    _register_issue(key, prior["rule_code"], prior["record_key"], definition(prior["rule_code"])[0],
+                                    prior["severity"], detail+"，原质控工单待独立复核", "", "CHECK_SOURCE")
+                    if not retained:
+                        qc_issues[-1]["detached"] = True
+        if len(qc_issues) > issue_start:
+            # 同一就诊可分多批补采。记录级工单跟随原件批次，脱离的旧工单留在原就诊。
+            sources = {r[IDENTIFIER[mod]]: r["batchId"]
+                       for mod, rows in (("LIS", matched_labs), ("EMR", emr_notes), ("PACS", matched_pacs_list),
+                                         ("PATH", facts["slides"])) for r in rows}
+            for issue in qc_issues[issue_start:]:
+                issue["batchId"] = sources.get(issue["recordKey"], v["batch_id"])
         qc_pass = len(ep_open_blockers) == 0
         pipeline_stage = "BLOCKED" if not qc_pass else ("ARCHIVED" if arc_row else "FUSED")
 
@@ -699,10 +744,14 @@ def compute_tenant_multimodal_state(
     def orphan(row, modality, key, date, summary):
         empi = idcard_to_empi.get(row["pat_id_card"])
         pid = empi["personId"] if empi else "UNMATCHED_PATIENT"
+        candidates = by_person.get(pid, [])
+        if row["syxh"]:
+            expected = event_id(tenant_id, row["syxh"])
+            candidates = [expected] if expected in candidates else []
         orphan_records.append(dict(modality=modality, recordId=row[key], batchId=row["batch_id"],
             personId=pid, eventDate=shift_date_str(row[date],empi["dateShiftDays"]) if empi else "",
             summary=summary, reason="缺少唯一就诊依据或已解除关联，请核对来源",
-            candidateEpisodeIds=by_person.get(pid,[])))
+            candidateEpisodeIds=candidates))
 
     unmatched = (lab for lab in labs if lab["lab_id"] not in attached_lab_ids)
     for lb in sorted(unmatched, key=lambda row: row["exam_date"]):
@@ -787,7 +836,7 @@ def resolve_qc_issue_in_db(
     issue_id: str,
     status: str,
     operator: str = "林主治医师",
-    *, control=None,
+    *, control=None, review_reason=None,
 ) -> dict[str, Any]:
     """根据质控工单号执行真实清洗修复（改写 SQLite 贴源记录并持久化修复状态）."""
     ts = now_str()
@@ -796,17 +845,31 @@ def resolve_qc_issue_in_db(
             raise ValueError("质控处理状态无效")
         state = compute_tenant_multimodal_state(conn, tenant_id)
         public_id = issue_id
+        from app.governance import RequestError
         if control and control.space:
-            from app.project_access import clinical_view
-            from app.governance import RequestError
-            aliases = clinical_view(control, state)["_issueKeys"]
+            from app.project_access import quality_view
+            aliases = quality_view(control, state)["_issueKeys"]
             public_id = next((k for k,v in aliases.items() if issue_id in (k,v)), None)
             if public_id is None:
                 raise RequestError(404, "当前范围未找到此质控问题")
             issue_id = aliases[public_id]
         issue = next((item for item in state["qcIssues"] if item["issueId"] == issue_id), None)
+        if review_reason:
+            if not issue:
+                raise RequestError(404, "当前范围未找到此质控问题")
+            if issue["status"] != "QUARANTINED" or status != "OPEN":
+                raise RequestError(409, "工单已变化，请刷新后复核")
         if not issue or issue["status"] != ("QUARANTINED" if status == "OPEN" else "OPEN"):
             raise ValueError("质控问题不存在或已经处理")
+        if status == "OPEN":
+            from app.quality_review import review_states
+            if not control or control.tid != tenant_id or not control.actor.reviewer or not review_reason:
+                raise RequestError(403, "请由独立审核人复核隔离工单并填写依据")
+            decision = review_states(control, [issue], {})[issue_id]
+            if decision == "UNVERIFIED":
+                raise RequestError(409, "原隔离操作无法核验，请核对历史审计")
+            if decision != "READY":
+                raise RequestError(403, "隔离人不能复核自己的工单")
         if issue["suggestedOperator"] == "REVIEW_IDENTITY":
             raise ValueError("请在主索引纠错中核实新增就诊归属")
         if issue["suggestedOperator"] == "REVIEW_OCR":
@@ -824,7 +887,7 @@ def resolve_qc_issue_in_db(
                                    (tenant_id, issue["recordKey"])).fetchone()
             if not row or row["batch_id"] != "BATCH_SEED_001":
                 raise ValueError("请隔离异常记录并复核原始数据。自动改写仅适用于内置教学样例。")
-        action_desc = status
+        action_desc = "QUARANTINE_REVIEW" if review_reason else status
         if status in ("AUTO_CLEANED", "MANUAL_FIXED"):
             if issue_id.endswith("_LATERALITY"):
                 syxh = issue_id.removeprefix("QC_").removesuffix("_LATERALITY")
@@ -891,10 +954,16 @@ def resolve_qc_issue_in_db(
             """,
             (issue_id, tenant_id, status, action_desc, operator, ts),
         )
-        db.append_audit(conn, tenant_id, "QUALITY", "RESOLVE_ISSUE", issue_id, operator, {"status": status, "action": action_desc})
+        audit = {"status": status, "action": action_desc}
+        if review_reason:
+            audit["reason"] = review_reason
+        db.append_audit(conn, tenant_id, "QUALITY", "RESOLVE_ISSUE", issue_id, operator, audit)
         state = compute_tenant_multimodal_state(conn, tenant_id)
+        if review_reason:
+            current = next((i["status"] for i in state["qcIssues"] if i["issueId"] == issue_id), "CLEARED")
+            return {"issueId":public_id, "currentStatus":current}
         if control and control.space:
-            state = clinical_view(control, state)
+            state = quality_view(control, state)
         return {"issueId": public_id, "status": status, "action": action_desc, "qcIssues": state["qcIssues"]}
 
 
@@ -921,7 +990,7 @@ def save_manual_fusion_link(
     with db.session() as conn:
         table, column = {"LIS": ("raw_labs", "lab_id"), "PACS": ("raw_pacs_series", "pacs_id"),
                          "EMR": ("raw_emr_docs", "doc_id")}[mod]
-        record = conn.execute(f"SELECT syxh, pat_id_card FROM {table} WHERE tenant_id=? AND {column}=?",
+        record = conn.execute(f"SELECT syxh, pat_id_card, batch_id FROM {table} WHERE tenant_id=? AND {column}=?",
                               (tenant_id, record_id)).fetchone()
         if not record:
             raise ValueError("当前科研库没有对应的来源记录")
@@ -929,10 +998,10 @@ def save_manual_fusion_link(
                 WHERE tenant_id=? AND json_extract(payload,'$.lab_id')=?""", (tenant_id,record_id)).fetchone():
             raise ValueError("异常复核记录请在接入复核中处理")
         if act == "LINK":
-            from app.identity import assignments, link_guard
+            from app.identity import assignments
             visits = conn.execute("SELECT * FROM raw_visits WHERE tenant_id=?", (tenant_id,)).fetchall()
-            groups, _ = assignments(conn, tenant_id, visits)
-            if not link_guard(tenant_id, groups)(record, episode_id):
+            groups, unresolved = assignments(conn, tenant_id, visits)
+            if not _manual_guard(tenant_id, groups, unresolved)(record, episode_id):
                 raise ValueError("患者标识、归属或就诊编号与目标不一致，请先核实主索引")
         conn.execute(
             """

@@ -25,6 +25,18 @@ def archived_sources(conn, tid):
     return {r[0] for r in conn.execute("SELECT item_id FROM work_batches WHERE tenant_id=? AND archived=1",(tid,))}
 
 
+def _possible_stay(entry, start, end, at, day):
+    """只排除确定不相交的住院，时间倒置或精度不足的候选留待核对。"""
+    admitted, discharged = entry[3:]
+    if admitted and discharged:
+        return discharged < admitted or admitted <= at <= discharged
+    if start and end and end < start:
+        return True
+    after_start = admitted <= at if admitted else not start or start <= day
+    before_end = at <= discharged if discharged else not end or day <= end
+    return after_start and before_end
+
+
 def matcher(conn,tid,*,patients=False,anchors=None):
     visits = conn.execute("""SELECT v.id,v.syxh,v.id_card,v.channel,v.visit_type,v.visit_source,v.admit_date,v.discharge_date,
         v.pat_name,v.sex_name,v.birth_date,t.admitted,t.discharged,b.archived FROM raw_visits v
@@ -82,16 +94,15 @@ def matcher(conn,tid,*,patients=False,anchors=None):
         candidates = windows.get(next(iter(owners[patient]),None))
         if not candidates:
             return "MISSING",None
-        if source is None or any(sources[v[0]] not in ("", source) for v,_,_ in candidates):
-            return "CONFLICT",None
         at = instant(r["observed"])
-        if not at:
+        day = at.date().isoformat() if at else ""
+        hits = [v for v,start,end in candidates if not at or _possible_stay(v,start,end,at,day)]
+        # 无法定位任何住院时，仍须防止凭异源患者号单独关联患者。
+        relevant = hits or [v for v,_,_ in candidates]
+        if source is None or any(sources[v[0]] not in ("", source) for v in relevant):
+            return "CONFLICT",None
+        if not at or any(not v[3] or not v[4] or v[4]<v[3] for v in hits):
             return "PRECISION",None
-        day = str(at.date())
-        possible = [v for v,start,end in candidates if start<=day and (not end or end<start or day<=end)]
-        if any(not v[3] or not v[4] or v[4]<v[3] for v in possible):
-            return "PRECISION",None
-        hits = [v for v in possible if v[3]<=at<=v[4]]
         if any(v[2] in blocked or (v[0] in mimic)!=is_mimic for v in hits):
             return "CONFLICT",None
         if len(hits)==1:
